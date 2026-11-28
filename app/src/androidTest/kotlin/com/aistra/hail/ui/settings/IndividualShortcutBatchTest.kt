@@ -30,6 +30,7 @@ import com.aistra.hail.shortcut.ShortcutBatchActivity
 import com.aistra.hail.shortcut.ShortcutBatchController
 import com.aistra.hail.shortcut.ShortcutBatchStore
 import com.aistra.hail.shortcut.ShortcutPinAccessibilityService
+import com.aistra.hail.shortcut.ShortcutPinStaging
 import com.aistra.hail.ui.api.InternalActionActivity
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.widget.AllAppsWidget
@@ -227,6 +228,7 @@ class IndividualShortcutBatchTest {
             assertEquals(BatchStatus.CANCELLED, cancelled.status)
             assertNull(cancelled.awaiting)
             assertFalse(pkg in pinnedIds())
+            waitFor { ShortcutPinStaging.pendingShortcutId(context) == null }
 
             // The explicit manual fallback still works when the optional service is unavailable.
             val previousBatch = ShortcutBatchController.state.value.batchId
@@ -236,6 +238,7 @@ class IndividualShortcutBatchTest {
             assertFalse(completed.automatic)
             assertEquals(listOf(pkg), completed.added)
             assertTrue(pkg in pinnedIds())
+            waitFor { ShortcutPinStaging.pendingShortcutId(context) == null }
             assertEquals(widgetsBefore, AllAppsWidget.widgetIds(context).toSet())
         }
     }

@@ -138,6 +138,9 @@
                 android:name=".shortcut.ShortcutBatchReceiver"
                 android:exported="false"/>
         <receiver
+                android:name=".shortcut.ShortcutPinResultReceiver"
+                android:exported="false"/>
+        <receiver
                 android:name=".widget.AllAppsWidget"
                 android:exported="false"
                 android:label="@string/all_apps_widget_name">

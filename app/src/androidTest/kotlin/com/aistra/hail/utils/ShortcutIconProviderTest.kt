@@ -61,7 +61,13 @@ class ShortcutIconProviderTest {
         val preferences = PreferenceManager.getDefaultSharedPreferences(context)
         val originalBiometric = HailData.biometricLogin
         preferences.edit().putBoolean(HailData.BIOMETRIC_LOGIN, false).commit()
+        // Keep the unique fixture label stable while this test measures pin transport.
+        // First-open repair intentionally restores an app shortcut's real package label.
+        val repairMarker = File(context.noBackupFilesDir, if (Build.VERSION.SDK_INT >= 30)
+            "shortcut-icons-restored-uri-v2" else "shortcut-icons-restored-v1")
+        val previousMarker = repairMarker.takeIf(File::exists)?.readBytes()
         try {
+            repairMarker.writeText("icon-compatibility-test\n")
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { assertTrue(HShortcuts.requestPin(shortcut)) }
                 // Android 10 also labels the non-clickable dialog title "Add to Home screen".
@@ -104,6 +110,7 @@ class ShortcutIconProviderTest {
             }
         } finally {
             preferences.edit().putBoolean(HailData.BIOMETRIC_LOGIN, originalBiometric).commit()
+            if (previousMarker == null) repairMarker.delete() else repairMarker.writeBytes(previousMarker)
         }
     }
 
