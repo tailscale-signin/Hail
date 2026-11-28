@@ -1,0 +1,42 @@
+name: Publish verified offline-signed Hail 1.13.9
+
+on:
+  push:
+    branches: [release/offline-v1.13.9]
+
+permissions:
+  contents: read
+
+# Serialize with the existing main-branch release workflow.
+concurrency:
+  group: hail-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'tailscale-signin/Hail' &&
+      github.ref == 'refs/heads/release/offline-v1.13.9' &&
+      github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'build-tools;36.0.0'
+      - name: Verify the original candidate, upload a draft, and publish verified bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/publish-offline-1.13.9.py --publish
