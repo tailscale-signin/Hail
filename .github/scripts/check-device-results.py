@@ -20,6 +20,14 @@ expected = {
     ("AppRiskPresentationTest", "homeRowsKeepThemeColorsWhileSelectedAndHideInactiveLabel"),
     ("AppIconFilterTest", "frozenIconsStayInTheDarkGreyBandWithEitherPreference"),
     ("AppIconFilterTest", "filteringPreservesAlphaAndCachedPixelsAndRebindingRestoresActiveColours"),
+    ("ShortcutIconProviderTest", "pinsAndLoadsIconsAcrossAndroid29And30"),
+    ("ShortcutIconProviderTest", "publishesReadableBoundedIconsAndMissingAppFallback"),
+    ("ShortcutIconProviderTest", "providerRejectsEscapedUrisAndEveryWriteOperation"),
+    ("ShortcutIconProviderTest", "shellCanReadOnlyTheExplicitlyGrantedIcon"),
+    ("ShortcutPinStagingTest", "manualAppTagAndActionPinsPreserveFullDynamicQuota"),
+    ("ShortcutPinStagingTest", "cancelledPinAndStaleRecoveryPreserveFullDynamicQuota"),
+    ("ShortcutPinStagingTest", "frameworkRejectedPinRestoresReservedDynamicRecord"),
+    ("ShortcutPinStagingTest", "dynamicCommandsWaitForApprovalAndReplayAfterCancel"),
     ("FreezeFeedbackTest", "missingSingleFreezeShowsZeroAndFinishesWithoutAnErrorScreen"),
     ("FreezeFeedbackTest", "missingBatchFreezeShowsZeroAndFinishesWithoutAnErrorScreen"),
     ("FreezeFeedbackTest", "externalFreezeKeepsConsentAndThenOnlyShowsTheCount"),
@@ -107,6 +115,34 @@ if args.suite == "large-shortcuts":
     icons = evidence["nativeIconEvidence"]
     assert {icon["label"] for icon in icons} == {"Hail 001", "Hail 116", "Hail 284"}
     assert all(icon["individuallyLongClickable"] is True for icon in icons)
+    fixture_colors = {
+        "Hail 001": ("#FF00FF", "#80FF00"),
+        "Hail 116": ("#00FFFF", "#FF0000"),
+        "Hail 284": ("#FF8000", "#0000FF"),
+    }
+    for icon in icons:
+        visual = icon["visual"]
+        assert (visual["firstColor"], visual["secondColor"]) == fixture_colors[icon["label"]]
+        assert visual["width"] > 0 and visual["height"] > 0
+        minimum = visual["minimumColorPixels"]
+        assert minimum >= 24
+        for key in ("firstColorPixels", "secondColorPixels", "leftFirstColorPixels", "rightSecondColorPixels"):
+            assert visual[key] >= minimum, f"The native {icon['label']} image lacks its fixture colors"
+    stored_icons = evidence["storedIconEvidence"]
+    assert len(stored_icons) == 3
+    assert {icon["shortcutId"] for icon in stored_icons} == {
+        "com.aistra.hail.testfixture.large001",
+        "com.aistra.hail.testfixture.large116",
+        "com.aistra.hail.testfixture.large284",
+    }
+    for icon in stored_icons:
+        assert icon["iconType"] == 4, "API 36 must use URI icons"
+        assert icon["uri"].startswith("content://com.aistra.hail.debug.shortcut-icons/icons/")
+        assert icon["launcherUid"] > 0
+        assert icon["launcherReadGranted"] is True
+        assert icon["launcherWriteGranted"] is False
+        assert icon["storedPixelsMatch"] is True
+        assert 1 <= icon["width"] <= 256 and 1 <= icon["height"] <= 256
     progress = evidence["progress"]
     assert 1 <= len(progress) <= 16
     assert all(point["total"] == 284 for point in progress)

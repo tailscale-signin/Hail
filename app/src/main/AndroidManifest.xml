@@ -103,6 +103,16 @@
                 android:theme="@style/Theme.Hail"/>
 
         <provider
+                android:name=".shortcut.ShortcutIconProvider"
+                android:authorities="${applicationId}.shortcut-icons"
+                android:exported="false"
+                android:grantUriPermissions="true">
+            <meta-data
+                    android:name="android.support.FILE_PROVIDER_PATHS"
+                    android:resource="@xml/shortcut_icon_paths"/>
+        </provider>
+
+        <provider
                 android:name="rikka.shizuku.ShizukuProvider"
                 android:authorities="${applicationId}.shizuku"
                 android:exported="true"
@@ -126,6 +136,9 @@
                 android:exported="false"/>
         <receiver
                 android:name=".shortcut.ShortcutBatchReceiver"
+                android:exported="false"/>
+        <receiver
+                android:name=".shortcut.ShortcutPinResultReceiver"
                 android:exported="false"/>
         <receiver
                 android:name=".widget.AllAppsWidget"

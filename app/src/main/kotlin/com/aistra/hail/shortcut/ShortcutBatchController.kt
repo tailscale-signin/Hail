@@ -98,6 +98,7 @@ object ShortcutBatchController {
                 message = context.getString(R.string.individual_batch_cancelled))
         }
         if (pending != null) callback(pending, PendingIntent.FLAG_NO_CREATE)?.cancel()
+        if (pending != null) reconcileDismissedPin(pending.requestId)
     }
 
     /** Never exposes a recovered, paused, cancelled, locked, or manually confirmed request. */
@@ -133,6 +134,8 @@ object ShortcutBatchController {
         changePending(requestId) {
             if (it.confirmationObserved && it.automationClicked) it.copy(confirmationDismissed = true) else it
         }
+        state.value.awaiting?.takeIf { it.requestId == requestId && it.confirmationDismissed }
+            ?.let { reconcileDismissedPin(it.requestId) }
     }
 
     internal fun activityFocusChanged(focused: Boolean) = synchronized(lock) {
@@ -145,6 +148,7 @@ object ShortcutBatchController {
         else if (manualLostFocus) {
             manualReturnedAtElapsed = SystemClock.elapsedRealtime()
             change { it.copy(awaiting = pending.copy(confirmationDismissed = true)) }
+            reconcileDismissedPin(pending.requestId)
         }
     }
 
@@ -170,6 +174,9 @@ object ShortcutBatchController {
         }
         if (initial.automatic && !manual && !ShortcutPinAccessibilityService.isEnabled(context)) {
             pause(context.getString(R.string.individual_batch_assistant_disconnected)); return
+        }
+        initial.awaiting?.let {
+            withContext(Dispatchers.IO) { ShortcutPinStaging.reconcileBatchRequest(context, it.requestId) }
         }
         val pinned = withContext(Dispatchers.IO) { HShortcuts.pinnedIds() }
         val pending = initial.awaiting
@@ -212,11 +219,17 @@ object ShortcutBatchController {
                             (pending.approvalReceived &&
                                 SystemClock.elapsedRealtime() - pending.requestedAtElapsed >= NO_DIALOG_SETTLE_MS))) {
                         changePending(pending.requestId) { it.copy(confirmationDismissed = true) }
+                        reconcileDismissedPin(pending.requestId)
                         continue
                     }
                     if (current.canCheckPendingPin && (!current.automatic || pending.confirmationDismissed)) {
                         val pinned = withContext(Dispatchers.IO) { HShortcuts.pinnedIds() }
                         if (pending.packageName in pinned) {
+                            // Native readback is independent of the optional relay callback. This
+                            // also cleans the final item, for which there is no following request.
+                            check(withContext(Dispatchers.IO) { ShortcutPinStaging.reconcile(context) }) {
+                                "Shortcut staging cleanup has not completed"
+                            }
                             change { if (it.awaiting?.requestId == pending.requestId)
                                 it.confirmPinned(pinned) else it }?.saved?.await()
                             // Let the launcher's dismiss animation settle before the next pin request.
@@ -257,7 +270,9 @@ object ShortcutBatchController {
                 written?.saved?.await()
                 if (!state.value.active || state.value.awaiting?.requestId != request.requestId) continue
                 val response = callback(request)!!
-                val accepted = withContext(Dispatchers.IO) { HShortcuts.requestPin(shortcut, response.intentSender) }
+                val accepted = withContext(Dispatchers.IO) {
+                    HShortcuts.requestPin(shortcut, response.intentSender, request.requestId)
+                }
                 logEvent("request_dispatched", state.value, "accepted" to accepted)
                 if (!accepted) {
                     response.cancel()
@@ -277,6 +292,13 @@ object ShortcutBatchController {
 
     internal fun serviceStopped() {
         if (state.value.active) pause(context.getString(R.string.individual_batch_interrupted))
+    }
+
+    private fun reconcileDismissedPin(requestId: String) {
+        scope.launch {
+            try { ShortcutPinStaging.reconcileBatchRequest(context, requestId) }
+            catch (error: Exception) { HLog.e(error) }
+        }
     }
 
     internal fun showMessage(message: String) {

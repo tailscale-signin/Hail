@@ -4,7 +4,11 @@ import android.Manifest
 import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ShortcutManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
@@ -20,6 +24,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
+import com.aistra.hail.app.AppInfo
 import com.aistra.hail.shortcut.BatchState
 import com.aistra.hail.shortcut.BatchStatus
 import com.aistra.hail.shortcut.ShortcutBatchActivity
@@ -27,6 +32,8 @@ import com.aistra.hail.shortcut.ShortcutBatchController
 import com.aistra.hail.shortcut.ShortcutBatchStore
 import com.aistra.hail.shortcut.ShortcutPinAccessibilityService
 import com.aistra.hail.ui.api.InternalActionActivity
+import com.aistra.hail.utils.HShortcuts
+import com.aistra.hail.utils.ShortcutIconAssertions
 import com.aistra.hail.widget.AllAppsWidget
 import com.aistra.hail.widget.AllAppsWidgetCatalog
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +54,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 /** Runs separately after the normal device suite, only on its explicitly opted-in CI emulator. */
 @RunWith(AndroidJUnit4::class)
@@ -225,6 +233,19 @@ class LargeShortcutBatchTest {
                 assertEquals(widgetsBefore, AllAppsWidget.widgetIds(context).toSet())
                 val repeatElapsed = SystemClock.elapsedRealtime() - repeatStartedAt
                 val nativeIcons = verifyIndependentLauncherIcons(listOf("Hail 001", "Hail 116", "Hail 284"))
+                val storedIcons = JSONArray()
+                val launcherUid = context.packageManager.getApplicationInfo(launcher, 0).uid
+                for (index in listOf(0, 115, 283)) {
+                    val pkg = packages[index]
+                    val icon = requireNotNull(HShortcuts.appPinShortcut(AppInfo(pkg)).icon)
+                    val uri = ShortcutIconAssertions.requireUri(context, icon)
+                    waitFor(5_000) {
+                        context.checkUriPermission(uri, -1, launcherUid, Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+                            PackageManager.PERMISSION_GRANTED
+                    }
+                    storedIcons.put(ShortcutIconAssertions.verifyStoredIcon(context,
+                        pins.single { it.id == pkg }, launcher, icon))
+                }
                 val launcherInfo = context.packageManager.getPackageInfo(launcher, 0)
                 File(verificationFolder(), "large-shortcuts.json").writeText(JSONObject()
                     .put("launcherPackage", launcher)
@@ -248,6 +269,7 @@ class LargeShortcutBatchTest {
                     .put("repeatNewRequestCount", requests.size - requestsBeforeRepeat.size)
                     .put("repeatElapsedMs", repeatElapsed)
                     .put("nativeIconEvidence", nativeIcons)
+                    .put("storedIconEvidence", storedIcons)
                     .put("widgetIdsBefore", JSONArray(widgetsBefore.toList()))
                     .put("widgetIdsAfter", JSONArray(AllAppsWidget.widgetIds(context).toList()))
                     .put("progress", progress).toString(2))
@@ -328,6 +350,7 @@ class LargeShortcutBatchTest {
             settledWorkspacePage("reset", page)
         }
         val observed = linkedMapOf<String, Pair<Int, Rect>>()
+        val visualEvidence = linkedMapOf<String, JSONObject>()
         repeat(48) { page ->
             val snapshot = settledWorkspacePage("scan", page)
             labels.filterNot { it in observed }.forEach { label ->
@@ -336,6 +359,7 @@ class LargeShortcutBatchTest {
                     assertTrue("Native $label must be clickable", icon.clickable)
                     assertTrue("Native $label must be enabled", icon.enabled)
                     assertFalse(icon.bounds.isEmpty)
+                    visualEvidence[label] = verifyNativeIconPixels(label, icon.bounds, snapshot.windowId)
                     observed[label] = page to Rect(icon.bounds)
                 }
             }
@@ -345,7 +369,8 @@ class LargeShortcutBatchTest {
                 observed.forEach { (label, location) ->
                     evidence.put(JSONObject().put("label", label).put("launcherPackage", launcher)
                         .put("page", location.first).put("bounds", location.second.flattenToString())
-                        .put("individuallyLongClickable", true))
+                        .put("individuallyLongClickable", true)
+                        .put("visual", visualEvidence.getValue(label)))
                 }
                 device.takeScreenshot(File(verificationFolder(), "large-shortcuts.png"))
                 return evidence
@@ -354,6 +379,99 @@ class LargeShortcutBatchTest {
         }
         fail("Missing independent native icon samples: ${labels - observed.keys}")
         error("unreachable")
+    }
+
+    /** Inspect actual Home pixels, including launchers that cache a pin-dialog preview. */
+    private fun verifyNativeIconPixels(label: String, bounds: Rect, windowId: Int): JSONObject {
+        val started = SystemClock.elapsedRealtime()
+        val deadline = started + 5_000
+        var attempt = 0
+        fun requireSameCell() {
+            val current = readWorkspacePage()
+            assertTrue("$label must remain in the same settled native window and bounds during icon loading",
+                current != null && current.windowId == windowId && current.icons.any {
+                    it.label == label && it.bounds == bounds && it.enabled && it.clickable && it.longClickable
+                })
+        }
+        while (true) {
+            requireSameCell()
+            val evidence = captureNativeIconPixels(label, bounds, ++attempt,
+                SystemClock.elapsedRealtime() - started).put("windowId", windowId)
+            requireSameCell()
+            val minimum = evidence.getInt("minimumColorPixels")
+            if (listOf("firstColorPixels", "secondColorPixels", "leftFirstColorPixels", "rightSecondColorPixels")
+                    .all { evidence.getInt(it) >= minimum }) return evidence
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            assertTrue("$label must display both fixture colors, not a cached generic icon: $evidence", remaining > 0)
+            // Only pixels are re-observed: never click or reissue a pin during this wait.
+            SystemClock.sleep(minOf(200L, remaining))
+        }
+    }
+
+    private fun captureNativeIconPixels(label: String, bounds: Rect, attempt: Int, waitedMs: Long): JSONObject {
+        val expected = when (label) {
+            "Hail 001" -> Triple(300f to 90f, "#FF00FF", "#80FF00")
+            "Hail 116" -> Triple(180f to 0f, "#00FFFF", "#FF0000")
+            "Hail 284" -> Triple(30f to 240f, "#FF8000", "#0000FF")
+            else -> error("Unexpected native icon sample: $label")
+        }
+        val number = label.removePrefix("Hail ")
+        val workspaceFile = File(verificationFolder(), "native-shortcut-$number-workspace.png")
+        assertTrue("The visible launcher must provide a screenshot", device.takeScreenshot(workspaceFile))
+        val screen = requireNotNull(BitmapFactory.decodeFile(workspaceFile.path))
+        var crop: Bitmap? = null
+        try {
+            assertEquals(device.displayWidth, screen.width)
+            assertEquals(device.displayHeight, screen.height)
+            // A native icon cell also includes its text label. Its centered upper portion
+            // isolates the image while retaining enough of both colored fixture halves.
+            val area = Rect(bounds.left + bounds.width() / 10, bounds.top,
+                bounds.right - bounds.width() / 10, bounds.top + bounds.height() * 7 / 10)
+            assertTrue(area.intersect(0, 0, screen.width, screen.height))
+            assertFalse(area.isEmpty)
+            val image = Bitmap.createBitmap(screen, area.left, area.top, area.width(), area.height())
+            crop = image
+            val cropFile = File(verificationFolder(), "native-shortcut-$number.png")
+            cropFile.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            val pixels = IntArray(image.width * image.height)
+            image.getPixels(pixels, 0, image.width, 0, 0, image.width, image.height)
+            val hsv = FloatArray(3)
+            var first = 0
+            var second = 0
+            var leftFirst = 0
+            var rightSecond = 0
+            fun matches(hue: Float): Boolean {
+                val distance = abs(hsv[0] - hue)
+                return minOf(distance, 360f - distance) <= 18f
+            }
+            pixels.forEachIndexed { index, pixel ->
+                Color.colorToHSV(pixel, hsv)
+                if (hsv[1] >= 0.65f && hsv[2] >= 0.55f) {
+                    if (matches(expected.first.first)) {
+                        first++
+                        if (index % image.width < image.width / 2) leftFirst++
+                    }
+                    if (matches(expected.first.second)) {
+                        second++
+                        if (index % image.width >= image.width / 2) rightSecond++
+                    }
+                }
+            }
+            val minimum = maxOf(24, pixels.size / 50)
+            val evidence = JSONObject().put("cropFile", cropFile.name)
+                .put("cropBounds", area.flattenToString()).put("width", image.width).put("height", image.height)
+                .put("captureAttempt", attempt).put("loadWaitMs", waitedMs)
+                .put("firstColor", expected.second).put("secondColor", expected.third)
+                .put("firstColorPixels", first).put("secondColorPixels", second)
+                .put("leftFirstColorPixels", leftFirst).put("rightSecondColorPixels", rightSecond)
+                .put("minimumColorPixels", minimum)
+            // Persist the counts before asserting so a cached generic icon is diagnosable.
+            File(verificationFolder(), "native-shortcut-$number-pixels.json").writeText(evidence.toString(2))
+            return evidence
+        } finally {
+            crop?.takeIf { it !== screen }?.recycle()
+            screen.recycle()
+        }
     }
 
     private fun swipeWorkspace(right: Boolean) {
@@ -426,7 +544,9 @@ class LargeShortcutBatchTest {
                 val confirmedAt = SystemClock.elapsedRealtime()
                 recordWorkspaceScan(phase, page, "idle-check", confirmed,
                     if (confirmed == current) confirmedAt - stableSince else 0)
-                if (confirmed == current && confirmedAt <= deadline) {
+                // The polling deadline admits this bounded check. Idle waiting and a fresh
+                // accessibility traversal can finish after it without invalidating equal geometry.
+                if (confirmed == current) {
                     persistWorkspaceScans()
                     return requireNotNull(confirmed)
                 }

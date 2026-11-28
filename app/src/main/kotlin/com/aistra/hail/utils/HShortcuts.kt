@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.ApplicationInfo
 import android.content.pm.ShortcutManager
+import android.content.pm.ShortcutInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -18,6 +19,8 @@ import com.aistra.hail.R
 import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
+import com.aistra.hail.shortcut.ShortcutIconStore
+import com.aistra.hail.shortcut.ShortcutPinStaging
 import com.aistra.hail.ui.api.ApiActivity
 import com.aistra.hail.ui.api.InternalActionActivity
 import kotlinx.coroutines.CancellationException
@@ -70,8 +73,8 @@ object HShortcuts {
             .mapTo(mutableSetOf()) { it.id }
     } else emptySet()
 
-    fun requestPin(shortcut: ShortcutInfoCompat, callback: IntentSender? = null) =
-        supportsPinning && ShortcutManagerCompat.requestPinShortcut(app, shortcut, callback)
+    fun requestPin(shortcut: ShortcutInfoCompat, callback: IntentSender? = null, batchRequestId: String? = null) =
+        supportsPinning && ShortcutPinStaging.requestPin(app, shortcut, callback, batchRequestId)
 
     private fun addPinShortcut(shortcut: ShortcutInfoCompat) {
         if (!requestPin(shortcut)) HUI.showToast(
@@ -79,20 +82,26 @@ object HShortcuts {
         )
     }
 
-    fun addDynamicShortcut(packageName: String) {
-        if (HailData.biometricLogin || !HailData.recentShortcuts) return
+    fun addDynamicShortcut(packageName: String): Boolean =
+        ShortcutPinStaging.mutateDynamic(app, "addRecent", packageName)
+
+    private fun addDynamicShortcutNow(packageName: String): Boolean {
+        if (HailData.biometricLogin || !HailData.recentShortcuts) return true
         val applicationInfo = HPackages.getApplicationInfoOrNull(packageName)
         val shortcut =
             ShortcutInfoCompat.Builder(app, packageName.hashCode().toString()) // Make id different from pin
                 .setIcon(appShortcutIcon(applicationInfo)).setShortLabel(
                     applicationInfo?.loadLabel(app.packageManager) ?: packageName
                 ).setIntent(HailApi.getIntentForPackage(HailApi.ACTION_LAUNCH, packageName).putExtra(HailApi.EXTRA_ORIGIN, HailApi.SHORTCUT).setClass(app, shortcutActivity)).build()
-        ShortcutManagerCompat.pushDynamicShortcut(app, shortcut)
-        addDynamicShortcutAction(HailData.dynamicShortcutAction)
+        if (!ShortcutManagerCompat.pushDynamicShortcut(app, shortcut)) return false
+        return addDynamicShortcutActionNow(HailData.dynamicShortcutAction)
     }
 
-    fun addDynamicShortcutAction(action: String) {
-        if (action == HailData.ACTION_NONE) return
+    fun addDynamicShortcutAction(action: String): Boolean =
+        ShortcutPinStaging.mutateDynamic(app, "setAction", action)
+
+    private fun addDynamicShortcutActionNow(action: String): Boolean {
+        if (action == HailData.ACTION_NONE) return true
         val id = when (action) {
             HailData.ACTION_FREEZE_ALL -> HailApi.ACTION_FREEZE_ALL
             HailData.ACTION_FREEZE_NON_WHITELISTED -> HailApi.ACTION_FREEZE_NON_WHITELISTED
@@ -119,27 +128,39 @@ object HShortcuts {
                 )!!
             )
         ).setShortLabel(app.getString(label)).setIntent(Intent(id).putExtra(HailApi.EXTRA_ORIGIN, HailApi.SHORTCUT).setClass(app, shortcutActivity)).build()
-        ShortcutManagerCompat.pushDynamicShortcut(app, shortcut)
+        return ShortcutManagerCompat.pushDynamicShortcut(app, shortcut)
     }
 
-    fun removeRecentApps() {
+    fun removeRecentApps(): Boolean = ShortcutPinStaging.mutateDynamic(app, "removeRecent")
+
+    private fun removeRecentAppsNow(): Boolean {
         val recentIds = ShortcutManagerCompat.getDynamicShortcuts(app)
             .filter { it.intent?.action == HailApi.ACTION_LAUNCH }
             .map { it.id }
         if (recentIds.isNotEmpty()) ShortcutManagerCompat.removeDynamicShortcuts(app, recentIds)
+        return true
     }
 
-    fun removeAllDynamicShortcuts() {
-        ShortcutManagerCompat.removeAllDynamicShortcuts(app)
+    fun removeAllDynamicShortcuts(): Boolean = ShortcutPinStaging.mutateDynamic(app, "removeAll")
+
+    internal fun applyDynamicCommand(kind: String, argument: String?): Boolean = when (kind) {
+        "addRecent" -> addDynamicShortcutNow(requireNotNull(argument))
+        "setAction" -> addDynamicShortcutActionNow(requireNotNull(argument))
+        "removeRecent" -> removeRecentAppsNow()
+        "removeAll" -> { ShortcutManagerCompat.removeAllDynamicShortcuts(app); true }
+        else -> error("Unknown deferred shortcut operation")
     }
 
     /**
      * Update platform records that still exist, preserving their IDs and action arguments.
-     * Android restores shortcut metadata without bitmap icons. Foreground repair can regenerate
+     * Android restores shortcut metadata without bitmap or URI icons. Foreground repair can regenerate
      * those icons; it cannot recreate a record already removed by the launcher or the platform.
      */
-    @Synchronized
-    fun refreshPinnedAppShortcuts(regenerateIcons: Boolean = false): Boolean {
+    fun refreshPinnedAppShortcuts(regenerateIcons: Boolean = false): Boolean = ShortcutPinStaging.mutate(app) {
+        refreshPinnedAppShortcutsNow(regenerateIcons)
+    }
+
+    private fun refreshPinnedAppShortcutsNow(regenerateIcons: Boolean): Boolean {
         if (!HTarget.O) return true
         return try {
             // Old backups can contain disabled records without an intent. Read the native
@@ -198,11 +219,13 @@ object HShortcuts {
                         complete = false
                         continue
                     }
+                    // A temporary storage fallback must remain retryable on the next foreground visit.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && icon.type != IconCompat.TYPE_URI) complete = false
                     update.setIcon(icon)
                 }
                 updates.add(update.build())
-                // Two 256px ARGB icons use at most 512KiB before parcel overhead. Metadata-only
-                // refresh omits icons and retains the user's existing launcher image.
+                // Legacy bitmap updates remain below Binder's parcel budget. URI updates are small;
+                // metadata-only refresh omits icons and retains the current launcher image.
                 if (regenerateIcons && updates.size == ICON_REFRESH_BATCH_SIZE && !submit()) return false
             }
             submit() && complete
@@ -214,9 +237,36 @@ object HShortcuts {
         }
     }
 
+    /** Only shortcuts produced by our recent-app/global-action writers may lend a dynamic slot. */
+    internal fun restorableDynamicIcon(shortcut: ShortcutInfo): IconCompat? {
+        val request = shortcut.intent ?: return null
+        val component = request.component ?: return null
+        if (component.packageName != app.packageName || component.className !in setOf(
+                InternalActionActivity::class.java.name, ApiActivity::class.java.name)) return null
+        val action = try { HailApi.parse(request) } catch (_: IllegalArgumentException) { return null }
+        return when (action.action) {
+            HailApi.ACTION_LAUNCH -> {
+                val pkg = action.getStringExtra(HailData.KEY_PACKAGE) ?: return null
+                if (shortcut.id != pkg.hashCode().toString()) return null
+                val info = HPackages.findForUser(pkg, listed = { null })?.takeIf { it.installed }?.info ?: return null
+                appShortcutIconOrNull(info)
+            }
+            HailApi.ACTION_FREEZE_ALL, HailApi.ACTION_FREEZE_NON_WHITELISTED,
+            HailApi.ACTION_UNFREEZE_ALL, HailApi.ACTION_LOCK, HailApi.ACTION_LOCK_FREEZE -> {
+                if (shortcut.id != action.action) return null
+                actionShortcutIconOrNull(when (action.action) {
+                    HailApi.ACTION_UNFREEZE_ALL -> R.drawable.ic_round_unfrozen_shortcut
+                    HailApi.ACTION_LOCK, HailApi.ACTION_LOCK_FREEZE -> R.drawable.ic_outline_lock_shortcut
+                    else -> R.drawable.ic_round_frozen_shortcut
+                })
+            }
+            else -> null
+        }
+    }
+
     private fun actionShortcutIconOrNull(resource: Int): IconCompat? = loadIconOrNull {
         AppCompatResources.getDrawable(app, resource)?.let {
-            IconCompat.createWithBitmap(getBitmapFromDrawable(it))
+            ShortcutIconStore.createIcon(app, getBitmapFromDrawable(it))
         }
     }
 
@@ -226,16 +276,16 @@ object HShortcuts {
     private fun appShortcutIconOrNull(info: ApplicationInfo?): IconCompat? = loadIconOrNull {
         info?.let {
             val bitmap = IconPack.loadIcon(it.packageName) ?: iconLoader.loadIcon(it)
-            IconCompat.createWithBitmap(boundedBitmap(bitmap))
+            ShortcutIconStore.createIcon(app, boundedBitmap(bitmap))
         }
     }
 
     private fun getDrawableIcon(drawable: Drawable): IconCompat = loadIconOrNull {
-        IconCompat.createWithBitmap(getBitmapFromDrawable(drawable))
+        ShortcutIconStore.createIcon(app, getBitmapFromDrawable(drawable))
     } ?: defaultShortcutIcon()
 
     private fun defaultShortcutIcon(): IconCompat = loadIconOrNull {
-        IconCompat.createWithBitmap(getBitmapFromDrawable(app.packageManager.defaultActivityIcon))
+        ShortcutIconStore.createIcon(app, getBitmapFromDrawable(app.packageManager.defaultActivityIcon))
     } ?: IconCompat.createWithResource(app, R.mipmap.ic_launcher)
 
     /** One broken icon must not stop all later apps in a bulk shortcut request. */

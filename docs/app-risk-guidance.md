@@ -11,6 +11,11 @@ always stays last because missing evidence is not a safety rating. Each category
 locale-aware app name, then package name. Search and the user/system/frozen filters still apply.
 The chosen sort persists in the existing preference and travels with manual backups.
 
+A separate category filter offers **All risks**, **Recommended**, **Caution**, **Risky**,
+**Unsafe** and **Unknown**. It combines with the search text and existing app-state filters,
+so choosing a risk category does not discard those other restrictions. The category selection
+persists between visits and is included in manual settings backups.
+
 | Upstream rating | Hail label | Meaning |
 | --- | --- | --- |
 | Recommended | Recommended | Community removal recommendation; required features can still vary by device. |
@@ -19,7 +24,9 @@ The chosen sort persists in the existing preference and travels with manual back
 | Unsafe | Unsafe | Known risk to essential functions or system stability. |
 | Missing or unrecognized | Unknown | Hail has no usable community assessment for this exact package. |
 
-App names and rating labels use the normal theme text colors, including system and unsafe apps.
+Apps-tab risk labels use green for Recommended, yellow for Caution, orange for Risky and red
+for Unsafe. Unknown retains the normal theme text color. The category filter uses the same
+colors. App names and Home text remain neutral, including system and unsafe app names.
 These ratings describe disabling/removal risk; they are not
 malware verdicts, proof of safety, or a claim that every unsafe package will cause a bootloop.
 

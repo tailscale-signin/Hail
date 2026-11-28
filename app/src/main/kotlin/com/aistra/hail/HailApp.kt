@@ -1,12 +1,15 @@
 package com.aistra.hail
 
 import android.app.Application
+import android.app.Activity
 import android.app.UiModeManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.content.pm.PackageManager
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
@@ -14,6 +17,8 @@ import androidx.core.content.getSystemService
 import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
 import com.aistra.hail.services.AutoFreezeService
+import com.aistra.hail.shortcut.ShortcutBatchController
+import com.aistra.hail.shortcut.ShortcutPinStaging
 import com.aistra.hail.utils.HDhizuku
 import com.aistra.hail.utils.HTarget
 import com.aistra.hail.utils.HPackages
@@ -31,6 +36,28 @@ class HailApp : Application() {
     override fun onCreate() {
         super.onCreate()
         app = this
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+                val version = ShortcutPinStaging.recoveryVersion()
+                appScope.launch(shortcutDispatcher) {
+                    try {
+                        ShortcutBatchController.initialize(app)
+                        ShortcutPinStaging.reconcileAfterResume(app, version)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        HLog.e(error)
+                    }
+                }
+            }
+            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
         ShizukuConnection.initialize()
         // DirtyDataUpdater.update(app)
         setAppTheme(HailData.appTheme)
@@ -38,8 +65,9 @@ class HailApp : Application() {
         if (!prefs.getBoolean("recent_shortcuts_migrated", false)) {
             appScope.launch(shortcutDispatcher) {
                 runCatching {
-                    if (!HailData.recentShortcuts) HShortcuts.removeRecentApps()
-                    prefs.edit().putBoolean("recent_shortcuts_migrated", true).apply()
+                    if (HailData.recentShortcuts || HShortcuts.removeRecentApps()) {
+                        prefs.edit().putBoolean("recent_shortcuts_migrated", true).apply()
+                    }
                 }.onFailure(HLog::e)
             }
         }
@@ -86,12 +114,13 @@ class HailApp : Application() {
         appScope.launch(shortcutDispatcher) { runCatching(HShortcuts::removeRecentApps).onFailure(HLog::e) }
     }
 
-    /** Android restores pin records without bitmap icons. This marker never travels with a backup. */
+    /** Android restores pin records without icons. This marker never travels with a backup. */
     fun repairShortcutIconsOnce() {
         if (!HTarget.O || shortcutIconRepair?.isActive == true) return
         shortcutIconRepair = appScope.launch(shortcutDispatcher) {
             try {
-                val marker = File(noBackupFilesDir, "shortcut-icons-restored-v1")
+                val marker = File(noBackupFilesDir, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    "shortcut-icons-restored-uri-v2" else "shortcut-icons-restored-v1")
                 // Do not mark an empty list: Android or the launcher may restore its pins later.
                 if (!marker.exists() && HShortcuts.pinnedIds().isNotEmpty() &&
                     HShortcuts.refreshPinnedAppShortcuts(regenerateIcons = true)) {

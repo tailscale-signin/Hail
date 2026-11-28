@@ -20,12 +20,21 @@ report=app/build/outputs/androidTest-results/shortcut-controls
 mkdir -p "$report"
 exec > >(tee "$report/setup.log") 2>&1
 printf '%s\n' "$properties" > "$report/device-properties.txt"
-launcher_component=$(timeout 10s adb shell cmd package resolve-activity --brief --user 0 \
-    -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | awk '/\// { home=$0 } END { print home }')
-if [[ $launcher_component != com.android.launcher3/* ]]; then
-    echo "Expected the actual default Launcher3 activity, found: $launcher_component" >&2
-    exit 1
-fi
+# sys.boot_completed can precede the hand-off from Settings' FallbackHome to
+# Launcher3. Observe that specific boot transition; never replace another Home
+# app or accept FallbackHome as the launcher under test.
+home_deadline=$((SECONDS + 30))
+while :; do
+    launcher_component=$(timeout 10s adb shell cmd package resolve-activity --brief --user 0 \
+        -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | awk '/\// { home=$0 } END { print home }')
+    printf '%s %s\n' "$SECONDS" "$launcher_component" >> "$report/home-readiness.txt"
+    if [[ $launcher_component == com.android.launcher3/* ]]; then break; fi
+    if [[ $launcher_component != com.android.settings/.FallbackHome || $SECONDS -ge $home_deadline ]]; then
+        echo "Expected the actual default Launcher3 activity, found: $launcher_component" >&2
+        exit 1
+    fi
+    sleep 1
+done
 launcher_package=${launcher_component%%/*}
 printf '%s\n' "$launcher_component" > "$report/resolved-home.txt"
 timeout 10s adb shell wm size 320x640
