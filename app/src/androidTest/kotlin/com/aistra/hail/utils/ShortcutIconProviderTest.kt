@@ -64,8 +64,20 @@ class ShortcutIconProviderTest {
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { assertTrue(HShortcuts.requestPin(shortcut)) }
-                val approve = By.pkg(launcher).text(Pattern.compile("add( automatically| to home screen)?", Pattern.CASE_INSENSITIVE))
-                requireNotNull(device.wait(Until.findObject(approve), 15_000)) { "Launcher approval missing" }.click()
+                // Android 10 also labels the non-clickable dialog title "Add to Home screen".
+                // Approval must target the launcher's actual button, never that title.
+                val approve = By.pkg(launcher).clazz("android.widget.Button")
+                    .enabled(true).clickable(true)
+                    .text(Pattern.compile("add( automatically| to home screen)?", Pattern.CASE_INSENSITIVE))
+                assertTrue("Launcher approval button missing", device.wait(Until.hasObject(approve), 15_000))
+                assertTrue("The approval dialog must show this shortcut's label",
+                    device.hasObject(By.pkg(launcher).text(label)))
+                context.getExternalFilesDir("verification")?.let { folder ->
+                    folder.mkdirs()
+                    device.dumpWindowHierarchy(File(folder, "shortcut-icon-before-approval.xml"))
+                }
+                // Reacquire after the diagnostic snapshot and approve exactly once.
+                requireNotNull(device.findObject(approve)) { "Launcher approval button disappeared" }.click()
                 waitFor { manager.pinnedShortcuts.any { it.id == id } }
                 val pin = manager.pinnedShortcuts.single { it.id == id }
                 assertTrue(pin.isPinned && pin.isEnabled)
