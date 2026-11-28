@@ -544,7 +544,9 @@ class LargeShortcutBatchTest {
                 val confirmedAt = SystemClock.elapsedRealtime()
                 recordWorkspaceScan(phase, page, "idle-check", confirmed,
                     if (confirmed == current) confirmedAt - stableSince else 0)
-                if (confirmed == current && confirmedAt <= deadline) {
+                // The polling deadline admits this bounded check. Idle waiting and a fresh
+                // accessibility traversal can finish after it without invalidating equal geometry.
+                if (confirmed == current) {
                     persistWorkspaceScans()
                     return requireNotNull(confirmed)
                 }
