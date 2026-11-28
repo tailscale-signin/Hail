@@ -191,7 +191,14 @@ class IndividualShortcutBatchTest {
             assertFalse(pending.automationClicked)
             device.pressBack() // Dismissing a launcher request must never count as a successful pin.
             context.startActivity(ShortcutBatchActivity.intent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            await(By.text(context.getString(R.string.individual_batch_title)))
+            await(By.pkg(context.packageName).text(context.getString(R.string.individual_batch_title)))
+            // Returning from a dismissed manual confirmation pauses asynchronously. Wait for
+            // that transition before recreation so it cannot replace the Cancel button while
+            // this test is acquiring or clicking its accessibility node.
+            waitFor {
+                val current = ShortcutBatchController.state.value
+                current.status == BatchStatus.PAUSED && current.awaiting?.requestId == pending.requestId
+            }
             assertFalse(pkg in pinnedIds())
             runBlocking { withTimeout(10_000) { ShortcutBatchController.awaitSaved() } }
             val stored = requireNotNull(ShortcutBatchStore(context).read())
@@ -201,11 +208,17 @@ class IndividualShortcutBatchTest {
             assertFalse(stored.awaiting?.approvalReceived == true)
 
             scenario.recreate()
-            await(By.text(context.getString(R.string.individual_batch_title)))
+            waitFor {
+                var focused = false
+                scenario.onActivity { focused = it.hasWindowFocus() }
+                focused
+            }
+            visibleAppText(R.string.individual_batch_paused)
+            visibleAppText(R.string.individual_batch_resume)
             assertEquals("Recreation must not silently reissue the dismissed request", pending.requestId,
                 ShortcutBatchController.state.value.awaiting?.requestId)
             assertFalse(device.hasObject(manualAdd))
-            clickAppText(R.string.individual_batch_cancel)
+            clickVisibleAppButton(R.string.individual_batch_cancel)
             waitFor { ShortcutBatchController.state.value.status == BatchStatus.CANCELLED }
             runBlocking { withTimeout(10_000) { ShortcutBatchController.awaitSaved() } }
             val cancelled = requireNotNull(ShortcutBatchStore(context).read())
@@ -265,7 +278,11 @@ class IndividualShortcutBatchTest {
     private fun waitFor(timeout: Long = 15_000, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeout
         while (!condition() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
-        assertTrue("Timed out; batch=${ShortcutBatchController.state.value}", condition())
+        if (!condition()) {
+            val reason = "Timed out; batch=${ShortcutBatchController.state.value}"
+            captureFailure(reason)
+            fail(reason)
+        }
     }
 
     private fun waitForBatch(previousBatch: String?, expected: Set<String>, timeout: Long): BatchState {
@@ -310,6 +327,32 @@ class IndividualShortcutBatchTest {
             ?.firstOrNull { it.text?.toString() == label }
         while (node != null && !node.isClickable) node = node.parent
         if (node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) != true) await(By.text(label)).click()
+    }
+
+    private fun clickVisibleAppButton(@androidx.annotation.StringRes id: Int) {
+        var button: UiObject2? = visibleAppText(id)
+        while (button != null && !button.isClickable) button = button.parent
+        if (button == null || button.applicationPackage != context.packageName || !button.isEnabled ||
+            button.visibleBounds.isEmpty) {
+            val reason = "Expected a visible, enabled Hail button: ${context.getString(id)}"
+            captureFailure(reason)
+            fail(reason)
+        }
+        requireNotNull(button).click()
+    }
+
+    private fun visibleAppText(@androidx.annotation.StringRes id: Int): UiObject2 {
+        val label = context.getString(id)
+        val selector = By.pkg(context.packageName).text(label).enabled(true)
+        repeat(12) {
+            device.findObject(selector)?.takeIf { !it.visibleBounds.isEmpty }?.let { return it }
+            device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                device.displayWidth / 2, device.displayHeight / 3, 25)
+        }
+        val reason = "Expected visible, enabled Hail text: $label"
+        captureFailure(reason)
+        fail(reason)
+        error("unreachable")
     }
 
     private fun verifyIndependentLauncherIcons(labels: List<String>): JSONArray {
