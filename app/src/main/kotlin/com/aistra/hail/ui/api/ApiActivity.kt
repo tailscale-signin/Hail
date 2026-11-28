@@ -135,18 +135,17 @@ open class ApiActivity : FragmentActivity() {
             }
 
             HailApi.ACTION_LAUNCH -> launchApp(requirePackage(), intent.getStringExtra(HailData.KEY_TAG))
-            HailApi.ACTION_FREEZE -> setAppFrozen(requirePackage(), true)
+            HailApi.ACTION_FREEZE -> freezeWithFeedback { setAppFrozen(requirePackage(), true) }
             HailApi.ACTION_UNFREEZE -> setAppFrozen(requirePackage(), false)
-            HailApi.ACTION_FREEZE_TAG, HailApi.ACTION_UNFREEZE_TAG -> {
-                val id = requireTagId
-                val freeze = action == HailApi.ACTION_FREEZE_TAG
-                setListFrozen(freeze, tagId = id, skipWhitelisted = freeze)
+            HailApi.ACTION_FREEZE_TAG -> freezeWithFeedback {
+                setListFrozen(true, tagId = requireTagId, skipWhitelisted = true)
             }
+            HailApi.ACTION_UNFREEZE_TAG -> setListFrozen(false, tagId = requireTagId)
 
-            HailApi.ACTION_FREEZE_ALL -> setListFrozen(true)
+            HailApi.ACTION_FREEZE_ALL -> freezeWithFeedback { setListFrozen(true) }
             HailApi.ACTION_UNFREEZE_ALL -> setListFrozen(false)
-            HailApi.ACTION_FREEZE_NON_WHITELISTED -> setListFrozen(true, skipWhitelisted = true)
-            HailApi.ACTION_FREEZE_AUTO -> setAutoFreeze(false, requestSource)
+            HailApi.ACTION_FREEZE_NON_WHITELISTED -> freezeWithFeedback { setListFrozen(true, skipWhitelisted = true) }
+            HailApi.ACTION_FREEZE_AUTO -> freezeWithFeedback { setAutoFreeze(false, requestSource) }
             HailApi.ACTION_LOCK -> lockScreen(false)
             HailApi.ACTION_LOCK_FREEZE -> lockScreen(true)
             else -> throw IllegalArgumentException("Unknown action:\n$action")
@@ -180,8 +179,10 @@ open class ApiActivity : FragmentActivity() {
             ClickableItem(
                 icon = Icons.Rounded.AcUnit, title = R.string.action_freeze
             ) {
-                if (!HailData.isChecked(pkg)) HailData.addCheckedApp(pkg)
-                setAppFrozen(pkg, true)
+                freezeWithFeedback {
+                    if (!HailData.isChecked(pkg)) HailData.addCheckedApp(pkg)
+                    setAppFrozen(pkg, true)
+                }
             }
             ClickableItem(
                 icon = Icons.Rounded.BrightnessLow, title = R.string.action_unfreeze
@@ -257,9 +258,12 @@ open class ApiActivity : FragmentActivity() {
             throw SecurityException("Package not checked")
         }
         val result = AppManager.changeFrozen(listOf(pkg), frozen, trace = trace)
+        if (frozen) {
+            FreezeFeedback.show(result)
+            return
+        }
         if (pkg in result.missing || (!frozen && pkg in result.notInstalled)) throw NameNotFoundException(getString(R.string.app_not_installed))
         if (!result.reachedTarget(pkg, frozen)) throw IllegalStateException(result.failureDetails(frozen) ?: AppManager.resultMessage(result, frozen))
-        if (frozen) FreezeFeedback.show(result)
     }
 
     private suspend fun setListFrozen(
@@ -278,16 +282,31 @@ open class ApiActivity : FragmentActivity() {
             }
         }
         val result = AppManager.changeFrozen(packages, frozen, trace = trace)
+        if (frozen) {
+            FreezeFeedback.show(result)
+            return
+        }
         result.failureDetails(frozen)?.let {
             if (result.failed.isNotEmpty() && result.changed.isEmpty()) throw IllegalStateException(it)
             // A partially failed tag action must not prevent the requested launch or screen lock.
             partialFailure = listOfNotNull(partialFailure, it).joinToString("\n\n")
         }
-        if (frozen) FreezeFeedback.show(result)
+    }
+
+    /** Freeze failures stay in diagnostics; completion never opens a result screen. */
+    private suspend fun freezeWithFeedback(action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            DecisionLog.change(requestSource, true)?.error("freeze_request_failed", null, e)
+            FreezeFeedback.show(0)
+        }
     }
 
     private suspend fun lockScreen(freezeAll: Boolean) {
-        if (freezeAll) setListFrozen(true)
+        if (freezeAll) freezeWithFeedback { setListFrozen(true) }
         if (!withContext(Dispatchers.IO) { AppManager.lockScreen }) throw IllegalStateException(getString(R.string.permission_denied))
     }
 }

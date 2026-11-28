@@ -21,6 +21,8 @@ on:
       - '.github/**'
       - '!.github/workflows/android.yml'
       - '!.github/scripts/test-device-actions.sh'
+      - '!.github/scripts/install-network-fixture.sh'
+      - '!.github/fixtures/network/**'
       - '!.github/scripts/check-device-results.py'
       - '!.github/scripts/check-decision-log.py'
       - '!.github/scripts/check-bulk-performance.py'

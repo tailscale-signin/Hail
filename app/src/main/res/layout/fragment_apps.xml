@@ -41,6 +41,31 @@
     </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/apps_risk_filter_controls"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp">
+
+        <com.google.android.material.textview.MaterialTextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:labelFor="@id/apps_risk_filter"
+            android:text="@string/app_filter_risk_label"
+            android:textAppearance="@style/TextAppearance.Hail.BodyMedium" />
+
+        <androidx.appcompat.widget.AppCompatSpinner
+            android:id="@+id/apps_risk_filter"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="48dp"
+            android:spinnerMode="dropdown" />
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/app_risk_help"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

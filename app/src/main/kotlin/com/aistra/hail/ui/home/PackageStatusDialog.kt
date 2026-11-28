@@ -22,6 +22,7 @@ import com.aistra.hail.utils.HPackages
 import com.aistra.hail.utils.HUI
 import com.aistra.hail.ui.PrivateDialogBuilder
 import com.aistra.hail.ui.FreezeFeedback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -182,9 +183,18 @@ class PackageStatusDialog : DialogFragment() {
         binding.packageAction.isEnabled = false
         binding.enableInstead.isEnabled = false
         work = lifecycleScope.launch {
-            val result = AppManager.changeFrozen(listOf(pkg), disable, mode = mode, source = source)
-            message = if (result.reachedTarget(pkg, disable)) null else AppManager.resultMessage(result, disable)
-            if (disable && isResumed) FreezeFeedback.show(result, binding.root)
+            val trace = DecisionLog.change(source, disable, mode, pkg)
+            try {
+                val result = AppManager.changeFrozen(listOf(pkg), disable, mode = mode, trace = trace)
+                message = if (disable || result.reachedTarget(pkg, false)) null else AppManager.resultMessage(result, false)
+                if (disable && isResumed) FreezeFeedback.show(result, binding.root)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                trace?.error("action_failed", pkg, e)
+                message = if (disable) null else e.localizedMessage ?: getString(R.string.permission_denied)
+                if (disable && isResumed) FreezeFeedback.show(0, binding.root)
+            }
             render()
         }
     }

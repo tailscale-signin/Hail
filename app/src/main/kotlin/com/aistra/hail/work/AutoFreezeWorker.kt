@@ -10,6 +10,7 @@ import com.aistra.hail.ui.FreezeFeedback
 import com.aistra.hail.services.AutoFreezeService
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.HSystem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -45,7 +46,15 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 }
             }
         }
-        val result = AppManager.changeFrozen(packages, true, includeLabel = false, mode = mode, trace = trace)
+        val result = try {
+            AppManager.changeFrozen(packages, true, includeLabel = false, mode = mode, trace = trace)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            trace?.error("freeze_request_failed", null, e)
+            if (!screenOff) withContext(Dispatchers.Main.immediate) { FreezeFeedback.show(0) }
+            return@withContext Result.failure()
+        }
         if (!screenOff) withContext(Dispatchers.Main.immediate) { FreezeFeedback.show(result) }
         app.setAutoFreezeService()
         if (result.failed.isEmpty()) Result.success() else Result.failure()

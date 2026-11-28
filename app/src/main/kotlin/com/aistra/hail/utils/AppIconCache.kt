@@ -21,17 +21,23 @@ object AppIconCache {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val dispatcher = Dispatchers.IO.limitedParallelism(4)
     private val grayscaleFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
-    private val halfBrightness = ColorMatrix().apply { setScale(0.5f, 0.5f, 0.5f, 1f) }
-    private val darkFilter = ColorMatrixColorFilter(halfBrightness)
-    private val darkGrayscaleFilter = ColorMatrixColorFilter(ColorMatrix().apply {
+    private val frozenFilter = ColorMatrixColorFilter(ColorMatrix().apply {
         setSaturation(0f)
-        postConcat(halfBrightness)
+        // Keep frozen icons in a readable dark-grey band: black becomes 13 and
+        // white becomes 128, with a linear luminance ramp and unchanged alpha.
+        // This is a view filter; the cached full-colour bitmap remains reusable.
+        val range = (128f - 13f) / 255f
+        postConcat(ColorMatrix(floatArrayOf(
+            range, 0f, 0f, 0f, 13f,
+            0f, range, 0f, 0f, 13f,
+            0f, 0f, range, 0f, 13f,
+            0f, 0f, 0f, 1f, 0f
+        )))
     })
 
     fun applyFilter(view: ImageView, grayscale: Boolean, darken: Boolean = false) {
         view.colorFilter = when {
-            darken && grayscale -> darkGrayscaleFilter
-            darken -> darkFilter
+            darken -> frozenFilter
             grayscale -> grayscaleFilter
             else -> null
         }
