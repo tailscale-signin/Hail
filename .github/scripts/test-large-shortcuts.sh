@@ -66,14 +66,35 @@ test -n "$launcher_package"
 keytool -genkeypair -keystore "$fixture_dir/fixtures.p12" -storetype PKCS12 \
     -storepass android -keypass android -alias fixture -keyalg RSA -keysize 2048 \
     -validity 2 -dname "CN=Hail Shortcut CI Fixture"
+# Distinct two-colour icons let the device test inspect the actual workspace image,
+# including launchers that might otherwise cache a publisher fallback from approval.
+mkdir -p "$fixture_dir/res/drawable"
+for spec in '001 #FF00FF #80FF00' '116 #00FFFF #FF0000' '284 #FF8000 #0000FF'; do
+    read -r icon_number left_colour right_colour <<< "$spec"
+    cat > "$fixture_dir/res/drawable/fixture_icon_$icon_number.xml" <<XML
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="$left_colour" android:pathData="M0,0h24v48H0z"/>
+    <path android:fillColor="$right_colour" android:pathData="M24,0h24v48H24z"/>
+</vector>
+XML
+done
+"$sdk_tools/aapt2" compile --dir "$fixture_dir/res" -o "$fixture_dir/fixture-icons.zip"
 for index in $(seq 1 284); do
     number=$(printf '%03d' "$index")
     label="Hail $number"
     if [[ $index == 115 ]]; then label=Hail; fi
+    icon_attribute=""
+    compiled_icons=()
+    case "$number" in
+        001|116|284)
+            icon_attribute="android:icon=\"@drawable/fixture_icon_$number\""
+            compiled_icons=("$fixture_dir/fixture-icons.zip")
+            ;;
+    esac
     cat > "$fixture_dir/AndroidManifest.xml" <<XML
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.aistra.hail.testfixture.large$number" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="36" />
-    <application android:hasCode="false" android:label="$label">
+    <application android:hasCode="false" android:label="$label" $icon_attribute>
         <activity android:name="android.app.Activity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -85,7 +106,7 @@ for index in $(seq 1 284); do
 XML
     fixture_apk="$fixture_dir/large$number.apk"
     "$sdk_tools/aapt2" link -I "$ANDROID_HOME/platforms/android-36/android.jar" \
-        --manifest "$fixture_dir/AndroidManifest.xml" -o "$fixture_apk"
+        --manifest "$fixture_dir/AndroidManifest.xml" -o "$fixture_apk" "${compiled_icons[@]}"
     "$sdk_tools/apksigner" sign --ks "$fixture_dir/fixtures.p12" --ks-pass pass:android --ks-key-alias fixture "$fixture_apk"
     adb install --no-incremental --no-streaming "$fixture_apk"
 done

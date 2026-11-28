@@ -6,8 +6,11 @@ import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.content.pm.LauncherApps
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.preference.PreferenceManager
@@ -28,6 +31,7 @@ import com.aistra.hail.ui.api.InternalActionActivity
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.utils.HShortcuts
 import com.aistra.hail.utils.HPackages
+import com.aistra.hail.shortcut.ShortcutIconStore
 import com.aistra.hail.widget.AllAppsWidget
 import com.aistra.hail.widget.AllAppsWidgetCatalog
 import com.aistra.hail.widget.AllAppsWidgetFactory
@@ -35,9 +39,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.regex.Pattern
+import java.io.File
+import java.io.FileNotFoundException
 
 /** Preserve existing widget bindings and individual shortcut identities across app updates. */
 @RunWith(AndroidJUnit4::class)
@@ -211,6 +218,10 @@ class BulkShortcutLauncherTest {
     }
 
     @Test fun repairsRestoredAppTagAndGlobalIconsWithoutChangingTheirIdentities() {
+        assumeTrue("Restore fixtures require an explicitly opted-in disposable emulator",
+            InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true" &&
+                (device.executeShellCommand("getprop ro.kernel.qemu").trim() == "1" ||
+                    device.executeShellCommand("getprop ro.boot.qemu").trim() == "1"))
         val manager = requireNotNull(context.getSystemService(ShortcutManager::class.java))
         val prefix = "restore-repair-${SystemClock.elapsedRealtime()}"
         val tag = "Preserved shortcut tag"
@@ -221,7 +232,13 @@ class BulkShortcutLauncherTest {
             "$prefix-global" to Intent(HailApi.ACTION_LOCK)
         )
         val wideBitmap = Bitmap.createBitmap(1024, 512, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
+        // This scenario exercises explicit regeneration. Suppress first-open repair while
+        // constructing its broken-icon fixture, then restore the original marker exactly.
+        val repairMarker = File(context.noBackupFilesDir, if (Build.VERSION.SDK_INT >= 30)
+            "shortcut-icons-restored-uri-v2" else "shortcut-icons-restored-v1")
+        val previousMarker = repairMarker.takeIf(File::exists)?.readBytes()
         try {
+            repairMarker.writeText("manual-repair-test\n")
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 requests.forEach { (id, request) ->
                     scenario.onActivity {
@@ -233,6 +250,46 @@ class BulkShortcutLauncherTest {
                     await(By.res(context.packageName, "nav_settings"))
                 }
                 val beforeIds = manager.pinnedShortcuts.map { it.id }.toSet()
+                if (Build.VERSION.SDK_INT >= 30) {
+                    // Simulate the icon bytes being absent after restore. Remove only this
+                    // test's distinct wide-magenta placeholder, never another pin's app icon.
+                    val placeholders = File(context.filesDir, ShortcutIconStore.DIRECTORY_NAME)
+                        .listFiles().orEmpty().filter { file ->
+                            if (!file.name.matches(Regex("[0-9a-f]{64}\\.png"))) return@filter false
+                            val bitmap = BitmapFactory.decodeFile(file.path) ?: return@filter false
+                            try {
+                                bitmap.width > bitmap.height && bitmap.getPixel(0, 0) == Color.MAGENTA &&
+                                    bitmap.getPixel(bitmap.width / 2, bitmap.height / 2) == Color.MAGENTA
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
+                    assertEquals("All three identical placeholders should share one complete PNG", 1, placeholders.size)
+                    val placeholder = placeholders.single()
+                    val oldUri = Uri.parse("content://${context.packageName}.shortcut-icons/icons/${placeholder.name}")
+                    assertTrue(requireNotNull(context.contentResolver.openInputStream(oldUri)).use { it.read() >= 0 })
+                    val automation = instrumentation.uiAutomation
+                    automation.adoptShellPermissionIdentity("android.permission.ACCESS_SHORTCUTS")
+                    try {
+                        val apps = requireNotNull(context.getSystemService(LauncherApps::class.java))
+                        requests.keys.forEach { id ->
+                            val stored = manager.pinnedShortcuts.single { it.id == id }
+                            val icon = apps.getShortcutIconDrawable(stored, context.resources.displayMetrics.densityDpi)
+                            assertTrue("The native pin must still reference the test placeholder", icon is BitmapDrawable)
+                            val pixels = (icon as BitmapDrawable).bitmap
+                            assertTrue(pixels.width > pixels.height)
+                            assertEquals(Color.MAGENTA, pixels.getPixel(pixels.width / 2, pixels.height / 2))
+                        }
+                    } finally {
+                        automation.dropShellPermissionIdentity()
+                    }
+                    assertTrue("The restore fixture must actually remove the referenced bytes", placeholder.delete())
+                    try {
+                        context.contentResolver.openInputStream(oldUri)?.use { }
+                        org.junit.Assert.fail("The missing cached icon must not silently read unrelated data")
+                    } catch (_: FileNotFoundException) {
+                    }
+                }
                 // System restore can deliver pins before their target APK. Do not report a
                 // complete repair or replace that pin's metadata with a generic placeholder.
                 val appId = requests.keys.first()
@@ -275,7 +332,7 @@ class BulkShortcutLauncherTest {
                     val apps = requireNotNull(context.getSystemService(LauncherApps::class.java))
                     requests.keys.forEach { id ->
                         val icon = apps.getShortcutIconDrawable(repaired.getValue(id), context.resources.displayMetrics.densityDpi)
-                        assertTrue("A repaired bitmap icon must be stored for $id", icon is BitmapDrawable)
+                        assertTrue("Android must decode the repaired stored icon for $id", icon is BitmapDrawable)
                         val bitmap = (icon as BitmapDrawable).bitmap
                         assertTrue(bitmap.width in 1..minOf(256, manager.iconMaxWidth))
                         assertTrue(bitmap.height in 1..minOf(256, manager.iconMaxHeight))
@@ -287,6 +344,7 @@ class BulkShortcutLauncherTest {
                 assertFalse("Metadata repair must not open another approval prompt", device.hasObject(approve))
             }
         } finally {
+            if (previousMarker == null) repairMarker.delete() else repairMarker.writeBytes(previousMarker)
             wideBitmap.recycle()
         }
     }

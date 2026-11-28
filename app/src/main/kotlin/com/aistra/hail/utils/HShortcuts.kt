@@ -18,6 +18,7 @@ import com.aistra.hail.R
 import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
+import com.aistra.hail.shortcut.ShortcutIconStore
 import com.aistra.hail.ui.api.ApiActivity
 import com.aistra.hail.ui.api.InternalActionActivity
 import kotlinx.coroutines.CancellationException
@@ -135,7 +136,7 @@ object HShortcuts {
 
     /**
      * Update platform records that still exist, preserving their IDs and action arguments.
-     * Android restores shortcut metadata without bitmap icons. Foreground repair can regenerate
+     * Android restores shortcut metadata without bitmap or URI icons. Foreground repair can regenerate
      * those icons; it cannot recreate a record already removed by the launcher or the platform.
      */
     @Synchronized
@@ -198,11 +199,13 @@ object HShortcuts {
                         complete = false
                         continue
                     }
+                    // A temporary storage fallback must remain retryable on the next foreground visit.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && icon.type != IconCompat.TYPE_URI) complete = false
                     update.setIcon(icon)
                 }
                 updates.add(update.build())
-                // Two 256px ARGB icons use at most 512KiB before parcel overhead. Metadata-only
-                // refresh omits icons and retains the user's existing launcher image.
+                // Legacy bitmap updates remain below Binder's parcel budget. URI updates are small;
+                // metadata-only refresh omits icons and retains the current launcher image.
                 if (regenerateIcons && updates.size == ICON_REFRESH_BATCH_SIZE && !submit()) return false
             }
             submit() && complete
@@ -216,7 +219,7 @@ object HShortcuts {
 
     private fun actionShortcutIconOrNull(resource: Int): IconCompat? = loadIconOrNull {
         AppCompatResources.getDrawable(app, resource)?.let {
-            IconCompat.createWithBitmap(getBitmapFromDrawable(it))
+            ShortcutIconStore.createIcon(app, getBitmapFromDrawable(it))
         }
     }
 
@@ -226,16 +229,16 @@ object HShortcuts {
     private fun appShortcutIconOrNull(info: ApplicationInfo?): IconCompat? = loadIconOrNull {
         info?.let {
             val bitmap = IconPack.loadIcon(it.packageName) ?: iconLoader.loadIcon(it)
-            IconCompat.createWithBitmap(boundedBitmap(bitmap))
+            ShortcutIconStore.createIcon(app, boundedBitmap(bitmap))
         }
     }
 
     private fun getDrawableIcon(drawable: Drawable): IconCompat = loadIconOrNull {
-        IconCompat.createWithBitmap(getBitmapFromDrawable(drawable))
+        ShortcutIconStore.createIcon(app, getBitmapFromDrawable(drawable))
     } ?: defaultShortcutIcon()
 
     private fun defaultShortcutIcon(): IconCompat = loadIconOrNull {
-        IconCompat.createWithBitmap(getBitmapFromDrawable(app.packageManager.defaultActivityIcon))
+        ShortcutIconStore.createIcon(app, getBitmapFromDrawable(app.packageManager.defaultActivityIcon))
     } ?: IconCompat.createWithResource(app, R.mipmap.ic_launcher)
 
     /** One broken icon must not stop all later apps in a bulk shortcut request. */

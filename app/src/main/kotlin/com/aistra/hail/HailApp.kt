@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
+import android.os.Build
 import android.content.pm.PackageManager
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
@@ -86,12 +87,13 @@ class HailApp : Application() {
         appScope.launch(shortcutDispatcher) { runCatching(HShortcuts::removeRecentApps).onFailure(HLog::e) }
     }
 
-    /** Android restores pin records without bitmap icons. This marker never travels with a backup. */
+    /** Android restores pin records without icons. This marker never travels with a backup. */
     fun repairShortcutIconsOnce() {
         if (!HTarget.O || shortcutIconRepair?.isActive == true) return
         shortcutIconRepair = appScope.launch(shortcutDispatcher) {
             try {
-                val marker = File(noBackupFilesDir, "shortcut-icons-restored-v1")
+                val marker = File(noBackupFilesDir, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    "shortcut-icons-restored-uri-v2" else "shortcut-icons-restored-v1")
                 // Do not mark an empty list: Android or the launcher may restore its pins later.
                 if (!marker.exists() && HShortcuts.pinnedIds().isNotEmpty() &&
                     HShortcuts.refreshPinnedAppShortcuts(regenerateIcons = true)) {
