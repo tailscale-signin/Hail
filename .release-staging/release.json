@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "repository": "tailscale-signin/Hail",
+  "sourceCommit": "600aed25c633b2187f1b9339f96976d1bf5ff665",
+  "sourceRunId": 46200786211,
+  "unsignedArtifactId": 15285289976,
+  "unsignedArtifactSha256": "045cb8601dba9540a56a7c81bce99ff4fd45d0acc509853ab2e5fd4cde320be1",
+  "version": "1.13.9",
+  "versionCode": 46,
+  "applicationId": "com.aistra.hail",
+  "signerSha256": "7a540f2191e3ab467986e728bb280323a1e549ec55f163dd6b81259572fc310e",
+  "apk": "Hail-v1.13.9.apk",
+  "apkSha256": "a3568cd605572336e7ad66a99a90a927445d1a00d98f3e091ee9dfda0214efcf"
+}
