@@ -59,6 +59,8 @@ class LargeShortcutBatchTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val requests = ConcurrentHashMap<String, String>()
     private val progress = JSONArray()
+    private val workspaceScans = JSONArray()
+    private val fixtureLabel = Regex("Hail(?: [0-9]{3})?")
     private lateinit var device: UiDevice
     private var originalFlags = 0
     private var flagsChanged = false
@@ -319,14 +321,21 @@ class LargeShortcutBatchTest {
     private fun verifyIndependentLauncherIcons(labels: List<String>): JSONArray {
         device.pressHome()
         assertTrue(device.wait(Until.hasObject(By.pkg(launcher).depth(0)), 15_000))
-        repeat(32) { swipeWorkspace(right = true) }
+        settledWorkspacePage("home", 0)
+        repeat(32) { page ->
+            swipeWorkspace(right = true)
+            settledWorkspacePage("reset", page)
+        }
         val observed = linkedMapOf<String, Pair<Int, Rect>>()
         repeat(48) { page ->
+            val snapshot = settledWorkspacePage("scan", page)
             labels.filterNot { it in observed }.forEach { label ->
-                device.findObjects(By.pkg(launcher).text(label)).firstOrNull { it.isLongClickable }?.let { icon ->
-                    assertTrue(icon.isClickable)
-                    assertFalse(icon.visibleBounds.isEmpty)
-                    observed[label] = page to Rect(icon.visibleBounds)
+                snapshot.icons.firstOrNull { it.label == label && it.longClickable }?.let { icon ->
+                    assertTrue("Native $label must be individually long-clickable", icon.longClickable)
+                    assertTrue("Native $label must be clickable", icon.clickable)
+                    assertTrue("Native $label must be enabled", icon.enabled)
+                    assertFalse(icon.bounds.isEmpty)
+                    observed[label] = page to Rect(icon.bounds)
                 }
             }
             if (observed.size == labels.size) {
@@ -340,7 +349,7 @@ class LargeShortcutBatchTest {
                 device.takeScreenshot(File(verificationFolder(), "large-shortcuts.png"))
                 return evidence
             }
-            swipeWorkspace(right = false)
+            if (page < 47) swipeWorkspace(right = false)
         }
         fail("Missing independent native icon samples: ${labels - observed.keys}")
         error("unreachable")
@@ -349,9 +358,86 @@ class LargeShortcutBatchTest {
     private fun swipeWorkspace(right: Boolean) {
         val left = device.displayWidth / 5
         val rightEdge = device.displayWidth * 4 / 5
+        // Use a deliberate drag to avoid the old high-velocity fling between pages.
         device.swipe(if (right) left else rightEdge, device.displayHeight / 2,
-            if (right) rightEdge else left, device.displayHeight / 2, 20)
-        SystemClock.sleep(100)
+            if (right) rightEdge else left, device.displayHeight / 2, 100)
+    }
+
+    private data class NativeWorkspaceIcon(val label: String, val bounds: Rect, val clickable: Boolean,
+                                          val longClickable: Boolean, val enabled: Boolean)
+    private data class NativeWorkspacePage(val windowId: Int, val icons: List<NativeWorkspaceIcon>)
+
+    private fun readWorkspacePage(): NativeWorkspacePage? {
+        val root = automation().rootInActiveWindow ?: return null
+        val launcherPackage = launcher
+        if (root.packageName?.toString() != launcherPackage) return null
+        val display = Rect(0, 0, device.displayWidth, device.displayHeight)
+        val icons = root.findAccessibilityNodeInfosByText("Hail").mapNotNull { node ->
+            val label = node.text?.toString() ?: return@mapNotNull null
+            if (!fixtureLabel.matches(label) || node.packageName?.toString() != launcherPackage ||
+                node.windowId != root.windowId || !node.isVisibleToUser) return@mapNotNull null
+            val bounds = Rect().also(node::getBoundsInScreen)
+            if (!bounds.intersect(display) || bounds.isEmpty) return@mapNotNull null
+            NativeWorkspaceIcon(label, bounds, node.isClickable, node.isLongClickable, node.isEnabled)
+        }.sortedWith(compareBy({ it.label }, { it.bounds.top }, { it.bounds.left }))
+        return NativeWorkspacePage(root.windowId, icons)
+    }
+
+    private fun settledWorkspacePage(phase: String, page: Int): NativeWorkspacePage {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        var previous: NativeWorkspacePage? = null
+        var stableSince = SystemClock.elapsedRealtime()
+        var firstScan = true
+        // Page animations and edge overscroll can outlast a gesture. Never issue the next
+        // swipe or inspect the samples until fresh native geometry and UI idle agree.
+        device.waitForIdle(1_000)
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val current = readWorkspacePage()
+            val now = SystemClock.elapsedRealtime()
+            if (firstScan || current != previous) {
+                previous = current
+                stableSince = now
+                recordWorkspaceScan(phase, page, "changed", current, 0)
+                firstScan = false
+            }
+            if (current != null && now - stableSince >= 500) {
+                device.waitForIdle(minOf(1_000L, deadline - now).coerceAtLeast(1))
+                val confirmed = readWorkspacePage()
+                val confirmedAt = SystemClock.elapsedRealtime()
+                recordWorkspaceScan(phase, page, "idle-check", confirmed,
+                    if (confirmed == current) confirmedAt - stableSince else 0)
+                if (confirmed == current && confirmedAt <= deadline) {
+                    persistWorkspaceScans()
+                    return requireNotNull(confirmed)
+                }
+                previous = confirmed
+                stableSince = confirmedAt
+            }
+            SystemClock.sleep(100)
+        }
+        recordWorkspaceScan(phase, page, "timeout", readWorkspacePage(), 0)
+        persistWorkspaceScans()
+        fail("Native launcher page did not settle during $phase at scan position $page")
+        error("unreachable")
+    }
+
+    private fun recordWorkspaceScan(phase: String, page: Int, stage: String,
+                                    snapshot: NativeWorkspacePage?, stableForMs: Long) {
+        val icons = JSONArray()
+        snapshot?.icons?.forEach { icon ->
+            icons.put(JSONObject().put("label", icon.label).put("bounds", icon.bounds.flattenToString())
+                .put("clickable", icon.clickable).put("longClickable", icon.longClickable)
+                .put("enabled", icon.enabled))
+        }
+        workspaceScans.put(JSONObject().put("phase", phase).put("page", page)
+            .put("scan", workspaceScans.length()).put("stage", stage)
+            .put("elapsedMs", SystemClock.elapsedRealtime() - startedAt)
+            .put("launcherPackage", launcher).put("windowId", snapshot?.windowId)
+            .put("stableForMs", stableForMs).put("icons", icons))
+    }
+
+    private fun persistWorkspaceScans() {
+        File(verificationFolder(), "large-shortcut-workspace-scans.json").writeText(workspaceScans.toString(2))
     }
 
     private fun automation() = requireNotNull(instrumentation.getUiAutomation(
@@ -385,6 +471,7 @@ class LargeShortcutBatchTest {
             .put("assistant", ShortcutPinAccessibilityService.diagnosticState()).put("progress", progress)
         android.util.Log.e("LargeShortcutBatchTest", summary.toString())
         runCatching { File(verificationFolder(), "large-shortcut-failure.json").writeText(summary.toString(2)) }
+        runCatching { persistWorkspaceScans() }
         runCatching { device.dumpWindowHierarchy(File(verificationFolder(), "large-shortcut-failure.xml")) }
         runCatching { device.takeScreenshot(File(verificationFolder(), "large-shortcut-failure.png")) }
     }
