@@ -63,6 +63,8 @@ class IndividualShortcutBatchTest {
     private var originalAccessibilityEnabled: String? = null
     private var originalMode = ""
     private var originalBiometric = false
+    private val buttonActivationEvidence = StringBuilder()
+    private var buttonLookupReason = "not queried"
     private val launcher get() = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         .resolveActivity(context.packageManager)!!.packageName
     private val manualAdd get() = By.pkg(launcher)
@@ -330,15 +332,110 @@ class IndividualShortcutBatchTest {
     }
 
     private fun clickVisibleAppButton(@androidx.annotation.StringRes id: Int) {
-        var button: UiObject2? = visibleAppText(id)
-        while (button != null && !button.isClickable) button = button.parent
-        if (button == null || button.applicationPackage != context.packageName || !button.isEnabled ||
-            button.visibleBounds.isEmpty) {
-            val reason = "Expected a visible, enabled Hail button: ${context.getString(id)}"
+        val label = context.getString(id)
+        visibleAppText(id)
+        var geometry: Pair<Int, Rect>? = null
+        var stableSince = SystemClock.elapsedRealtime()
+        var lastMissingReason: String? = null
+        // The preceding swipe can leave Compose scrolling or recovering from overscroll.
+        // Reacquire the actual Hail button until its window and bounds remain stable.
+        waitFor {
+            val candidate = visibleAppButton(label)
+            val current = candidate?.let { it.windowId to Rect().also(it::getBoundsInScreen) }
+            val now = SystemClock.elapsedRealtime()
+            if (candidate == null && buttonLookupReason != lastMissingReason) {
+                recordButtonActivation("candidate missing: $buttonLookupReason", null)
+                lastMissingReason = buttonLookupReason
+            }
+            if (current == null || current != geometry) {
+                if (current != geometry) recordButtonActivation("geometry changed", candidate)
+                geometry = current
+                stableSince = now
+            }
+            current != null && now - stableSince >= 500
+        }
+        val button = visibleAppButton(label)
+        val current = button?.let { it.windowId to Rect().also(it::getBoundsInScreen) }
+        if (button == null || current != geometry) {
+            val reason = "Hail button changed after its geometry settled: $label"
+            recordButtonActivation("reacquisition failed", button)
             captureFailure(reason)
             fail(reason)
         }
-        requireNotNull(button).click()
+        recordButtonActivation("before ACTION_CLICK", button)
+        // This is one UI accessibility action, not a controller call or a coordinate tap
+        // that the scroll container can consume merely to stop an ongoing fling.
+        val accepted = requireNotNull(button).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        recordButtonActivation("after ACTION_CLICK; accepted=$accepted", visibleAppButton(label))
+        val reason = "Android rejected ACTION_CLICK for the visible Hail button: $label"
+        if (!accepted) captureFailure(reason)
+        assertTrue(reason, accepted)
+    }
+
+    private fun visibleAppButton(label: String): AccessibilityNodeInfo? {
+        fun missing(reason: String): AccessibilityNodeInfo? {
+            buttonLookupReason = reason
+            return null
+        }
+        val root = automation().rootInActiveWindow ?: return missing("no active root")
+        if (root.packageName?.toString() != context.packageName) {
+            return missing("active package is ${root.packageName}")
+        }
+        // Compose exposes virtual children but does not implement provider text search.
+        // Traverse a fresh root as UiAutomator does, with a bound on child reads.
+        val nodes = mutableListOf(root)
+        var index = 0
+        var childReads = 0
+        while (index < nodes.size) {
+            val node = nodes[index++]
+            val count = node.childCount
+            if (childReads + count > 1_024) return missing("accessibility tree exceeds 1024 child reads")
+            childReads += count
+            repeat(count) { child -> node.getChild(child)?.let(nodes::add) }
+        }
+        val matches = nodes.filter { it.text?.toString() == label }
+        val eligible = matches.filter {
+            it.text?.toString() == label && it.packageName?.toString() == context.packageName &&
+                it.windowId == root.windowId && it.isEnabled && it.isVisibleToUser
+        }
+        var button = eligible.singleOrNull() ?: return missing(
+            "exact labels=${matches.size}; visible/enabled Hail labels=${eligible.size}; nodes=${nodes.size}")
+        var ancestors = 0
+        while (!button.isClickable) {
+            if (++ancestors > 32) return missing("clickable ancestor exceeds 32 levels")
+            button = button.parent ?: return missing("label has no clickable ancestor")
+        }
+        val bounds = Rect().also(button::getBoundsInScreen)
+        val rejection = when {
+            button.packageName?.toString() != context.packageName -> "button belongs to ${button.packageName}"
+            button.windowId != root.windowId -> "button window differs from active root"
+            !button.isEnabled -> "button is disabled"
+            !button.isVisibleToUser -> "button is hidden"
+            bounds.isEmpty || !Rect.intersects(bounds, Rect(0, 0, device.displayWidth, device.displayHeight)) ->
+                "button has no visible bounds: $bounds"
+            button.actionList.none { it.id == AccessibilityNodeInfo.ACTION_CLICK } -> "button has no ACTION_CLICK"
+            else -> null
+        }
+        if (rejection != null) return missing(rejection)
+        buttonLookupReason = "matched; nodes=${nodes.size}; childReads=$childReads"
+        return button
+    }
+
+    private fun recordButtonActivation(stage: String, button: AccessibilityNodeInfo?) {
+        val root = automation().rootInActiveWindow
+        val bounds = button?.let { Rect().also(it::getBoundsInScreen) }
+        val window = (button ?: root)?.window
+        val evidence = "$stage; elapsed=${SystemClock.elapsedRealtime()}; bounds=$bounds; " +
+            "buttonWindow=${button?.windowId}; activeRoot=${root?.packageName}/${root?.windowId}; " +
+            "windowActive=${window?.isActive}; windowFocused=${window?.isFocused}; lookup=$buttonLookupReason\n" +
+            "batch=${ShortcutBatchController.state.value}\n"
+        buttonActivationEvidence.append(evidence)
+        android.util.Log.i("IndividualShortcutBatchTest", evidence)
+        runCatching {
+            verificationFolder()?.let {
+                File(it, "individual-shortcut-button-activation.txt").writeText(buttonActivationEvidence.toString())
+            }
+        }
     }
 
     private fun visibleAppText(@androidx.annotation.StringRes id: Int): UiObject2 {
@@ -408,6 +505,8 @@ class IndividualShortcutBatchTest {
             appendLine("assistantConnected=${runCatching { ShortcutPinAccessibilityService.isConnected() }}")
             appendLine("assistantDiagnostics=${runCatching { ShortcutPinAccessibilityService.diagnosticState() }}")
             appendLine("uiAutomationFlags=${Configurator.getInstance().uiAutomationFlags}")
+            appendLine("buttonLookupReason=$buttonLookupReason")
+            appendLine("buttonActivationEvidence=\n$buttonActivationEvidence")
             for (key in listOf(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, Settings.Secure.ACCESSIBILITY_ENABLED)) {
                 appendLine("$key=${runCatching { Settings.Secure.getString(context.contentResolver, key) }}")
             }
@@ -419,7 +518,9 @@ class IndividualShortcutBatchTest {
             File(folder, "individual-shortcut-accessibility.txt").writeText(readShell("dumpsys accessibility"))
         }
         runCatching {
-            val relevant = Regex("accessibility|uiautomation|AndroidRuntime|com\\.aistra\\.hail|Shortcut", RegexOption.IGNORE_CASE)
+            val relevant = Regex("accessibility|uiautomation|UiObject2|UiDevice|GestureController|" +
+                "InteractionController|InputDispatcher|InputReader|AndroidRuntime|com\\.aistra\\.hail|Shortcut",
+                RegexOption.IGNORE_CASE)
             File(folder, "individual-shortcut-accessibility-logcat.txt").writeText(
                 readShell("logcat -d -t 2000").lineSequence().filter { relevant.containsMatchIn(it) }.joinToString("\n"))
         }
