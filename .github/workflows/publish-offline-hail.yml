@@ -1,0 +1,282 @@
+name: Publish offline-signed Hail 1.13.9
+'on':
+  push:
+    branches:
+      - release/offline-hail-1.13.9
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: hail-offline-release-1.13.9
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    if: github.repository == 'tailscale-signin/Hail' && github.ref == 'refs/heads/release/offline-hail-1.13.9'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Fill these four values only after the exact merged-main run passes.
+      SOURCE_SHA: 600aed25c633b2187f1b9339f96976d1bf5ff665
+      VERIFIED_RUN: '46200786211'
+      UNSIGNED_SHA256: cb1d24dd892346d7148e0e70679d84e165bc5b9f3d4ac834d8705cf4f2ce9a26
+      SIGNED_SHA256: a3568cd605572336e7ad66a99a90a927445d1a00d98f3e091ee9dfda0214efcf
+      RELEASE_VERSION: 1.13.9
+      RELEASE_CODE: '46'
+      EXPECTED_SIGNER_SHA256: 7a540f2191e3ab467986e728bb280323a1e549ec55f163dd6b81259572fc310e
+      SIGNATURE_PATCH: .github/release-signatures/Hail-v1.13.9.apk.zst
+      PUBLISH_WORKFLOW: .github/workflows/publish-offline-hail.yml
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'build-tools;36.0.0'
+
+      - name: Verify the exact main run and all eight release gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$VERIFIED_RUN" =~ ^[0-9]+$ ]]
+          [[ "$UNSIGNED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$SIGNED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
+          [[ "$(git diff --name-only "$SOURCE_SHA" HEAD | LC_ALL=C sort)" == "$(printf '%s\n' "$SIGNATURE_PATCH" "$PUBLISH_WORKFLOW" | LC_ALL=C sort)" ]]
+          test -f "release-notes/$RELEASE_VERSION.md"
+          test -f "$SIGNATURE_PATCH"
+          release_dir=$(mktemp -d "$RUNNER_TEMP/hail-signed.XXXXXX")
+          mkdir -p "$release_dir/input"
+          export RELEASE_DIR="$release_dir"
+          printf 'RELEASE_DIR=%s\n' "$release_dir" >> "$GITHUB_ENV"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN" > "$release_dir/run.json"
+          jq -e --arg sha "$SOURCE_SHA" --argjson run "$VERIFIED_RUN" \
+            '.id == $run and .status == "completed" and .conclusion == "success" and
+             .head_sha == $sha and .head_branch == "main" and .event == "push" and
+             .path == ".github/workflows/android.yml" and .run_attempt >= 1' \
+            "$release_dir/run.json" >/dev/null
+          gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN/jobs?filter=all&per_page=100" \
+            > "$release_dir/jobs.json"
+          python3 - <<'PYGATES'
+          import json, os
+          from pathlib import Path
+          folder = Path(os.environ['RELEASE_DIR'])
+          run = json.loads(folder.joinpath('run.json').read_text())
+          jobs = [job for page in json.loads(folder.joinpath('jobs.json').read_text()) for job in page['jobs']]
+          required = (
+              'build_candidate', 'verify', 'verify_shortcut_controls',
+              'verify_shortcut_icon_api_29', 'verify_shortcut_icon_api_30',
+              'verify_shortcuts', 'verify_nova', 'release_readiness',
+          )
+          for name in required:
+              matches = [job for job in jobs if job['name'] == name]
+              assert matches, f'Missing release gate {name}'
+              # A failed-jobs-only rerun retains earlier successful jobs. Select each gate's
+              # latest execution within this exact source run, never an older successful retry.
+              latest_attempt = max(job['run_attempt'] for job in matches)
+              matches = [job for job in matches if job['run_attempt'] == latest_attempt]
+              assert len(matches) == 1, f'Expected exactly one latest job for {name}'
+              job = matches[0]
+              assert job['run_id'] == run['id'] and 1 <= job['run_attempt'] <= run['run_attempt'], name
+              assert job['head_sha'] == os.environ['SOURCE_SHA'] and job['head_branch'] == 'main', name
+              assert job['status'] == 'completed' and job['conclusion'] == 'success', name
+          print(f'All {len(required)} release gates passed in their latest executions for the exact main commit and run.')
+          PYGATES
+          # Reject a concurrent rerun begun while the gate inventory was being read.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN" > "$release_dir/run-after.json"
+          jq -e --slurpfile before "$release_dir/run.json" \
+            '.id == $before[0].id and .run_attempt == $before[0].run_attempt and
+             .head_sha == $before[0].head_sha and .status == "completed" and .conclusion == "success"' \
+            "$release_dir/run-after.json" >/dev/null
+
+      - name: Reconstruct and verify the original-certificate APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$VERIFIED_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name Hail-unsigned-release --dir "$RELEASE_DIR/input"
+          name="Hail-v$RELEASE_VERSION.apk"
+          unsigned="$RELEASE_DIR/input/$name"
+          test -f "$unsigned"
+          (cd "$RELEASE_DIR/input" && sha256sum --check SHA256SUMS)
+          printf '%s  %s\n' "$UNSIGNED_SHA256" "$unsigned" | sha256sum --check -
+          zstd -q -d --patch-from "$unsigned" "$SIGNATURE_PATCH" -o "$RELEASE_DIR/$name"
+          printf '%s  %s\n' "$SIGNED_SHA256" "$RELEASE_DIR/$name" | sha256sum --check -
+          sdk="$ANDROID_HOME/build-tools/36.0.0"
+          "$sdk/zipalign" -c -P 16 4 "$RELEASE_DIR/$name"
+          "$sdk/apksigner" verify --verbose --print-certs "$RELEASE_DIR/$name" > "$RELEASE_DIR/cert.txt"
+          "$sdk/aapt2" dump badging "$unsigned" > "$RELEASE_DIR/unsigned-badging.txt"
+          "$sdk/aapt2" dump badging "$RELEASE_DIR/$name" > "$RELEASE_DIR/signed-badging.txt"
+          python3 - <<'PYAPK'
+          import json, os, re, zipfile
+          from pathlib import Path
+          folder = Path(os.environ['RELEASE_DIR'])
+          version, code = os.environ['RELEASE_VERSION'], int(os.environ['RELEASE_CODE'])
+          name = f'Hail-v{version}.apk'
+          metadata = json.loads(folder.joinpath('input/output-metadata.json').read_text())
+          assert metadata['applicationId'] == 'com.aistra.hail'
+          assert len(metadata['elements']) == 1
+          element = metadata['elements'][0]
+          assert element['versionName'] == version and element['versionCode'] == code
+          assert element['outputFile'] == name
+          assert sorted(path.name for path in folder.joinpath('input').glob('*.apk')) == [name]
+          config = Path('app/build.gradle.kts').read_text()
+          assert re.search(r'versionName\s*=\s*"([^"]+)"', config).group(1) == version
+          assert int(re.search(r'versionCode\s*=\s*(\d+)', config).group(1)) == code
+          for filename in ('unsigned-badging.txt', 'signed-badging.txt'):
+              values = dict(re.findall(r"(\w+)='([^']*)'", folder.joinpath(filename).read_text().splitlines()[0]))
+              assert values['name'] == 'com.aistra.hail'
+              assert values['versionName'] == version and int(values['versionCode']) == code
+          fingerprints = re.findall(r'Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)', folder.joinpath('cert.txt').read_text())
+          assert [value.lower() for value in fingerprints] == [os.environ['EXPECTED_SIGNER_SHA256']]
+          # Signing may add only signature metadata; every application entry must match the tested artifact.
+          signature = re.compile(r'META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))', re.IGNORECASE)
+          with zipfile.ZipFile(folder / 'input' / name) as unsigned, zipfile.ZipFile(folder / name) as signed:
+              assert len(unsigned.namelist()) == len(set(unsigned.namelist())), 'Duplicate unsigned APK entries'
+              assert len(signed.namelist()) == len(set(signed.namelist())), 'Duplicate signed APK entries'
+              source_entries = {entry for entry in unsigned.namelist() if not signature.fullmatch(entry)}
+              signed_entries = {entry for entry in signed.namelist() if not signature.fullmatch(entry)}
+              assert source_entries == signed_entries, 'Signed APK application entries differ'
+              for entry in source_entries:
+                  assert unsigned.read(entry) == signed.read(entry), f'Signed APK differs at {entry}'
+          print(f'Confirmed com.aistra.hail {version} (code {code}), unchanged application payload and original certificate.')
+          PYAPK
+          (cd "$RELEASE_DIR" && sha256sum "$name" > "$name.sha256")
+
+      - name: Upload and byte-verify the draft before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$RELEASE_VERSION"
+          tag="v$version"
+          filename="Hail-v$version.apk"
+          apk="$RELEASE_DIR/$filename"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
+          # Authenticated lists include drafts; authentication and network failures are fatal.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RELEASE_DIR/existing-releases.json"
+          if ! jq -e --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | length == 0' \
+            "$RELEASE_DIR/existing-releases.json" >/dev/null; then
+            echo "::error::Release $tag already exists. Inspect it before retrying; drafts and assets are never replaced."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag $tag already exists. Publication will not reuse or replace it."
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          gh release create "$tag" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" \
+            --draft --target "$SOURCE_SHA" --title "Hail $version" --notes-file "release-notes/$version.md"
+          # The by-tag endpoint cannot resolve an unpublished draft; use its numeric ID.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RELEASE_DIR/created-releases.json"
+          release_id=$(jq -er --arg tag "$tag" \
+            '[.[][] | select(.tag_name == $tag)] | if length == 1 then .[0].id else error("Expected exactly one release") end' \
+            "$RELEASE_DIR/created-releases.json")
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RELEASE_DIR/draft.json"
+          python3 - <<'PYDRAFT'
+          import hashlib, json, os
+          from pathlib import Path
+          folder = Path(os.environ['RELEASE_DIR'])
+          release = json.loads(folder.joinpath('draft.json').read_text())
+          assert release['draft'] is True and release['prerelease'] is False
+          assert release['tag_name'] == 'v' + os.environ['RELEASE_VERSION']
+          assert release['target_commitish'] == os.environ['SOURCE_SHA']
+          apk = folder / ('Hail-v' + os.environ['RELEASE_VERSION'] + '.apk')
+          files = (apk, Path(str(apk) + '.sha256'))
+          expected = {path.name: path.stat().st_size for path in files}
+          assert len(release['assets']) == len(expected)
+          assert {item['name']: item['size'] for item in release['assets'] if item['state'] == 'uploaded'} == expected
+          for path in files:
+              asset = next(item for item in release['assets'] if item['name'] == path.name)
+              assert asset['digest'] == 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
+          PYDRAFT
+          downloaded=$(mktemp -d "$RUNNER_TEMP/hail-upload-check.XXXXXX")
+          for item in "$filename" "$filename.sha256"; do
+            asset_id=$(jq -er --arg item "$item" '.assets[] | select(.name == $item) | .id' "$RELEASE_DIR/draft.json")
+            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$downloaded/$item"
+          done
+          (cd "$downloaded" && sha256sum --check "$filename.sha256")
+          cmp "$apk" "$downloaded/$filename"
+          cmp "$apk.sha256" "$downloaded/$filename.sha256"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
+          # A draft may have created its tag already. An existing tag must resolve to this commit.
+          if tag_refs=$(git ls-remote --exit-code --tags origin "refs/tags/$tag" "refs/tags/$tag^{}"); then
+            tag_sha=$(printf '%s\n' "$tag_refs" | awk '$2 ~ /\^\{\}$/ {print $1}')
+            if [[ -z "$tag_sha" ]]; then tag_sha=$(printf '%s\n' "$tag_refs" | awk 'NR == 1 {print $1}'); fi
+            test "$tag_sha" = "$SOURCE_SHA"
+          else
+            test "$?" -eq 2
+          fi
+          # Recheck source-run stability immediately before making the draft public.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN" > "$RELEASE_DIR/run-before-publish.json"
+          jq -e --slurpfile before "$RELEASE_DIR/run.json" \
+            '.id == $before[0].id and .run_attempt == $before[0].run_attempt and
+             .head_sha == $before[0].head_sha and .status == "completed" and .conclusion == "success"' \
+            "$RELEASE_DIR/run-before-publish.json" >/dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+            -F draft=false -f make_latest=true > "$RELEASE_DIR/published.json"
+          printf 'RELEASE_ID=%s\n' "$release_id" >> "$GITHUB_ENV"
+
+      - name: Verify the public release, tag and downloadable bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$RELEASE_VERSION"
+          filename="Hail-v$RELEASE_VERSION.apk"
+          git fetch --no-tags origin "refs/tags/$tag"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RELEASE_DIR/public-release.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RELEASE_DIR/latest-release.json"
+          python3 - <<'PYPUBLISHED'
+          import hashlib, json, os
+          from pathlib import Path
+          folder = Path(os.environ['RELEASE_DIR'])
+          tag = 'v' + os.environ['RELEASE_VERSION']
+          expected_url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/tag/{tag}"
+          for filename in ('published.json', 'public-release.json', 'latest-release.json'):
+              release = json.loads(folder.joinpath(filename).read_text())
+              assert release['id'] == int(os.environ['RELEASE_ID'])
+              assert release['draft'] is False and release['prerelease'] is False
+              assert release['published_at'] and release['tag_name'] == tag
+              assert release['target_commitish'] == os.environ['SOURCE_SHA']
+              assert release['html_url'] == expected_url
+              apk = folder / f'Hail-{tag}.apk'
+              files = (apk, Path(str(apk) + '.sha256'))
+              assert len(release['assets']) == len(files)
+              assert {item['name']: item['size'] for item in release['assets'] if item['state'] == 'uploaded'} == {
+                  path.name: path.stat().st_size for path in files
+              }
+              for path in files:
+                  asset = next(item for item in release['assets'] if item['name'] == path.name)
+                  assert asset['digest'] == 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
+                  assert asset['browser_download_url'] == f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{path.name}"
+          print(expected_url)
+          PYPUBLISHED
+          downloaded=$(mktemp -d "$RUNNER_TEMP/hail-public-check.XXXXXX")
+          for item in "$filename" "$filename.sha256"; do
+            # No Authorization header: the published assets must be publicly downloadable.
+            curl --fail --location --retry 3 --retry-delay 2 \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$item" --output "$downloaded/$item"
+          done
+          (cd "$downloaded" && sha256sum --check "$filename.sha256")
+          cmp "$RELEASE_DIR/$filename" "$downloaded/$filename"
+          cmp "$RELEASE_DIR/$filename.sha256" "$downloaded/$filename.sha256"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
+          printf 'Published [Hail %s](https://github.com/%s/releases/tag/%s) from tested main commit `%s`.\n\nAPK SHA-256: `%s`. Both public assets matched the verified bytes.\n' \
+            "$RELEASE_VERSION" "$GITHUB_REPOSITORY" "$tag" "$SOURCE_SHA" "$SIGNED_SHA256" >> "$GITHUB_STEP_SUMMARY"
