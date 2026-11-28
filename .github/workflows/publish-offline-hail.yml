@@ -22,11 +22,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # Fill these four values only after the exact merged-main run passes.
+      # Resume only the observed, fully uploaded draft from the initial publisher.
       SOURCE_SHA: 600aed25c633b2187f1b9339f96976d1bf5ff665
+      PUBLISH_BASE_SHA: 6ba5bb2f4b721cbef37f051f5fc03d8ee7a8fa7f
       VERIFIED_RUN: '46200786211'
       UNSIGNED_SHA256: cb1d24dd892346d7148e0e70679d84e165bc5b9f3d4ac834d8705cf4f2ce9a26
       SIGNED_SHA256: a3568cd605572336e7ad66a99a90a927445d1a00d98f3e091ee9dfda0214efcf
+      CHECKSUM_SHA256: 30aedab29c61d60ae58fc119c1f6c9cc15371a3f0312353412daa9085f8a76ae
+      RELEASE_ID: '461944587'
+      APK_ASSET_ID: '806417576'
+      APK_ASSET_SIZE: '7003441'
+      CHECKSUM_ASSET_ID: '806417580'
+      CHECKSUM_ASSET_SIZE: '83'
       RELEASE_VERSION: 1.13.9
       RELEASE_CODE: '46'
       EXPECTED_SIGNER_SHA256: 7a540f2191e3ab467986e728bb280323a1e549ec55f163dd6b81259572fc310e
@@ -35,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: 'build-tools;36.0.0'
@@ -49,8 +56,17 @@ jobs:
           [[ "$VERIFIED_RUN" =~ ^[0-9]+$ ]]
           [[ "$UNSIGNED_SHA256" =~ ^[0-9a-f]{64}$ ]]
           [[ "$SIGNED_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          [[ "$CHECKSUM_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          # The original publisher changed only workflow/signature data. This exact
+          # continuation may change only its workflow, never application or signed bytes.
+          test "$(git rev-parse HEAD^)" = "$PUBLISH_BASE_SHA"
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 2
+          test "$(git rev-parse "$PUBLISH_BASE_SHA^")" = "$SOURCE_SHA"
+          test "$(git rev-list --parents -n 1 "$PUBLISH_BASE_SHA" | wc -w)" -eq 2
+          git merge-base --is-ancestor "$SOURCE_SHA" HEAD
+          test "$(git rev-list --count "$SOURCE_SHA..HEAD")" -eq 2
+          [[ "$(git diff --name-only "$SOURCE_SHA" "$PUBLISH_BASE_SHA" | LC_ALL=C sort)" == "$(printf '%s\n' "$SIGNATURE_PATCH" "$PUBLISH_WORKFLOW" | LC_ALL=C sort)" ]]
+          test "$(git diff --name-only "$PUBLISH_BASE_SHA" HEAD)" = "$PUBLISH_WORKFLOW"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
           [[ "$(git diff --name-only "$SOURCE_SHA" HEAD | LC_ALL=C sort)" == "$(printf '%s\n' "$SIGNATURE_PATCH" "$PUBLISH_WORKFLOW" | LC_ALL=C sort)" ]]
           test -f "release-notes/$RELEASE_VERSION.md"
@@ -154,8 +170,9 @@ jobs:
           print(f'Confirmed com.aistra.hail {version} (code {code}), unchanged application payload and original certificate.')
           PYAPK
           (cd "$RELEASE_DIR" && sha256sum "$name" > "$name.sha256")
+          printf '%s  %s\n' "$CHECKSUM_SHA256" "$RELEASE_DIR/$name.sha256" | sha256sum --check -
 
-      - name: Upload and byte-verify the draft before publication
+      - name: Resume and byte-verify only the pinned existing draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -165,50 +182,61 @@ jobs:
           filename="Hail-v$version.apk"
           apk="$RELEASE_DIR/$filename"
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
-          # Authenticated lists include drafts; authentication and network failures are fatal.
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RELEASE_DIR/existing-releases.json"
-          if ! jq -e --arg tag "$tag" '[.[][] | select(.tag_name == $tag)] | length == 0' \
-            "$RELEASE_DIR/existing-releases.json" >/dev/null; then
-            echo "::error::Release $tag already exists. Inspect it before retrying; drafts and assets are never replaced."
-            exit 1
-          fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
-            echo "::error::Tag $tag already exists. Publication will not reuse or replace it."
-            exit 1
-          else
-            test "$?" -eq 2
-          fi
-          gh release create "$tag" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" \
-            --draft --target "$SOURCE_SHA" --title "Hail $version" --notes-file "release-notes/$version.md"
-          # The by-tag endpoint cannot resolve an unpublished draft; use its numeric ID.
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RELEASE_DIR/created-releases.json"
-          release_id=$(jq -er --arg tag "$tag" \
-            '[.[][] | select(.tag_name == $tag)] | if length == 1 then .[0].id else error("Expected exactly one release") end' \
-            "$RELEASE_DIR/created-releases.json")
+          # Retry only GET reads on bounded propagation/transient failures. Mutations
+          # below never use this helper and are never retried automatically.
+          cat > "$RELEASE_DIR/read-api.sh" <<'BASHREAD'
+          read_api() {
+            local endpoint="$1" output="$2" accept="${3:-application/vnd.github+json}" attempt
+            for attempt in 1 2 3 4 5 6 7 8; do
+              if gh api --method GET -H "Accept: $accept" "$endpoint" > "$output.tmp" 2> "$output.error"; then
+                mv "$output.tmp" "$output"
+                rm -f "$output.error"
+                return 0
+              fi
+              if ! grep -Eq 'HTTP (404|429|5[0-9][0-9])|dial tcp|i/o timeout|TLS handshake timeout|connection reset by peer|unexpected EOF|no such host' "$output.error" || [[ "$attempt" -eq 8 ]]; then
+                cat "$output.error" >&2
+                return 1
+              fi
+              sleep 3
+            done
+          }
+          BASHREAD
+          source "$RELEASE_DIR/read-api.sh"
+          # The earlier run already created and uploaded this exact draft. Fetch it
+          # deterministically by numeric ID; never create, replace, or reupload assets.
+          release_id="$RELEASE_ID"
           [[ "$release_id" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$RELEASE_DIR/draft.json"
+          read_api "repos/$GITHUB_REPOSITORY/releases/$release_id" "$RELEASE_DIR/draft.json"
           python3 - <<'PYDRAFT'
           import hashlib, json, os
           from pathlib import Path
           folder = Path(os.environ['RELEASE_DIR'])
           release = json.loads(folder.joinpath('draft.json').read_text())
+          assert release['id'] == int(os.environ['RELEASE_ID'])
           assert release['draft'] is True and release['prerelease'] is False
+          assert release['published_at'] is None
+          assert release['name'] == 'Hail ' + os.environ['RELEASE_VERSION']
           assert release['tag_name'] == 'v' + os.environ['RELEASE_VERSION']
           assert release['target_commitish'] == os.environ['SOURCE_SHA']
           apk = folder / ('Hail-v' + os.environ['RELEASE_VERSION'] + '.apk')
           files = (apk, Path(str(apk) + '.sha256'))
-          expected = {path.name: path.stat().st_size for path in files}
+          expected = {
+              apk.name: (int(os.environ['APK_ASSET_ID']), int(os.environ['APK_ASSET_SIZE']), 'sha256:' + os.environ['SIGNED_SHA256']),
+              apk.name + '.sha256': (int(os.environ['CHECKSUM_ASSET_ID']), int(os.environ['CHECKSUM_ASSET_SIZE']), 'sha256:' + os.environ['CHECKSUM_SHA256']),
+          }
           assert len(release['assets']) == len(expected)
-          assert {item['name']: item['size'] for item in release['assets'] if item['state'] == 'uploaded'} == expected
+          assert {
+              item['name']: (item['id'], item['size'], item['digest'])
+              for item in release['assets'] if item['state'] == 'uploaded'
+          } == expected
           for path in files:
-              asset = next(item for item in release['assets'] if item['name'] == path.name)
-              assert asset['digest'] == 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
+              assert (path.stat().st_size, 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()) == expected[path.name][1:]
           PYDRAFT
           downloaded=$(mktemp -d "$RUNNER_TEMP/hail-upload-check.XXXXXX")
-          for item in "$filename" "$filename.sha256"; do
-            asset_id=$(jq -er --arg item "$item" '.assets[] | select(.name == $item) | .id' "$RELEASE_DIR/draft.json")
-            gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > "$downloaded/$item"
-          done
+          read_api "repos/$GITHUB_REPOSITORY/releases/assets/$APK_ASSET_ID" \
+            "$downloaded/$filename" 'application/octet-stream'
+          read_api "repos/$GITHUB_REPOSITORY/releases/assets/$CHECKSUM_ASSET_ID" \
+            "$downloaded/$filename.sha256" 'application/octet-stream'
           (cd "$downloaded" && sha256sum --check "$filename.sha256")
           cmp "$apk" "$downloaded/$filename"
           cmp "$apk.sha256" "$downloaded/$filename.sha256"
@@ -227,51 +255,97 @@ jobs:
             '.id == $before[0].id and .run_attempt == $before[0].run_attempt and
              .head_sha == $before[0].head_sha and .status == "completed" and .conclusion == "success"' \
             "$RELEASE_DIR/run-before-publish.json" >/dev/null
+          # Refuse publication if someone has changed the draft or its assets since
+          # the pinned metadata and downloaded bytes were checked above.
+          read_api "repos/$GITHUB_REPOSITORY/releases/$release_id" "$RELEASE_DIR/draft-before-publish.json"
+          python3 - <<'PYRECHECK'
+          import json, os
+          from pathlib import Path
+          folder = Path(os.environ['RELEASE_DIR'])
+          before = json.loads(folder.joinpath('draft.json').read_text())
+          current = json.loads(folder.joinpath('draft-before-publish.json').read_text())
+          for key in ('id', 'name', 'tag_name', 'target_commitish', 'draft', 'prerelease', 'published_at', 'body'):
+              assert current[key] == before[key], f'Draft changed at {key}'
+          def assets(release):
+              return sorted((item['id'], item['name'], item['size'], item['digest'], item['state']) for item in release['assets'])
+          assert assets(current) == assets(before), 'Draft assets changed before publication'
+          assert current['id'] == int(os.environ['RELEASE_ID']) and current['draft'] is True
+          PYRECHECK
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
             -F draft=false -f make_latest=true > "$RELEASE_DIR/published.json"
-          printf 'RELEASE_ID=%s\n' "$release_id" >> "$GITHUB_ENV"
 
       - name: Verify the public release, tag and downloadable bytes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          source "$RELEASE_DIR/read-api.sh"
           tag="v$RELEASE_VERSION"
           filename="Hail-v$RELEASE_VERSION.apk"
-          git fetch --no-tags origin "refs/tags/$tag"
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if git fetch --no-tags origin "refs/tags/$tag"; then break; fi
+            test "$attempt" -lt 8 || exit 1
+            sleep 3
+          done
           test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RELEASE_DIR/public-release.json"
-          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RELEASE_DIR/latest-release.json"
-          python3 - <<'PYPUBLISHED'
+          for attempt in 1 2 3 4 5 6 7 8; do
+            read_api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" "$RELEASE_DIR/public-release.json"
+            read_api "repos/$GITHUB_REPOSITORY/releases/latest" "$RELEASE_DIR/latest-release.json"
+            if python3 - <<'PYPUBLISHED'
           import hashlib, json, os
           from pathlib import Path
           folder = Path(os.environ['RELEASE_DIR'])
           tag = 'v' + os.environ['RELEASE_VERSION']
           expected_url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/tag/{tag}"
+          pending = False
           for filename in ('published.json', 'public-release.json', 'latest-release.json'):
               release = json.loads(folder.joinpath(filename).read_text())
+              # Only the previously observed latest release may be briefly retained.
+              # A conflicting new release or asset identity is an immediate failure.
+              if filename == 'latest-release.json' and release['id'] != int(os.environ['RELEASE_ID']) and release['tag_name'] == 'v1.13.8':
+                  pending = True
+                  continue
               assert release['id'] == int(os.environ['RELEASE_ID'])
-              assert release['draft'] is False and release['prerelease'] is False
-              assert release['published_at'] and release['tag_name'] == tag
+              assert release['prerelease'] is False and release['tag_name'] == tag
               assert release['target_commitish'] == os.environ['SOURCE_SHA']
-              assert release['html_url'] == expected_url
+              if filename == 'published.json':
+                  assert release['draft'] is False and release['published_at']
+              elif release['draft'] or not release['published_at'] or release['html_url'] != expected_url:
+                  pending = True
               apk = folder / f'Hail-{tag}.apk'
               files = (apk, Path(str(apk) + '.sha256'))
-              assert len(release['assets']) == len(files)
-              assert {item['name']: item['size'] for item in release['assets'] if item['state'] == 'uploaded'} == {
-                  path.name: path.stat().st_size for path in files
+              expected = {
+                  apk.name: (int(os.environ['APK_ASSET_ID']), int(os.environ['APK_ASSET_SIZE']), 'sha256:' + os.environ['SIGNED_SHA256']),
+                  apk.name + '.sha256': (int(os.environ['CHECKSUM_ASSET_ID']), int(os.environ['CHECKSUM_ASSET_SIZE']), 'sha256:' + os.environ['CHECKSUM_SHA256']),
               }
+              assert len(release['assets']) == len(files)
+              assert {
+                  item['name']: (item['id'], item['size'], item['digest'])
+                  for item in release['assets'] if item['state'] == 'uploaded'
+              } == expected
               for path in files:
                   asset = next(item for item in release['assets'] if item['name'] == path.name)
-                  assert asset['digest'] == 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()
-                  assert asset['browser_download_url'] == f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{path.name}"
+                  assert (path.stat().st_size, 'sha256:' + hashlib.sha256(path.read_bytes()).hexdigest()) == expected[path.name][1:]
+                  if filename != 'published.json' and asset['browser_download_url'] != f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{path.name}":
+                      pending = True
+          if pending:
+              raise SystemExit(75)
           print(expected_url)
           PYPUBLISHED
+            then
+              break
+            else
+              status="$?"
+              test "$status" -eq 75 || exit "$status"
+            fi
+            test "$attempt" -lt 8 || { echo '::error::Public release metadata did not become consistent in time.'; exit 1; }
+            sleep 3
+          done
           downloaded=$(mktemp -d "$RUNNER_TEMP/hail-public-check.XXXXXX")
           for item in "$filename" "$filename.sha256"; do
             # No Authorization header: the published assets must be publicly downloadable.
-            curl --fail --location --retry 3 --retry-delay 2 \
+            curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 45 --connect-timeout 10 --max-time 60 \
               "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$item" --output "$downloaded/$item"
           done
           (cd "$downloaded" && sha256sum --check "$filename.sha256")
