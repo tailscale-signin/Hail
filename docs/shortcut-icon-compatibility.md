@@ -34,6 +34,8 @@ Changes to recent shortcuts or their action menu made during approval enter a se
 
 The release checks require actual Home-screen image colors on both launchers, as well as native IDs, exact stored pixels, read-only URI grants, completion counts and duplicate prevention. Metadata-only success cannot pass these gates.
 
+The Android 10 compatibility check verifies distinctive expected pixels in the real Launcher3 workspace icon. Android 10's shell does not request `ACCESS_SHORTCUTS`, so adopting shell permissions cannot authorize a test running as Hail to inspect stored icons through `LauncherApps`. Android 11's shell requests that permission; its check additionally decodes the stored URI icon, compares the exact published pixels, and verifies the real launcher's read-only grant. Both versions still require a successful native pin, the private launch destination and arguments, and an interactive Home item.
+
 ## Restoration and compatibility scope
 
 Android's shortcut backup strips icon metadata, including bitmap, resource and URI icons. Hail's application files remain excluded from automatic backup. Its existing foreground repair reconstructs icon files and updates the surviving native records after restoration. Hail cannot reconstruct a record or desktop position already discarded by Android or Nova without the necessary original backup.
@@ -42,6 +44,9 @@ The public `ShortcutInfo.Builder.setIcon` documentation still describes URI icon
 
 ## Primary implementation references
 
+- [Android 10 launcher shortcut inspection permissions](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-10.0.0_r1/services/core/java/com/android/server/pm/LauncherAppsService.java)
+- [Android 10 shell permissions](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-10.0.0_r1/packages/Shell/AndroidManifest.xml)
+- [Android 11 shell permissions](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-11.0.0_r1/packages/Shell/AndroidManifest.xml)
 - [Android 11 shortcut service: URI icon handling](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-11.0.0_r1/services/core/java/com/android/server/pm/ShortcutService.java)
 - [Android 16 shortcut service: URI handling, grants and the failed notification](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r1/services/core/java/com/android/server/pm/ShortcutService.java)
 - [Android 16 pin acceptance](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r1/services/core/java/com/android/server/pm/ShortcutRequestPinProcessor.java)

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
@@ -27,6 +28,7 @@ import com.aistra.hail.app.HailData
 import com.aistra.hail.shortcut.ShortcutIconStore
 import com.aistra.hail.ui.api.InternalActionActivity
 import com.aistra.hail.ui.main.MainActivity
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -55,8 +57,14 @@ class ShortcutIconProviderTest {
             .resolveActivity(context.packageManager)!!.packageName
         val id = "icon-compat-${SystemClock.elapsedRealtime()}"
         val label = "Hail icon compatibility"
-        val shortcut = HShortcuts.appPinShortcut(AppInfo("com.android.settings"), id, label)
-        val icon = requireNotNull(shortcut.icon)
+        val coloredBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            for (y in 0 until height) for (x in 0 until width)
+                setPixel(x, y, if (x < width / 2) Color.MAGENTA else Color.rgb(128, 255, 0))
+        }
+        // Exercise the production SDK boundary with pixels a generic launcher fallback cannot match.
+        val icon = ShortcutIconStore.createIcon(context, coloredBitmap)
+        val shortcut = ShortcutInfoCompat.Builder(HShortcuts.appPinShortcut(AppInfo("com.android.settings"), id, label))
+            .setIcon(icon).build()
         assertEquals(if (Build.VERSION.SDK_INT >= 30) IconCompat.TYPE_URI else IconCompat.TYPE_BITMAP, icon.type)
         val preferences = PreferenceManager.getDefaultSharedPreferences(context)
         val originalBiometric = HailData.biometricLogin
@@ -78,10 +86,8 @@ class ShortcutIconProviderTest {
                 assertTrue("Launcher approval button missing", device.wait(Until.hasObject(approve), 15_000))
                 assertTrue("The approval dialog must show this shortcut's label",
                     device.hasObject(By.pkg(launcher).text(label)))
-                context.getExternalFilesDir("verification")?.let { folder ->
-                    folder.mkdirs()
-                    device.dumpWindowHierarchy(File(folder, "shortcut-icon-before-approval.xml"))
-                }
+                device.dumpWindowHierarchy(File(ShortcutIconAssertions.compatibilityEvidenceDirectory(context),
+                    "shortcut-icon-before-approval.xml"))
                 // Reacquire after the diagnostic snapshot and approve exactly once.
                 requireNotNull(device.findObject(approve)) { "Launcher approval button disappeared" }.click()
                 waitFor { manager.pinnedShortcuts.any { it.id == id } }
@@ -100,17 +106,25 @@ class ShortcutIconProviderTest {
                 }
                 val visible = requireNotNull(device.findObject(nativeIcon)) { "The real pinned icon must be visible on Home" }
                 assertTrue(visible.isEnabled && visible.isClickable && visible.isLongClickable)
-                if (Build.VERSION.SDK_INT >= 30) waitForLauncherRead(launcher, ShortcutIconAssertions.requireUri(context, icon))
-                val evidence = ShortcutIconAssertions.verifyStoredIcon(context, pin, launcher, icon)
-                    .put("androidSdk", Build.VERSION.SDK_INT).put("launcherPackage", launcher)
-                context.getExternalFilesDir("verification")?.let { folder ->
-                    folder.mkdirs()
-                    File(folder, "shortcut-icon-compatibility.json").writeText(evidence.toString(2))
+                val nativePixels = ShortcutIconAssertions.verifyNativeTwoColorIcon(context, device, launcher, label)
+                val evidence = if (Build.VERSION.SDK_INT >= 30) {
+                    waitForLauncherRead(launcher, ShortcutIconAssertions.requireUri(context, icon))
+                    ShortcutIconAssertions.verifyStoredIcon(context, pin, launcher, icon)
+                } else {
+                    // Android 10's shell does not hold ACCESS_SHORTCUTS. The actual Home pixels
+                    // above verify legacy decoding without pretending Hail is the launcher host.
+                    JSONObject().put("shortcutId", pin.id).put("iconType", icon.type)
+                        .put("storedIconInspection", "not_available_to_android_10_shell")
                 }
+                evidence.put("androidSdk", Build.VERSION.SDK_INT).put("launcherPackage", launcher)
+                    .put("nativeWorkspacePixels", nativePixels)
+                File(ShortcutIconAssertions.compatibilityEvidenceDirectory(context), "shortcut-icon-compatibility.json")
+                    .writeText(evidence.toString(2))
             }
         } finally {
             preferences.edit().putBoolean(HailData.BIOMETRIC_LOGIN, originalBiometric).commit()
             if (previousMarker == null) repairMarker.delete() else repairMarker.writeBytes(previousMarker)
+            coloredBitmap.recycle()
         }
     }
 
