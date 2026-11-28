@@ -61,6 +61,7 @@ class LargeShortcutBatchTest {
     private val progress = JSONArray()
     private val workspaceScans = JSONArray()
     private val fixtureLabel = Regex("Hail(?: [0-9]{3})?")
+    private var workspaceLookupReason = "not queried"
     private lateinit var device: UiDevice
     private var originalFlags = 0
     private var flagsChanged = false
@@ -368,11 +369,29 @@ class LargeShortcutBatchTest {
     private data class NativeWorkspacePage(val windowId: Int, val icons: List<NativeWorkspaceIcon>)
 
     private fun readWorkspacePage(): NativeWorkspacePage? {
-        val root = automation().rootInActiveWindow ?: return null
+        fun missing(reason: String): NativeWorkspacePage? {
+            workspaceLookupReason = reason
+            return null
+        }
+        val root = automation().rootInActiveWindow ?: return missing("no active root")
         val launcherPackage = launcher
-        if (root.packageName?.toString() != launcherPackage) return null
+        if (root.packageName?.toString() != launcherPackage) {
+            return missing("active package is ${root.packageName}")
+        }
+        // Child traversal works for native and virtual accessibility providers without
+        // depending on their optional findAccessibilityNodeInfosByText implementation.
+        val nodes = mutableListOf(root)
+        var index = 0
+        var childReads = 0
+        while (index < nodes.size) {
+            val node = nodes[index++]
+            val count = node.childCount
+            if (childReads + count > 1_024) return missing("accessibility tree exceeds 1024 child reads")
+            childReads += count
+            repeat(count) { child -> node.getChild(child)?.let(nodes::add) }
+        }
         val display = Rect(0, 0, device.displayWidth, device.displayHeight)
-        val icons = root.findAccessibilityNodeInfosByText("Hail").mapNotNull { node ->
+        val icons = nodes.mapNotNull { node ->
             val label = node.text?.toString() ?: return@mapNotNull null
             if (!fixtureLabel.matches(label) || node.packageName?.toString() != launcherPackage ||
                 node.windowId != root.windowId || !node.isVisibleToUser) return@mapNotNull null
@@ -380,6 +399,7 @@ class LargeShortcutBatchTest {
             if (!bounds.intersect(display) || bounds.isEmpty) return@mapNotNull null
             NativeWorkspaceIcon(label, bounds, node.isClickable, node.isLongClickable, node.isEnabled)
         }.sortedWith(compareBy({ it.label }, { it.bounds.top }, { it.bounds.left }))
+        workspaceLookupReason = "matched; nodes=${nodes.size}; childReads=$childReads; fixtureIcons=${icons.size}"
         return NativeWorkspacePage(root.windowId, icons)
     }
 
@@ -433,7 +453,7 @@ class LargeShortcutBatchTest {
             .put("scan", workspaceScans.length()).put("stage", stage)
             .put("elapsedMs", SystemClock.elapsedRealtime() - startedAt)
             .put("launcherPackage", launcher).put("windowId", snapshot?.windowId)
-            .put("stableForMs", stableForMs).put("icons", icons))
+            .put("stableForMs", stableForMs).put("lookup", workspaceLookupReason).put("icons", icons))
     }
 
     private fun persistWorkspaceScans() {
