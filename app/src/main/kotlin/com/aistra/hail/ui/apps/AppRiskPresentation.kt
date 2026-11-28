@@ -1,14 +1,32 @@
 package com.aistra.hail.ui.apps
 
 import android.content.Context
+import android.content.res.ColorStateList
 import com.aistra.hail.R
 import com.aistra.hail.app.AppRisk
+import com.aistra.hail.app.AppRiskFilter
 import com.aistra.hail.app.EssentialRole
 import com.aistra.hail.app.RiskLevel
 import com.aistra.hail.app.RiskEvidence
 import com.aistra.hail.utils.AppRisks
 
 object AppRiskPresentation {
+    fun filterLabel(context: Context, filter: AppRiskFilter): String = filter.level?.let {
+        level(context, it)
+    } ?: context.getString(R.string.app_filter_risk_all)
+
+    /** Only Apps-tab risk labels use this palette; names and unknown ratings retain theme colours. */
+    fun colors(context: Context, level: RiskLevel?, neutral: ColorStateList): ColorStateList {
+        val resource = when (level) {
+            RiskLevel.RECOMMENDED -> R.color.app_risk_recommended
+            RiskLevel.CAUTION -> R.color.app_risk_caution
+            RiskLevel.RISKY -> R.color.app_risk_risky
+            RiskLevel.UNSAFE -> R.color.app_risk_unsafe
+            RiskLevel.UNKNOWN, null -> return neutral
+        }
+        return ColorStateList.valueOf(context.getColor(resource))
+    }
+
     fun label(context: Context, risk: AppRisk): String {
         val level = level(context, risk.level)
         val kind = when {

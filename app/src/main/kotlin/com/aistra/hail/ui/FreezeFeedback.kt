@@ -22,9 +22,12 @@ object FreezeFeedback {
     private var toast: Toast? = null
 
     @MainThread
-    fun show(result: FreezeResult, anchor: View? = null) {
-        // Retained packages can have their stored setting changed without being installed.
-        val count = result.changed.count { it !in result.retainedSettings }
+    fun show(result: FreezeResult, anchor: View? = null) = show(result.confirmedInstalledCount, anchor)
+
+    @MainThread
+    fun show(count: Int, anchor: View? = null) {
+        // Include already-frozen targets; exclude absent packages and retained settings.
+        // An operation with no confirmed result reports zero without an error screen.
         val message = app.resources.getQuantityString(R.plurals.apps_frozen_count, count, count)
         overlay?.get()?.dismiss()
         toast?.cancel()

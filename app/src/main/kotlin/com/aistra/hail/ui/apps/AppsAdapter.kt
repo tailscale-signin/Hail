@@ -49,6 +49,7 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
 
     inner class ViewHolder(private val binding: ItemAppsBinding) : RecyclerView.ViewHolder(binding.root) {
         private val nameColors = binding.appName.textColors
+        private val riskColors = binding.appRisk.textColors
         var loadIconJob: Job? = null
         lateinit var info: ApplicationInfo
         private val pkg get() = info.packageName
@@ -76,7 +77,7 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
 
             binding.appIcon.apply {
                 loadIconJob = AppIconCache.loadIconBitmapAsync(
-                    context, info, HPackages.myUserId, this, row.grayscale && frozen
+                    context, info, HPackages.myUserId, this, row.grayscale && frozen, darken = frozen
                 )
             }
             binding.appName.apply {
@@ -91,6 +92,7 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
             }
             binding.appRisk.apply {
                 text = AppRiskPresentation.label(context, row.risk)
+                setTextColor(AppRiskPresentation.colors(context, row.risk.level, riskColors))
             }
             binding.appRiskReason.apply {
                 text = AppRiskPresentation.explanation(context, row.risk)

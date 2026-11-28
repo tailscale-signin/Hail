@@ -529,7 +529,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }
         if (mode == HailData.MODE_DEFAULT) {
             trace?.skipped(packages.singleOrNull(), "Idle mode requires package controls or Android Settings")
-            binding.root.showActionFeedback(getString(R.string.msg_guide))
+            if (frozen) {
+                binding.root.showActionFeedback(null)
+                FreezeFeedback.show(0, binding.root)
+            } else binding.root.showActionFeedback(getString(R.string.msg_guide))
             return
         }
         val origin = binding
@@ -543,7 +546,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     runCatching { !HShizuku.isRoot }.getOrDefault(false)
                 }) {
                     trace?.skipped(null, "ADB-backed Shizuku cannot hide packages")
-                    if (_binding === origin) origin.root.showActionFeedback(getString(R.string.shizuku_hide_adb))
+                    if (_binding === origin) {
+                        if (frozen && isResumed) FreezeFeedback.show(0, origin.root)
+                        else if (!frozen) origin.root.showActionFeedback(getString(R.string.shizuku_hide_adb))
+                    }
                     return@launch
                 }
                 val result = AppManager.changeFrozen(packages, frozen, mode = mode, trace = trace)
@@ -555,14 +561,17 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     }
                 }
                 if (_binding === origin) {
-                    origin.root.showActionFeedback(result.failureDetails(frozen))
+                    origin.root.showActionFeedback(if (frozen) null else result.failureDetails(false))
                     if (frozen && isResumed) FreezeFeedback.show(result, origin.root)
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: RuntimeException) {
+            } catch (e: Exception) {
                 trace?.error("action_failed", packages.singleOrNull(), e)
-                if (_binding === origin) origin.root.showActionFeedback(e.localizedMessage ?: host.getString(R.string.permission_denied))
+                if (_binding === origin) {
+                    if (frozen && isResumed) FreezeFeedback.show(0, origin.root)
+                    else if (!frozen) origin.root.showActionFeedback(e.localizedMessage ?: host.getString(R.string.permission_denied))
+                }
             } finally {
                 operations--
                 if (_binding === origin) {

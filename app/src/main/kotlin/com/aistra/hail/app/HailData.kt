@@ -42,6 +42,7 @@ object HailData {
     const val FILTER_SYSTEM_APPS = "filter_system_apps"
     const val FILTER_FROZEN_APPS = "filter_frozen_apps"
     const val FILTER_UNFROZEN_APPS = "filter_unfrozen_apps"
+    const val FILTER_RISK_LEVEL = "filter_risk_level"
     const val OWNER = "owner_"
     const val DHIZUKU = "dhizuku_"
     const val SU = "su_"
@@ -143,6 +144,7 @@ object HailData {
     val filterSystemApps get() = sp.getBoolean(FILTER_SYSTEM_APPS, false)
     val filterFrozenApps get() = sp.getBoolean(FILTER_FROZEN_APPS, true)
     val filterUnfrozenApps get() = sp.getBoolean(FILTER_UNFROZEN_APPS, true)
+    val appRiskFilter get() = AppRiskFilter.fromPreference(sp.getString(FILTER_RISK_LEVEL, null))
     val workingMode get() = sp.getString(WORKING_MODE, MODE_DEFAULT)!!
     val recentShortcuts get() = sp.getBoolean(RECENT_SHORTCUTS, false)
     val biometricLogin get() = sp.getBoolean(BIOMETRIC_LOGIN, false)
@@ -263,4 +265,8 @@ object HailData {
     fun changeAppsSort(sort: String) = sp.edit { putString(SORT_BY, sort) }
 
     fun changeAppsFilter(filter: String, enabled: Boolean) = sp.edit { putBoolean(filter, enabled) }
+
+    fun changeAppsRiskFilter(filter: AppRiskFilter) = sp.edit {
+        putString(FILTER_RISK_LEVEL, filter.preferenceValue)
+    }
 }

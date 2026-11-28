@@ -79,6 +79,7 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
         val system = HailData.filterSystemApps
         val frozenApps = HailData.filterFrozenApps
         val unfrozenApps = HailData.filterUnfrozenApps
+        val riskFilter = HailData.appRiskFilter
         val gray = HailData.grayscaleIcon
         val nineKey = HailData.nineKeySearch
         filterJob = viewModelScope.launch {
@@ -88,6 +89,7 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
                     val info = entry.info
                     val record = entry.record
                     val pkg = info.packageName
+                    if (!riskFilter.matches(entry.risk.level)) return@mapNotNull null
                     if (!(if (HPackages.isSystemApp(info)) system else users)) return@mapNotNull null
                     val frozen = AppManager.state(record, mode) == AppInfo.State.FROZEN
                     if (!(if (frozen) frozenApps else unfrozenApps)) return@mapNotNull null

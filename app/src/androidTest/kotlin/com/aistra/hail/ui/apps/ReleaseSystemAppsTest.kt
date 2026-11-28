@@ -292,7 +292,9 @@ class ReleaseSystemAppsTest {
                     await(text(R.string.enable_app)).click()
                     expectSetting(pkg, enabled)
                 } else {
-                    await(res("report").textContains("Shell cannot change component state"))
+                    await(res("snackbar_text").text(context.resources.getQuantityString(R.plurals.apps_frozen_count, 0, 0)))
+                    assertFalse("Freeze attempts do not append an outcome report",
+                        device.hasObject(res("report").textContains("Shell cannot change component state")))
                     expectSetting(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
                 }
                 device.pressBack()
@@ -300,10 +302,11 @@ class ReleaseSystemAppsTest {
                 menu(R.string.action_freeze_all, "action_freeze_all")
                 expectSetting(packages.first(), disableState)
                 if (root) expectSetting(pkg, disableState) else {
-                    await(res("action_feedback_message").textContains("Shell cannot change component state"))
+                    await(res("snackbar_text").text(context.resources.getQuantityString(R.plurals.apps_frozen_count, 1, 1)))
                     expectSetting(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
-                    assertFalse("Freeze failures remain inline", device.hasObject(By.res("android", "button1")))
-                    await(res("dismiss_action_feedback")).click()
+                    assertFalse("Freeze outcomes use only the brief count overlay", device.hasObject(res("action_feedback_panel")))
+                    assertFalse("Freeze outcomes do not open a dialog", device.hasObject(By.res("android", "button1")))
+                    assertFalse(device.hasObject(text(R.string.action_needs_attention)))
                 }
                 exportLog(if (root) "root" else "shell")
             }

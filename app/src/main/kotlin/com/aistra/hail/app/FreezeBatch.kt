@@ -13,6 +13,10 @@ data class FreezeResult(
     val failureReasons: Map<String, String> = emptyMap(),
     val retainedSettings: Set<String> = emptySet()
 ) {
+    /** Installed targets confirmed in the requested state, including targets already there. */
+    val confirmedInstalledCount: Int
+        get() = (changed + unchanged - retainedSettings).size
+
     fun reachedTarget(pkg: String, freezing: Boolean = false) =
         pkg in changed || pkg in unchanged || (freezing && pkg in notInstalled)
 }

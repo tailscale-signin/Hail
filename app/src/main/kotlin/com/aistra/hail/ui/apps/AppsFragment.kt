@@ -21,6 +21,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
 import com.aistra.hail.app.AppManager
+import com.aistra.hail.app.AppRiskFilter
 import com.aistra.hail.app.HailData
 import com.aistra.hail.databinding.FragmentAppsBinding
 import com.aistra.hail.extensions.*
@@ -38,6 +39,7 @@ import com.aistra.hail.utils.HUI
 import com.aistra.hail.views.HRecyclerView
 import com.aistra.hail.ui.PrivateDialogBuilder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.FileInputStream
@@ -108,6 +110,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             registerForContextMenu(this)
         }
         configureSortControls()
+        configureRiskFilterControls()
 
         model.isRefreshing.observe(viewLifecycleOwner) {
             binding.refresh.isRefreshing = it
@@ -160,6 +163,32 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
     private fun syncSortControl() {
         val position = sortOptions.indexOfFirst { it.first == HailData.sortBy }.coerceAtLeast(0)
         _binding?.appsSort?.let { if (it.selectedItemPosition != position) it.setSelection(position, false) }
+    }
+
+    private fun configureRiskFilterControls() {
+        binding.appsRiskFilterControls.applyDefaultInsetter {
+            marginRelative(isRtl, start = !isLandscape, end = true)
+        }
+        binding.appsRiskFilter.adapter = AppRiskFilterAdapter(requireContext())
+        syncRiskFilterControl()
+        binding.appsRiskFilter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val filter = AppRiskFilter.entries.getOrNull(position) ?: return
+                if (filter == HailData.appRiskFilter) return
+                HailData.changeAppsRiskFilter(filter)
+                updateDisplayAppList()
+                _binding?.recyclerView?.scrollToPosition(0)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+    }
+
+    private fun syncRiskFilterControl() {
+        val position = AppRiskFilter.entries.indexOf(HailData.appRiskFilter)
+        _binding?.appsRiskFilter?.let {
+            if (it.selectedItemPosition != position) it.setSelection(position, false)
+        }
     }
 
     override fun onItemClick(buttonView: CompoundButton) {
@@ -236,10 +265,27 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         // The action was labelled from this snapshot. Repeating it must never reverse a newer change.
         viewLifecycleOwner.lifecycleScope.launch {
             binding.root.showActionFeedback(null)
-            val result = AppManager.changeFrozen(listOf(pkg), disable, mode = mode, trace = trace)
-            binding.root.showActionFeedback(result.failureDetails(disable))
-            if (disable && isResumed) FreezeFeedback.show(result, binding.root)
-            if (result.changed.isEmpty()) updateAppList()
+            try {
+                val result = AppManager.changeFrozen(listOf(pkg), disable, mode = mode, trace = trace)
+                val currentBinding = _binding ?: return@launch
+                if (disable) {
+                    if (isResumed) FreezeFeedback.show(result, currentBinding.root)
+                } else {
+                    currentBinding.root.showActionFeedback(result.failureDetails(false))
+                }
+                if (result.changed.isEmpty()) updateAppList()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                trace?.error("apps_menu", pkg, error)
+                val currentBinding = _binding ?: return@launch
+                if (disable) {
+                    if (isResumed) FreezeFeedback.show(0, currentBinding.root)
+                } else {
+                    currentBinding.root.showActionFeedback(getString(R.string.operation_failed,
+                        error.localizedMessage ?: "Unknown"))
+                }
+                updateAppList()
+            }
         }
     }
 
@@ -318,6 +364,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             }
         ).isChecked = true
         syncSortControl()
+        syncRiskFilterControl()
         menu.findItem(
             if (HailData.filterSystemApps) R.id.filter_system_apps else R.id.filter_user_apps
         ).isChecked = true
@@ -377,12 +424,14 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
 
     override fun onResume() {
         super.onResume()
+        syncRiskFilterControl()
         updateAppList()
     }
 
     override fun onDestroyView() {
         contextApp = null
         binding.appsSort.onItemSelectedListener = null
+        binding.appsRiskFilter.onItemSelectedListener = null
         binding.recyclerView.adapter = null
         _binding = null
         super.onDestroyView()
