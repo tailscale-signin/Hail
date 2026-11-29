@@ -8,6 +8,7 @@ import android.content.pm.LauncherApps
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
@@ -65,7 +66,10 @@ class BulkShortcutLauncherTest {
 
     private fun waitFor(condition: () -> Boolean) {
         val end = SystemClock.elapsedRealtime() + 15_000
-        while (!condition() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100)
+        while (SystemClock.elapsedRealtime() < end) {
+            if (condition()) return
+            SystemClock.sleep(100)
+        }
         assertTrue(condition())
     }
 
@@ -94,10 +98,64 @@ class BulkShortcutLauncherTest {
                 device.displayWidth / 2, device.displayHeight / 2, 20)
             device.waitForIdle(500)
         }
-        var node = instrumentation.uiAutomation.rootInActiveWindow
-            ?.findAccessibilityNodeInfosByText(label)?.firstOrNull { it.text?.toString() == label }
-        while (node != null && !node.isClickable) node = node.parent
-        if (node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) != true) await(By.text(label)).click()
+        var geometry: Pair<Int, Rect>? = null
+        var stableSince = SystemClock.elapsedRealtime()
+        waitFor {
+            val current = visiblePreference(label)?.let {
+                it.windowId to Rect().also(it::getBoundsInScreen)
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (current == null || current != geometry) {
+                geometry = current
+                stableSince = now
+            }
+            current != null && now - stableSince >= 500
+        }
+        val node = requireNotNull(visiblePreference(label)) { "Visible preference disappeared: $label" }
+        assertEquals("Preference moved after settling", geometry,
+            node.windowId to Rect().also(node::getBoundsInScreen))
+        // Compose does not implement provider text search. A fallback coordinate
+        // tap can merely stop the preceding scroll; use the actual visible action.
+        val accepted = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val evidence = "label=$label; bounds=${geometry?.second}; window=${node.windowId}; accepted=$accepted\n"
+        context.getExternalFilesDir("verification")?.let { folder ->
+            folder.mkdirs()
+            File(folder, "widget-refresh-button-activation.txt").writeText(evidence)
+        }
+        assertTrue("Android must accept the visible preference's ACTION_CLICK: $evidence", accepted)
+    }
+
+    private fun visiblePreference(label: String): AccessibilityNodeInfo? {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
+        if (root.packageName?.toString() != context.packageName) return null
+        // Walk fresh virtual children, as UiAutomator does, instead of calling
+        // findAccessibilityNodeInfosByText on Compose's node provider.
+        val nodes = mutableListOf(root)
+        var index = 0
+        var childReads = 0
+        while (index < nodes.size) {
+            val parent = nodes[index++]
+            val count = parent.childCount
+            if (childReads + count > 1_024) return null
+            childReads += count
+            repeat(count) { parent.getChild(it)?.let(nodes::add) }
+        }
+        var node = nodes.filter {
+            it.text?.toString() == label && it.packageName?.toString() == context.packageName &&
+                it.windowId == root.windowId && it.isEnabled && it.isVisibleToUser
+        }.singleOrNull() ?: return null
+        var ancestors = 0
+        while (!node.isClickable) {
+            if (++ancestors > 32) return null
+            node = node.parent ?: return null
+        }
+        val bounds = Rect().also(node::getBoundsInScreen)
+        return node.takeIf {
+            it.packageName?.toString() == context.packageName && it.windowId == root.windowId &&
+                it.isEnabled && it.isVisibleToUser && !bounds.isEmpty &&
+                Rect.intersects(bounds, Rect(0, 0, device.displayWidth, device.displayHeight)) &&
+                it.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_CLICK }
+        }
     }
 
     @Test fun existingWidgetCanBeRestoredRefreshedAndAddedAgain() {

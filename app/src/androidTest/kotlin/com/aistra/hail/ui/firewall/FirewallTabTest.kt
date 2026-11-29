@@ -173,12 +173,20 @@ class FirewallTabTest {
 
     @Test fun notificationEntryOpensTheFirewallTabAndAddsNoSecondLauncher() = withSettings {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { it.startActivity(Intent(it, FirewallEntry::class.java)) }
-            awaitActivity(MainActivity::class.java)
-            waitFor("Firewall entry redirects into the Hail tab") {
-                var firewall = false
-                scenario.onActivity { firewall = controller(it).currentDestination?.id == R.id.nav_firewall }
-                firewall
+            var originalHost: MainActivity? = null
+            scenario.onActivity {
+                originalHost = it
+                it.startActivity(Intent(it, FirewallEntry::class.java))
+            }
+            waitFor("Firewall entry returns to the resumed Hail host on the Firewall tab") {
+                var returned = false
+                instrumentation.runOnMainSync {
+                    val resumedHost = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<MainActivity>().firstOrNull()
+                    returned = resumedHost != null && resumedHost === originalHost &&
+                        controller(resumedHost).currentDestination?.id == R.id.nav_firewall
+                }
+                returned
             }
             val launchers = context.packageManager.queryIntentActivities(
                 Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName), 0)
@@ -231,6 +239,7 @@ class FirewallTabTest {
                 shown
             }
             device.pressBack()
+            awaitAppRows(scenario)
             capture(scenario, "local-appearance")
         }
     }
@@ -354,8 +363,11 @@ class FirewallTabTest {
 
     private fun waitFor(message: String, predicate: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + 15_000
-        while (!predicate() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(75)
-        assertTrue(message, predicate())
+        do {
+            if (predicate()) return
+            SystemClock.sleep(75)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        fail(message)
     }
 
     private fun capture(scenario: ActivityScenario<MainActivity>, name: String, samplePackage: String = "") {

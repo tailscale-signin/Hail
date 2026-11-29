@@ -38,7 +38,10 @@ object ShizukuUserServiceManager {
     val availability: StateFlow<Boolean> = _availability
 
     init {
-        Shizuku.addBinderReceivedListenerSticky { invalidate() }
+        // No service is cached on first access. A sticky callback can be posted to main
+        // after an off-main obtain() has already started binding, invalidating that bind
+        // even though the Shizuku server has not changed. Only later arrivals invalidate.
+        Shizuku.addBinderReceivedListener { invalidate() }
         Shizuku.addBinderDeadListener { invalidate() }
     }
 
