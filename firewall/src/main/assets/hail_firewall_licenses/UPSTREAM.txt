@@ -24,7 +24,9 @@ fixes, and pausing Wireless debugging status polling in the background.
 Modified on 2026-11-28: the upstream application is an Android library hosted in
 Hail's Firewall tab. Hail retains its application ID, signing identity, existing
 app-freezing functions and Android 6.0 minimum install level. Firewall entry
-points require Android 11 or later. Firewall activities, services, receivers,
+points require Android 11 or later. The VPN backend supports that baseline;
+privileged UID rule backends require Android 13 or later and supported, observable
+network-policy APIs. Firewall activities, services, receivers,
 resources and preferences have their own namespace; standalone launcher branding
 and the upstream APK updater are adapted to the host application.
 

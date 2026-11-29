@@ -73,7 +73,7 @@ jobs:
           from pathlib import Path
           import shutil
           source = Path.home() / '.gradle/caches/modules-2'
-          destination = Path('.ci-firewall-dependencies/modules-2')
+          destination = Path('ci-firewall-dependencies/modules-2')
           for entry in source.glob('metadata-*'):
               shutil.copytree(entry, destination / entry.name, dirs_exist_ok=True)
           groups = ('androidx.fragment', 'androidx.recyclerview', 'androidx.compose.runtime',
@@ -88,7 +88,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: Hail-firewall-build-dependencies
-          path: .ci-firewall-dependencies/
+          path: ci-firewall-dependencies/
           retention-days: 1
           if-no-files-found: ignore
       - name: Record candidate APK checksums

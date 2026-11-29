@@ -220,8 +220,8 @@ abstract class WidgetConfigActivity : BaseActivity() {
     }
 
     private fun confirm() {
-        // The configuration activity is exported for launchers. Never let an
-        // arbitrary ID redirect these writes to another Hail widget/provider.
+        // Hail's authenticated entry admits launcher requests. Recheck here so
+        // an ID cannot redirect these writes to another Hail widget/provider.
         if (!hasValidWidgetTarget() || AppLock.isContentLocked(this)) {
             setResult(Activity.RESULT_CANCELED)
             finish()

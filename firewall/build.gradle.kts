@@ -1,4 +1,6 @@
 import javax.inject.Inject
+import java.util.zip.GZIPInputStream
+import java.security.MessageDigest
 import org.gradle.api.file.ArchiveOperations
 import org.gradle.api.file.FileSystemOperations
 import org.gradle.process.ExecOperations
@@ -143,8 +145,8 @@ abstract class ExpandBundledFontTask : DefaultTask() {
     @get:InputFile abstract val compressedFont: RegularFileProperty
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
     @TaskAction fun expand() {
-        val bytes = java.util.zip.GZIPInputStream(compressedFont.get().asFile.inputStream()).use { it.readBytes() }
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val bytes = GZIPInputStream(compressedFont.get().asFile.inputStream()).use { it.readBytes() }
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         check(bytes.size == 11727056 && digest == "b7d1d16fed94c9704432772df79b54492e15f77e65c3173322af8c088e5125e9") {
             "Bundled upstream font checksum mismatch"
         }

@@ -120,16 +120,8 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/hail_fw_profile_widget_info" />
         </receiver>
-        <activity android:name="com.aistra.hail.firewall.ui.ProfileWidgetConfigActivity" android:exported="true" android:label="@string/hail_fw_widget_profile_label" android:theme="@style/HailFirewall.Theme.ShizuWall" android:enabled="@bool/hail_fw_firewall_available">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
-            </intent-filter>
-        </activity>
-        <activity android:name="com.aistra.hail.firewall.ui.FirewallWidgetConfigActivity" android:exported="true" android:label="@string/hail_fw_widget_firewall_label" android:theme="@style/HailFirewall.Theme.ShizuWall" android:enabled="@bool/hail_fw_firewall_available">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
-            </intent-filter>
-        </activity>
+        <activity android:name="com.aistra.hail.firewall.ui.ProfileWidgetConfigActivity" android:exported="false" android:label="@string/hail_fw_widget_profile_label" android:theme="@style/HailFirewall.Theme.ShizuWall" android:enabled="@bool/hail_fw_firewall_available" />
+        <activity android:name="com.aistra.hail.firewall.ui.FirewallWidgetConfigActivity" android:exported="false" android:label="@string/hail_fw_widget_firewall_label" android:theme="@style/HailFirewall.Theme.ShizuWall" android:enabled="@bool/hail_fw_firewall_available" />
         <activity android:name="com.aistra.hail.firewall.ui.FirewallAutomationActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
         <receiver android:name="com.aistra.hail.firewall.automation.FirewallAutomationReceiver" android:exported="true" android:enabled="@bool/hail_fw_firewall_available">
             <intent-filter>

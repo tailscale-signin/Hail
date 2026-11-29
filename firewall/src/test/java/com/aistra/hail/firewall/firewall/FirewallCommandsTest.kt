@@ -105,6 +105,16 @@ class FirewallCommandsTest {
     }
 
     @Test
+    fun malformedPackageCannotBecomeAnExecutableFallbackCommand() {
+        listOf("com.a;reboot", "com.a extra", "com.a\nreboot", "-1:com.a", "com.a/Activity").forEach { key ->
+            val command = "cmd connectivity set-package-networking-enabled false $key"
+            assertTrue(FirewallCommands.isMutationCommand(command))
+            assertNull(FirewallCommands.parseNetworking(command))
+            assertTrue(runCatching { FirewallCommands.block(key) }.isFailure)
+        }
+    }
+
+    @Test
     fun isNetworkingCommandAcceptsGeneratedBlock() {
         assertTrue(FirewallCommands.isNetworkingCommand(FirewallCommands.block("com.foo")))
     }

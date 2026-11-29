@@ -1,0 +1,56 @@
+package com.aistra.hail.firewall.backup
+
+import org.json.JSONArray
+import org.junit.Assert.*
+import org.junit.Test
+
+class FirewallBackupPolicyTest {
+    @Test fun rejectsTypeConfusionBeforePreferencesAreWritten() {
+        rejects { FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "working_mode", "boolean", true) }
+        rejects { FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "selected_apps", "string", "com.example.app") }
+        rejects { FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "show_system_apps", "string", "true") }
+        rejects { FirewallBackupPolicy.shouldImport("hail_firewall_adb", "port", "string", "5555") }
+        rejects { FirewallBackupPolicy.shouldImport("hail_firewall_ui", "tour_shown", "int", 1) }
+    }
+
+    @Test fun rejectsValuesThatDoNotMatchTheirDeclaredKnownType() {
+        rejects { FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "working_mode", "string", true) }
+        rejects { FirewallBackupPolicy.shouldImport("hail_firewall_adb", "port", "int", Int.MAX_VALUE.toLong() + 1) }
+        rejects { FirewallBackupPolicy.shouldImport("hail_firewall_adb", "port", "int", 1.5) }
+        rejects { FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "selected_apps", "string_set", JSONArray().put("com.example.app").put(7)) }
+    }
+
+    @Test fun ignoresSecretsRecoveryStateUnknownStoresAndUnknownLegacyKeys() {
+        for (key in listOf("firewall_enabled", "active_packages", "firewall_saved_elapsed", "firewall_update_ts",
+            "smart_foreground_app", "firewall_temporary_packages", "shizuku_server_id", "app_lock_enabled",
+            "app_lock_pin", "app_lock_biometric", "app_lock_pin_length", "access_key", "daemon_token",
+            "future_unknown_key", "apps_cache_json_v1", "secondary_user_apps_cache")) {
+            assertFalse(key, FirewallBackupPolicy.shouldImport("HailFirewallPrefs", key, "string", "ignored"))
+        }
+        assertFalse(FirewallBackupPolicy.shouldImport("hail_firewall_adb", "is_paired", "boolean", true))
+        assertFalse(FirewallBackupPolicy.shouldImport("hail_firewall_ownership", "journal", "string", "ignored"))
+        assertFalse(FirewallBackupPolicy.shouldImport("com.aistra.hail_preferences", "working_mode", "string", "ROOT"))
+        assertFalse(FirewallBackupPolicy.shouldImport("../HailFirewallPrefs", "working_mode", "string", "ROOT"))
+    }
+
+    @Test fun preservesKnownUpstreamSettingsAndBoundedWidgetKeys() {
+        assertTrue(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "working_mode", "string", "SHIZUKU"))
+        assertTrue(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "profiles_json", "string", "[]"))
+        assertTrue(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "selected_apps", "string_set", JSONArray().put("150:com.example.app")))
+        assertTrue(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "floating_button_size", "int", 56))
+        assertTrue(FirewallBackupPolicy.shouldImport("hail_firewall_ui", "onboarding_complete", "boolean", true))
+        assertTrue(FirewallBackupPolicy.shouldImport("hail_firewall_adb", "port", "int", 5555))
+        assertTrue(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "profile_widget_12", "string", "profile-id"))
+        rejects { FirewallBackupPolicy.shouldImport("HailFirewallPrefs", "widget_theme_12", "boolean", true) }
+        assertNull(FirewallBackupPolicy.expectedType("HailFirewallPrefs", "profile_widget_2147483648"))
+        assertNull(FirewallBackupPolicy.expectedType("HailFirewallPrefs", "profile_widget_../1"))
+    }
+
+    private fun rejects(action: () -> Unit) {
+        try {
+            action()
+            fail("A malformed known preference must reject the backup")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+}

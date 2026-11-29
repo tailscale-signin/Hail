@@ -48,6 +48,7 @@ public class SystemDaemon {
     private static final String FW_GET_COMMAND = "fw-uid-get";
     private static final String FW_LEASE_COMMAND = "fw-uid-lease";
     private static final String FW_PACKAGE_COMMAND = "fw-package-uid";
+    private static final String FW_CHAIN_GET_COMMAND = "fw-chain-get";
     private static final String FG_TASK_COMMAND = "fg-task";
     private static final String FG_WATCH_COMMAND = "fg-watch";
     private static final long FG_DEBOUNCE_MS = 150;
@@ -268,9 +269,11 @@ public class SystemDaemon {
             } else if (command.trim().startsWith(FW_GET_COMMAND + " ")) {
                 result = readRuleCommand(command.trim().substring(FW_GET_COMMAND.length() + 1));
             } else if (command.trim().startsWith(FW_LEASE_COMMAND + " ")) {
-                result = setUidFirewallRules(command.trim().substring(FW_LEASE_COMMAND.length() + 1), true);
+                result = setLeasedUidRules(command.trim().substring(FW_LEASE_COMMAND.length() + 1));
             } else if (command.trim().startsWith(FW_PACKAGE_COMMAND + " ")) {
                 result = resolvePackageCommand(command.trim().substring(FW_PACKAGE_COMMAND.length() + 1));
+            } else if (command.trim().equals(FW_CHAIN_GET_COMMAND)) {
+                result = firewallChainState();
             } else if (command.trim().equalsIgnoreCase(FG_WATCH_COMMAND)) {
                 final PrintWriter sink = writer;
                 watchForegroundTask(new ForegroundEmitter() {
@@ -352,6 +355,18 @@ public class SystemDaemon {
         }
     }
 
+    public static String firewallChainState() {
+        try {
+            requireFirewallPlatform();
+            Object service = connectivityService();
+            if (service == null) throw new IllegalStateException("connectivity service unavailable");
+            return ((Boolean) service.getClass().getMethod("getFirewallChainEnabled", int.class)
+                    .invoke(service, FIREWALL_CHAIN_OEM_DENY_3)).toString();
+        } catch (Throwable failure) {
+            return "Error: " + ((failure.getCause() != null) ? failure.getCause() : failure);
+        }
+    }
+
     public static void applyUidRule(Object service, Method setter, int chain, int uid, int rule) throws Exception {
         synchronized (RULE_LOCK) {
             foregroundLeases.remove(chain + ":" + uid);
@@ -359,15 +374,28 @@ public class SystemDaemon {
         }
     }
 
-    public static void applyForegroundLease(Object service, Method setter, int chain, int uid) throws Exception {
+    public static void applyForegroundLease(Object service, Method setter, int chain, int uid,
+            String expectedTask, long expiresAt) throws Exception {
         synchronized (RULE_LOCK) {
             validateRule(chain, uid, 0);
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (expiresAt <= now || expiresAt - now > FOREGROUND_LEASE_MS) {
+                throw new IllegalArgumentException("Foreground lease deadline is expired or exceeds ten seconds");
+            }
+            if (expectedTask == null || !expectedTask.equals(foregroundTask())) {
+                throw new IllegalStateException("Foreground task changed before the helper could grant access");
+            }
             if (leaseTimerStarted.compareAndSet(false, true)) {
                 leaseExecutor.scheduleWithFixedDelay(() -> expireForegroundLeases(false), 1, 1, TimeUnit.SECONDS);
             }
             // Register before mutation so interruption cannot leave an untracked allow.
-            foregroundLeases.put(chain + ":" + uid, android.os.SystemClock.elapsedRealtime() + FOREGROUND_LEASE_MS);
+            foregroundLeases.put(chain + ":" + uid, expiresAt);
             applyVerifiedUidRule(service, setter, chain, uid, 0);
+            if (android.os.SystemClock.elapsedRealtime() >= expiresAt || !expectedTask.equals(foregroundTask())) {
+                applyVerifiedUidRule(service, setter, chain, uid, FIREWALL_RULE_DENY);
+                foregroundLeases.remove(chain + ":" + uid);
+                throw new IllegalStateException("Foreground confirmation expired during the rule update");
+            }
         }
     }
 
@@ -494,6 +522,13 @@ public class SystemDaemon {
         }
     }
 
+    public static String finishForegroundLeases() {
+        expireForegroundLeases(true);
+        synchronized (RULE_LOCK) {
+            return foregroundLeases.isEmpty() ? "OK" : "Error: previous helper still has pending foreground restoration";
+        }
+    }
+
     public static String firewallSnapshot() {
         Process process = null;
         try {
@@ -563,10 +598,21 @@ public class SystemDaemon {
     }
 
     private static String setUidFirewallRules(String encodedRules) {
-        return setUidFirewallRules(encodedRules, false);
+        return setUidFirewallRules(encodedRules, null, 0);
     }
 
-    private static String setUidFirewallRules(String encodedRules, boolean temporary) {
+    private static String setLeasedUidRules(String command) {
+        try {
+            String[] fields = command.split("\\|", 3);
+            if (fields.length != 3 || !fields[0].matches("[0-9]+:[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")) {
+                throw new IllegalArgumentException("Invalid foreground lease request");
+            }
+            return setUidFirewallRules(fields[2], fields[0], Long.parseLong(fields[1]));
+        } catch (Exception failure) { return "Error: " + failure; }
+    }
+
+    private static String setUidFirewallRules(String encodedRules, String expectedTask, long expiresAt) {
+        boolean temporary = expectedTask != null;
         Object service = null;
         Method setter = null;
         String setupError = null;
@@ -610,7 +656,7 @@ public class SystemDaemon {
                 } else {
                     try {
                         if (temporary && rule != 0) throw new IllegalArgumentException("Only allow rules can be leased");
-                        if (temporary) applyForegroundLease(service, setter, chain, uid);
+                        if (temporary) applyForegroundLease(service, setter, chain, uid, expectedTask, expiresAt);
                         else applyUidRule(service, setter, chain, uid, rule);
                         response = "OK " + uid + " " + rule;
                     } catch (Throwable t) {
@@ -832,9 +878,11 @@ public class SystemDaemon {
                 } else if (command.startsWith(FW_GET_COMMAND + " ")) {
                     result = readRuleCommand(command.substring(FW_GET_COMMAND.length() + 1));
                 } else if (command.startsWith(FW_LEASE_COMMAND + " ")) {
-                    result = setUidFirewallRules(command.substring(FW_LEASE_COMMAND.length() + 1), true);
+                    result = setLeasedUidRules(command.substring(FW_LEASE_COMMAND.length() + 1));
                 } else if (command.startsWith(FW_PACKAGE_COMMAND + " ")) {
                     result = resolvePackageCommand(command.substring(FW_PACKAGE_COMMAND.length() + 1));
+                } else if (FW_CHAIN_GET_COMMAND.equals(command)) {
+                    result = firewallChainState();
                 } else if (FG_TASK_COMMAND.equals(command)) {
                     result = foregroundTask();
                 } else {

@@ -20,6 +20,7 @@ import androidx.appcompat.view.menu.MenuBuilder
 import androidx.lifecycle.lifecycleScope
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.automation.FirewallAutomationAccess
+import com.aistra.hail.firewall.backup.FirewallBackupPolicy
 import com.aistra.hail.firewall.profiles.ProfileTileSlots
 import com.aistra.hail.firewall.profiles.ProfilesStore
 import com.aistra.hail.firewall.services.ScreenLockMonitorService
@@ -255,7 +256,7 @@ class SettingsActivity : BaseActivity() {
                         for (profile in ProfilesStore.getProfiles(this@SettingsActivity)) {
                             ProfileTileSlots.releaseSlot(this@SettingsActivity, profile)
                         }
-                        val stores = firewallPreferenceFiles() + setOf(TrackerRegistry.PREFS_NAME, "hail_firewall_adb_logs")
+                        val stores = firewallPreferenceFiles() + setOf(TrackerRegistry.PREFS_NAME, "hail_firewall_adb_logs", "hail_firewall_adb_ui")
                         val cleared = stores.map { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }.all { it }
                         check(cleared) { "Firewall settings could not be cleared" }
                         check(createDeviceProtectedStorageContext().getSharedPreferences(MainActivity.PREF_NAME, MODE_PRIVATE).edit().clear().commit()) {
@@ -441,6 +442,7 @@ class SettingsActivity : BaseActivity() {
 
         for (key in sharedPreferencesMap.keys.sorted()) {
             if (key in excludedKeys || key in excludedBackupKeys()) continue
+            if (FirewallBackupPolicy.expectedType(sharedPreferencesName, key) == null) continue
             val value = sharedPreferencesMap[key] ?: continue
             val entry = JSONObject().put("key", key)
 
@@ -475,7 +477,9 @@ class SettingsActivity : BaseActivity() {
                 else -> continue
             }
 
-            entries.put(entry)
+            if (FirewallBackupPolicy.shouldImport(sharedPreferencesName, key, entry.getString("type"), entry.get("value"))) {
+                entries.put(entry)
+            }
         }
 
         return JSONObject().put("entries", entries)
@@ -494,17 +498,7 @@ class SettingsActivity : BaseActivity() {
                 val entry = entries.optJSONObject(index) ?: throw IllegalArgumentException("Invalid settings entry")
                 val key = entry.optString("key")
                 require(key.isNotBlank() && key.length <= 256 && key.none(Char::isISOControl)) { "Invalid settings key" }
-                val value = entry.opt("value")
-                val valid = when (entry.optString("type")) {
-                    "boolean" -> value is Boolean
-                    "string" -> value is String || value == JSONObject.NULL
-                    "int" -> value is Number && value.toLong() in Int.MIN_VALUE..Int.MAX_VALUE && value.toDouble() == value.toLong().toDouble()
-                    "long" -> value is Number && value.toDouble() == value.toLong().toDouble()
-                    "float" -> value is Number && value.toFloat().isFinite()
-                    "string_set" -> value is JSONArray && (0 until value.length()).all { value.opt(it) is String }
-                    else -> false
-                }
-                require(valid) { "Invalid settings value" }
+                FirewallBackupPolicy.shouldImport(name, key, entry.optString("type"), entry.opt("value"))
             }
         }
     }
@@ -555,6 +549,7 @@ class SettingsActivity : BaseActivity() {
             for (i in 0 until entries.length()) {
                 val entry = entries.optJSONObject(i) ?: continue
                 if (entry.optString("key") in excludedBackupKeys()) continue
+                if (!FirewallBackupPolicy.shouldImport(sharedPreferencesName, entry.optString("key"), entry.optString("type"), entry.opt("value"))) continue
                 applyPreferenceEntry(editor, entry)
             }
             check(editor.commit()) { "Firewall settings could not be saved" }

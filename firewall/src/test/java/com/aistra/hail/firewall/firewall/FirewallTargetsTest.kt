@@ -82,6 +82,18 @@ class FirewallTargetsTest {
     }
 
     @Test
+    fun mixedSharedUidPoliciesCannotBeBypassedByOneForegroundAlias() {
+        assertFalse(FirewallTargets.allowsForegroundForUid(FirewallMode.HYBRID,
+            listOf(FirewallTargets.APP_MODE_SMART_FOREGROUND, FirewallTargets.APP_MODE_INHERIT)))
+        assertFalse(FirewallTargets.allowsForegroundForUid(FirewallMode.HYBRID,
+            listOf(FirewallTargets.APP_MODE_SMART_FOREGROUND, FirewallTargets.APP_MODE_SCREEN_LOCK)))
+        assertTrue(FirewallTargets.allowsForegroundForUid(FirewallMode.HYBRID,
+            listOf(FirewallTargets.APP_MODE_SMART_FOREGROUND, FirewallTargets.APP_MODE_SMART_FOREGROUND)))
+        assertTrue(FirewallTargets.allowsForegroundForUid(FirewallMode.SMART_FOREGROUND, listOf(0, 0)))
+        assertFalse(FirewallTargets.allowsForegroundForUid(FirewallMode.SMART_FOREGROUND, emptyList()))
+    }
+
+    @Test
     fun screenLockAppsAreBlockedOnlyWhileLocked() {
         val modes = mapOf("com.b" to FirewallTargets.APP_MODE_SCREEN_LOCK)
         listOf(FirewallMode.SCREEN_LOCK_MODE, FirewallMode.HYBRID).forEach { mode ->

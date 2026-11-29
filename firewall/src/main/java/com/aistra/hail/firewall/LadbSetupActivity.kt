@@ -407,7 +407,7 @@ class LadbSetupActivity : BaseActivity(), AdbPortListener {
             }
         }
 
-        val prefs = getSharedPreferences("ladb_settings", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences("hail_firewall_adb_ui", Context.MODE_PRIVATE)
         val isAdvanced = prefs.getBoolean("advanced_mode", false)
         toolbar?.menu?.findItem(R.id.hail_fw_action_advanced_mode)?.isChecked = isAdvanced
         simpleSetupContainer.visibility = if (isAdvanced) View.GONE else View.VISIBLE

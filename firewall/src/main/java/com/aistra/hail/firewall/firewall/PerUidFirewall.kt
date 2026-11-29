@@ -2,6 +2,7 @@ package com.aistra.hail.firewall.firewall
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import com.aistra.hail.firewall.BuildConfig
 import com.aistra.hail.firewall.WorkingMode
@@ -52,12 +53,19 @@ object PerUidFirewall {
     suspend fun setRules(context: Context, rules: List<Pair<String, Int>>): List<RuleOutcome> =
         setRulesInternal(context, rules, temporary = false)
 
-    suspend fun setForegroundRules(context: Context, rules: List<Pair<String, Int>>): List<RuleOutcome> =
-        setRulesInternal(context, rules, temporary = true)
+    suspend fun setForegroundRules(context: Context, rules: List<Pair<String, Int>>, expectedForeground: String? = null): List<RuleOutcome> =
+        setRulesInternal(context, rules, temporary = true, expectedForeground = expectedForeground)
 
-    private suspend fun setRulesInternal(context: Context, rules: List<Pair<String, Int>>, temporary: Boolean): List<RuleOutcome> = withContext(Dispatchers.IO) {
+    private suspend fun setRulesInternal(context: Context, rules: List<Pair<String, Int>>, temporary: Boolean,
+        expectedForeground: String? = null): List<RuleOutcome> = withContext(Dispatchers.IO) {
         if (rules.isEmpty()) return@withContext emptyList()
         if (Build.VERSION.SDK_INT < 33) return@withContext rules.map { RuleOutcome(false, "UID firewall is not available on pre-T devices (requires Android 13)") }
+        val taskKey = if (temporary) expectedForeground ?: ForegroundTaskProbe.query(context) else null
+        if (temporary && taskKey.isNullOrBlank()) return@withContext rules.map { RuleOutcome(false, "Foreground task could not be confirmed") }
+        val expectedTask = taskKey?.let {
+            val user = if (AppKey.isSecondary(it)) AppKey.userIdOf(it) else context.applicationInfo.uid / AppIds.PER_USER_RANGE
+            "$user:${AppKey.packageOf(it)}"
+        }
         val mobileOnly = mobileOnlyKeys(context)
         val clearMetered = supportsMobileOnly(context) && context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
             .contains(MainActivity.KEY_MOBILE_ONLY_APPS)
@@ -74,7 +82,7 @@ object PerUidFirewall {
             app.rules.map { (it.uid to it.chain) to app.key }
         }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
         val applied = mutationLock.withLock {
-            withContext(NonCancellable) { applyOwned(context, batch, keys, temporary) }
+            withContext(NonCancellable) { applyOwned(context, batch, keys, expectedTask) }
         }
         val resultPerTarget = batch.mapIndexed { index, rule ->
             (rule.uid to rule.chain) to applied.getOrElse(index) { RuleOutcome(false, NO_RESULT_ERROR) }
@@ -123,7 +131,14 @@ object PerUidFirewall {
         }
     }
 
-    suspend fun chainEnabled(context: Context): Boolean? = snapshot(context)?.enabled
+    suspend fun chainEnabled(context: Context): Boolean? {
+        val raw = backendCommand(context, "fw-chain-get")?.trim()
+        return when (raw) {
+            "true" -> true
+            "false" -> false
+            else -> { lastError = raw ?: "Firewall chain readback unavailable"; null }
+        }
+    }
 
     fun hasRecoveryState(context: Context): Boolean = runCatching {
         FirewallJournal(context).let { it.chainOwned || it.records.isNotEmpty() }
@@ -147,7 +162,7 @@ object PerUidFirewall {
         val perCopy = MultiUserApps.isEnabled(context)
         val group = foregroundGroup(context, key)
         val policies = group.map { if (perCopy) it else AppKey.packageOf(it) }.filter { it in selected }
-        return policies.isNotEmpty() && policies.all { FirewallTargets.isForegroundManaged(mode, modes[it] ?: FirewallTargets.APP_MODE_INHERIT) }
+        return FirewallTargets.allowsForegroundForUid(mode, policies.map { modes[it] ?: FirewallTargets.APP_MODE_INHERIT })
     }
 
     suspend fun readRule(context: Context, uid: Int, chain: Int = CHAIN_OEM_DENY_3): Int? {
@@ -182,6 +197,7 @@ object PerUidFirewall {
                 val service = ShizukuUserServiceManager.obtain()
                 when {
                     command == "fw-snapshot" -> service?.firewallSnapshot
+                    command == "fw-chain-get" -> service?.firewallChainState
                     command.startsWith("fw-uid-get ") -> command.substringAfter(' ').split(':').let {
                         service?.getUidFirewallRule(it[0].toInt(), it[1].toInt())
                     }
@@ -202,8 +218,9 @@ object PerUidFirewall {
     }
 
     private suspend fun applyOwned(
-        context: Context, batch: List<UidRule>, keys: Map<Pair<Int, Int>, Set<String>>, temporary: Boolean
+        context: Context, batch: List<UidRule>, keys: Map<Pair<Int, Int>, Set<String>>, expectedTask: String?
     ): List<RuleOutcome> {
+        val temporary = expectedTask != null
         return try {
             val journal = FirewallJournal(context)
             val outcomes = mutableMapOf<Pair<Int, Int>, RuleOutcome>()
@@ -222,7 +239,7 @@ object PerUidFirewall {
                 pending += rule
             }
             journal.save() // Durable recovery data precedes every mutation.
-            val applied = dispatch(context, pending, temporary)
+            val applied = dispatch(context, pending, expectedTask)
             pending.forEachIndexed { index, rule ->
                 val target = rule.uid to rule.chain
                 val outcome = applied.getOrElse(index) { RuleOutcome(false, NO_RESULT_ERROR) }
@@ -248,7 +265,7 @@ object PerUidFirewall {
             journal.records[target] = record.copy(pending = record.baseline)
             journal.save()
             // Dispatch even if already default, to cancel a helper-side foreground lease.
-            val result = dispatch(context, listOf(UidRule(target.first, record.baseline, target.second)), false).singleOrNull()
+            val result = dispatch(context, listOf(UidRule(target.first, record.baseline, target.second))).singleOrNull()
             if (result?.success == true) journal.records.remove(target)
             else { success = false; lastError = result?.error ?: NO_RESULT_ERROR }
             journal.save()
@@ -307,12 +324,15 @@ object PerUidFirewall {
     private fun systemAppError(key: String, uid: Int): String =
         "Can't set firewall rule for system app $key with appId ${AppIds.appIdOf(uid)}"
 
-    private suspend fun dispatch(context: Context, batch: List<UidRule>, temporary: Boolean = false): List<RuleOutcome> {
+    private data class ForegroundLease(val task: String, val expiresAt: Long)
+
+    private suspend fun dispatch(context: Context, batch: List<UidRule>, expectedTask: String? = null): List<RuleOutcome> {
+        val lease = expectedTask?.let { ForegroundLease(it, SystemClock.elapsedRealtime() + 10_000L) }
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         return when (WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))) {
-            WorkingMode.SHIZUKU -> applyViaShizuku(batch, temporary)
-            WorkingMode.LADB -> applyViaDaemon(context, batch, temporary)
-            WorkingMode.ROOT -> applyViaRoot(context, batch, temporary)
+            WorkingMode.SHIZUKU -> applyViaShizuku(batch, lease)
+            WorkingMode.LADB -> applyViaDaemon(context, batch, lease)
+            WorkingMode.ROOT -> applyViaRoot(context, batch, lease)
             WorkingMode.VPN -> batch.map { RuleOutcome(false, "VPN rules must use the VPN backend") }
         }
     }
@@ -346,7 +366,7 @@ object PerUidFirewall {
             .getOrDefault(false)
     }
 
-    private suspend fun applyViaShizuku(rules: List<UidRule>, temporary: Boolean): List<RuleOutcome> {
+    private suspend fun applyViaShizuku(rules: List<UidRule>, lease: ForegroundLease?): List<RuleOutcome> {
         return try {
             if (!Shizuku.pingBinder()) return rules.map { RuleOutcome(false, "Shizuku is not running") }
             val service = ShizukuUserServiceManager.obtain()
@@ -355,7 +375,7 @@ object PerUidFirewall {
             rules.groupBy { it.chain }.forEach { (chain, group) ->
                 val uids = IntArray(group.size) { group[it].uid }
                 val values = IntArray(group.size) { group[it].rule }
-                val errors = if (temporary) service.setForegroundUidLeases(chain, uids)
+                val errors = if (lease != null) service.setForegroundUidLeases(chain, uids, lease.task, lease.expiresAt)
                     else service.setUidFirewallRules(chain, uids, values)
                 group.forEachIndexed { index, rule ->
                     outcomes[rule] = when {
@@ -372,20 +392,20 @@ object PerUidFirewall {
         }
     }
 
-    private suspend fun applyViaDaemon(context: Context, rules: List<UidRule>, temporary: Boolean): List<RuleOutcome> {
+    private suspend fun applyViaDaemon(context: Context, rules: List<UidRule>, lease: ForegroundLease?): List<RuleOutcome> {
         return try {
             val manager = PersistentDaemonManager(context)
-            applyBatched(rules, "Daemon", temporary) { manager.executeCommand(it) }
+            applyBatched(rules, "Daemon", lease) { manager.executeCommand(it) }
         } catch (t: Throwable) {
             Log.w(TAG, "Per-uid rules via daemon failed", t)
             rules.map { RuleOutcome(false, failureText(t)) }
         }
     }
 
-    private suspend fun applyViaRoot(context: Context, rules: List<UidRule>, temporary: Boolean): List<RuleOutcome> {
+    private suspend fun applyViaRoot(context: Context, rules: List<UidRule>, lease: ForegroundLease?): List<RuleOutcome> {
         return try {
             val dex = extractHelperDex(context)
-            applyBatched(rules, "Root", temporary) { RootUidFirewallSession.execute(dex.absolutePath, it) }
+            applyBatched(rules, "Root", lease) { RootUidFirewallSession.execute(dex.absolutePath, it) }
         } catch (t: Throwable) {
             Log.w(TAG, "Per-uid rules via root failed", t)
             rules.map { RuleOutcome(false, failureText(t)) }
@@ -412,19 +432,22 @@ object PerUidFirewall {
     private suspend fun applyBatched(
         rules: List<UidRule>,
         backend: String,
-        temporary: Boolean,
+        lease: ForegroundLease?,
         send: suspend (String) -> String?
     ): List<RuleOutcome> {
         val results = ArrayList<RuleOutcome>(rules.size)
         for (chunk in chunkRules(rules)) {
-            val response = send("${if (temporary) "fw-uid-lease" else DAEMON_BATCH_COMMAND} ${encode(chunk)}")
+            val command = if (lease != null) "fw-uid-lease ${lease.task}|${lease.expiresAt}|${encode(chunk)}"
+                else "$DAEMON_BATCH_COMMAND ${encode(chunk)}"
+            val response = send(command)
             results += parseBatchResponse(response, chunk, backend)
         }
         return results
     }
 
     private fun chunkRules(rules: List<UidRule>): List<List<UidRule>> {
-        val budget = MAX_BATCH_COMMAND_LENGTH - DAEMON_BATCH_COMMAND.length - 1
+        // Leave room for a foreground task identity and its absolute lease deadline.
+        val budget = MAX_BATCH_COMMAND_LENGTH - DAEMON_BATCH_COMMAND.length - 1 - 512
         val chunks = mutableListOf<List<UidRule>>()
         var current = mutableListOf<UidRule>()
         var length = 0

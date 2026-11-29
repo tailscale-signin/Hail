@@ -219,6 +219,7 @@ class FirewallFragment : FirewallFragmentHost() {
     private lateinit var sharedPreferences: SharedPreferences
 
     private var firewallRepo: FirewallStateRepository? = null
+    private var backendBannerJob: kotlinx.coroutines.Job? = null
     private var shizukuListenersAdded = false
 
     private var defaultItemAnimator: RecyclerView.ItemAnimator? = null
@@ -272,7 +273,7 @@ class FirewallFragment : FirewallFragmentHost() {
         when {
             sharedPreferences.getBoolean(KEY_SKIP_ENABLE_CONFIRM, false) -> applyFirewallState(true, targetPkgs, allowPkgs)
             viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ->
-                showFirewallConfirmDialog(appList.filter { targetPkgs.contains(it.packageName) }, targetPkgs, allowPkgs)
+                showFirewallConfirmDialog(appList.filter { targetPkgs.contains(it.key) }, targetPkgs, allowPkgs)
             else -> {
                 pendingAutoEnable = true
                 pendingAutoEnableSelectedApps = selectedPkgs
@@ -454,6 +455,7 @@ class FirewallFragment : FirewallFragmentHost() {
 
         firewallRepo = FirewallStateRepository(requireContext().applicationContext)
         firewallRepo?.let { repo ->
+            var lastProtectionError: String? = null
             viewLifecycleOwner.lifecycleScope.launch {
                 viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     repo.state.collect { state ->
@@ -473,6 +475,10 @@ class FirewallFragment : FirewallFragmentHost() {
 
                         updateSelectedCount()
                         updateInteractiveViews()
+                        if (lastProtectionError != state.foregroundProtectionError) {
+                            lastProtectionError = state.foregroundProtectionError
+                            refreshBackendBanner()
+                        }
                     }
                 }
             }
@@ -663,6 +669,8 @@ class FirewallFragment : FirewallFragmentHost() {
         }
         firewallRepo?.close()
         firewallRepo = null
+        backendBannerJob?.cancel()
+        backendBannerJob = null
         shizukuListenersAdded = false
         appLoadJob?.cancel()
         selectedCountAnimator?.cancel()
@@ -728,9 +736,9 @@ class FirewallFragment : FirewallFragmentHost() {
                     if (pendingToggleEnable) {
                         pendingToggleEnable = false
                         val selectedAppPkgs = pendingEnableSelectedApps ?: appList.filter { it.isSelected }.map { it.key }
-                        val selectedApps = appList.filter { selectedAppPkgs.contains(it.packageName) }
+                        val selectedApps = appList.filter { selectedAppPkgs.contains(it.key) }
                         pendingEnableSelectedApps = null
-                        if (selectedApps.isNotEmpty()) {
+                        if (selectedAppPkgs.isNotEmpty() || firewallMode.allowsDynamicSelection()) {
                             setToggleChecked(true)
                             val allowPkgs = getWhitelistAllowPackages(selectedAppPkgs)
                             showFirewallConfirmDialog(selectedApps, selectedAppPkgs, allowPkgs)
@@ -2058,7 +2066,22 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     private fun refreshBackendBanner() {
+        // A slow availability check must not overwrite a newer helper/lease failure.
+        backendBannerJob?.cancel()
+        backendBannerJob = null
         if (!backendBannerRef.isInitialized) return
+        val protectionError = sharedPreferences.getString(ForegroundDetectionService.KEY_PROTECTION_ERROR, "")
+            .orEmpty().trim()
+        if (protectionError.isNotEmpty()) {
+            backendBanner.visibility = View.VISIBLE
+            backendBannerMessage.text = firewallContext.getString(
+                R.string.hail_fw_foreground_protection_interrupted_details, protectionError.take(600))
+            val shizuku = currentWorkingMode() == WorkingMode.SHIZUKU
+            backendBannerAction.setText(if (shizuku) R.string.hail_fw_shizuku_setup_guide else R.string.hail_fw_backend_banner_action)
+            backendBannerAction.setOnClickListener { openBackendSetup() }
+            backendBannerOpenShizuku.visibility = if (shizuku) View.VISIBLE else View.GONE
+            return
+        }
         if (nativeBackendUnavailable()) {
             backendBanner.visibility = View.VISIBLE
             backendBannerMessage.setText(R.string.hail_fw_android11_unsupported_message)
@@ -2071,7 +2094,7 @@ class FirewallFragment : FirewallFragmentHost() {
         }
         backendBannerAction.setOnClickListener { openBackendSetup() }
 
-        viewLifecycleOwner.lifecycleScope.launch {
+        backendBannerJob = viewLifecycleOwner.lifecycleScope.launch {
             val ready = withContext(Dispatchers.IO) {
                 try {
                     com.aistra.hail.firewall.utils.FirewallUtils.checkBackendReady(firewallContext, showToast = false)

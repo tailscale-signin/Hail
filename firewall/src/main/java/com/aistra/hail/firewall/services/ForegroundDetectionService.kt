@@ -49,6 +49,8 @@ import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.firewall.ForegroundPolicy
 import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
+import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
+import kotlinx.coroutines.flow.collect
 
 class ForegroundDetectionService : Service() {
 
@@ -59,6 +61,7 @@ class ForegroundDetectionService : Service() {
         private const val RECONCILE_INTERVAL_MS = 3000L
         private const val SETTLE_RECHECK_MS = 350L
         const val KEY_TEMPORARY_PACKAGES = "firewall_temporary_packages"
+        const val KEY_PROTECTION_ERROR = "firewall_foreground_protection_error"
 
         private const val RETRY_DELAY_MS = 300L
         private const val BLOCK_CONFIRM_DELAY_MS = 900L
@@ -249,6 +252,16 @@ class ForegroundDetectionService : Service() {
             dynamicSkipPackages = resolveDynamicSkipPackages()
         }
 
+        serviceScope.launch {
+            ShizukuUserServiceManager.availability.collect { available ->
+                if (!available && cachedFirewallEnabled && WorkingMode.of(this@ForegroundDetectionService) == WorkingMode.SHIZUKU) {
+                    protectionError("The privileged firewall helper is unavailable; the last temporary rule has not been verified.")
+                    samples.trySend("")
+                    reconcile.trySend(Unit)
+                }
+            }
+        }
+
         sharedPreferences.registerOnSharedPreferenceChangeListener(prefListener)
 
         val pkgFilter = IntentFilter().apply {
@@ -302,6 +315,7 @@ class ForegroundDetectionService : Service() {
                         throw e
                     } catch (e: Exception) {
                         Log.w(TAG, "Foreground sample handling failed", e)
+                        protectionError(e.message ?: "Foreground access could not be verified")
                         revokeTemporaryAccess()
                     }
                 }
@@ -322,11 +336,14 @@ class ForegroundDetectionService : Service() {
                         if (!executor.exec("cmd connectivity get-chain3-enabled").stdout.trim().equals("true", ignoreCase = true)) {
                             executor.exec(FirewallCommands.CHAIN3_ENABLE)
                         }
-                        samples.trySend(if (deviceUnlocked()) ForegroundTaskProbe.query(applicationContext).orEmpty() else "")
+                        val sample = if (deviceUnlocked()) ForegroundTaskProbe.query(applicationContext) else ""
+                        if (sample == null) protectionError("The foreground app could not be verified; temporary access is being restored to blocked.")
+                        samples.trySend(sample.orEmpty())
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Log.w(TAG, "Reconcile iteration failed", e)
+                        protectionError(e.message ?: "Foreground firewall recovery is pending")
                         samples.trySend("")
                     }
                     withTimeoutOrNull(RECONCILE_INTERVAL_MS) { reconcile.receive() }
@@ -355,6 +372,11 @@ class ForegroundDetectionService : Service() {
         }
 
         if (packageName == currentForegroundPackage) {
+            if (lastManagedPackage != null && lastManagedPackage != packageName) {
+                revokeTemporaryAccess()
+                processPackageChange(packageName)
+                return
+            }
             healBlockedForegroundApp(packageName)
             return
         }
@@ -372,12 +394,13 @@ class ForegroundDetectionService : Service() {
         if (!cachedFirewallEnabled) return
         if (packageName != lastManagedPackage) return
         if (!PerUidFirewall.canTemporarilyAllow(this, packageName)) { revokeTemporaryAccess(); return }
-        whileIn(SMART_MODES, Unit) {
+        var failure = "The foreground exception could not be renewed; its rule requires verification."
+        val renewed = whileIn(SMART_MODES, false) {
             try {
                 val confirmed = ForegroundTaskProbe.query(applicationContext)
-                if (!ForegroundPolicy.mayRenew(packageName, confirmed, deviceUnlocked())) return@whileIn
+                if (!ForegroundPolicy.mayRenew(packageName, confirmed, deviceUnlocked())) return@whileIn false
                 recordTemporary(listOf(packageName))
-                val result = PerUidFirewall.setForegroundRules(this, listOf(packageName to PerUidFirewall.RULE_DEFAULT)).single()
+                val result = PerUidFirewall.setForegroundRules(this, listOf(packageName to PerUidFirewall.RULE_DEFAULT), packageName).single()
                 if (result.success) {
                     val blocked = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()).orEmpty()
                     sharedPreferences.edit()
@@ -385,13 +408,18 @@ class ForegroundDetectionService : Service() {
                         .putString(MainActivity.KEY_SMART_FOREGROUND_APP, packageName)
                         .apply()
                     Log.d(TAG, "$packageName → [heal] re-allowed while in foreground")
-                }
+                } else failure = result.error
+                result.success
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Heal allow failed for $packageName", e)
+                failure = e.message ?: failure
+                false
             }
         }
+        if (renewed) protectionError("")
+        else { protectionError(failure); revokeTemporaryAccess() }
     }
 
     private suspend fun processFocusTracker(newPackage: String) {
@@ -424,6 +452,9 @@ class ForegroundDetectionService : Service() {
             if (previous != null) {
                 if (blockPackage(previous)) lastManagedPackage = null
             }
+
+            if (sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty().isEmpty() &&
+                PerUidFirewall.chainEnabled(this) == true) protectionError("")
 
             return
         }
@@ -506,6 +537,7 @@ class ForegroundDetectionService : Service() {
         Log.d(TAG, "$previousPackage → $newPackage (${elapsed}ms, ok=$success)")
 
         if (success) {
+            protectionError("")
             sharedPreferences.edit()
                 .putString(MainActivity.KEY_SMART_FOREGROUND_APP, newPackage)
                 .apply()
@@ -545,6 +577,7 @@ class ForegroundDetectionService : Service() {
                 val result = execWithRetry(getShellExecutor(), FirewallCommands.networking(packageName, !block))
                 if (!result.success) {
                     Log.w(TAG, "Failed to block $packageName: ${result.stderr}")
+                    protectionError(result.stderr.ifBlank { "Temporary access restoration is pending for $packageName" })
                     return@whileIn false
                 }
 
@@ -562,6 +595,7 @@ class ForegroundDetectionService : Service() {
                 true
             } catch (e: Exception) {
                 Log.e(TAG, "Error blocking $packageName", e)
+                protectionError(e.message ?: "Temporary access restoration is pending for $packageName")
                 false
             }
         }
@@ -593,7 +627,7 @@ class ForegroundDetectionService : Service() {
         if (targets.isNotEmpty()) {
             results = if (shouldEnableNetworking) {
                 recordTemporary(targets)
-                PerUidFirewall.setForegroundRules(this, targets.map { it to PerUidFirewall.RULE_DEFAULT })
+                PerUidFirewall.setForegroundRules(this, targets.map { it to PerUidFirewall.RULE_DEFAULT }, currentForegroundPackage)
                     .map { com.aistra.hail.firewall.shell.ShellResult(if (it.success) 0 else 1, "", it.error) }
             } else executor.execBatch(FirewallCommands.blockAll(targets))
         } else results = emptyList()
@@ -603,6 +637,8 @@ class ForegroundDetectionService : Service() {
             if (results[index].success) { if (isFocused) activePkgs.remove(key) else activePkgs.add(key) }
             else Log.w(TAG, "Focus tracker update failed for $key: ${results[index].stderr}")
         }
+        if (results.all { it.success }) protectionError("")
+        else protectionError(results.first { !it.success }.stderr.ifBlank { "Focus Tracker rules could not be verified" })
         sharedPreferences.edit()
             .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, activePkgs)
             .apply {
@@ -614,7 +650,9 @@ class ForegroundDetectionService : Service() {
 
         withContext(Dispatchers.Main) {
             val title = if (!isFocused) getString(R.string.hail_fw_focus_tracker_active) else getString(R.string.hail_fw_focus_tracker_paused)
-            val notification = NotificationCompat.Builder(this@ForegroundDetectionService, CHANNEL_ID)
+            val notification = if (sharedPreferences.getString(KEY_PROTECTION_ERROR, "").orEmpty().isNotEmpty()) {
+                buildNotification(null)
+            } else NotificationCompat.Builder(this@ForegroundDetectionService, CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(getString(R.string.hail_fw_notification_hold_to_disable))
                 .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
@@ -697,6 +735,7 @@ class ForegroundDetectionService : Service() {
                 if (!blockOk) {
                     val blockErr = blockResult?.stderr?.ifEmpty { blockResult.stdout } ?: ""
                     Log.w(TAG, "Failed to block $previousPackage: $blockErr")
+                    protectionError(blockErr.ifBlank { "Previous foreground exception restoration is pending" })
                     return@whileIn false // Never open a second UID while the old exception remains uncertain.
                 }
 
@@ -705,10 +744,11 @@ class ForegroundDetectionService : Service() {
                     !PerUidFirewall.canTemporarilyAllow(this, newPackage)) return@whileIn false
                 recordTemporary(listOf(newPackage))
                 val allowResult = PerUidFirewall.setForegroundRules(this,
-                    listOf(newPackage to PerUidFirewall.RULE_DEFAULT)).single()
+                    listOf(newPackage to PerUidFirewall.RULE_DEFAULT), newPackage).single()
                 val allowOk = allowResult.success
                 if (!allowOk) {
                     Log.w(TAG, "Failed to allow $newPackage: ${allowResult.error}")
+                    protectionError(allowResult.error)
                     return@whileIn false
                 }
 
@@ -732,6 +772,7 @@ class ForegroundDetectionService : Service() {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error updating firewall rules", e)
+                protectionError(e.message ?: "Foreground firewall rules could not be verified")
                 false
             }
         }
@@ -773,9 +814,10 @@ class ForegroundDetectionService : Service() {
             getString(R.string.hail_fw_notification_hold_to_disable)
         }
 
+        val error = sharedPreferences.getString(KEY_PROTECTION_ERROR, "").orEmpty()
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.hail_fw_smart_foreground_active))
-            .setContentText(contentText)
+            .setContentTitle(getString(if (error.isEmpty()) R.string.hail_fw_smart_foreground_active else R.string.hail_fw_foreground_protection_interrupted))
+            .setContentText(error.ifEmpty { contentText })
             .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
@@ -788,5 +830,12 @@ class ForegroundDetectionService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, buildNotification(activePackage))
         } catch (_: Exception) {}
+    }
+
+    private fun protectionError(message: String) {
+        if (sharedPreferences.getString(KEY_PROTECTION_ERROR, "").orEmpty() == message) return
+        sharedPreferences.edit().putString(KEY_PROTECTION_ERROR, message)
+            .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis()).apply()
+        updateNotification(lastManagedPackage)
     }
 }

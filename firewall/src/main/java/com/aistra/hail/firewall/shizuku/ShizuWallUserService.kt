@@ -43,9 +43,9 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
         results
     }
 
-    override fun setForegroundUidLeases(chain: Int, uids: IntArray): Array<String?> = privileged {
+    override fun setForegroundUidLeases(chain: Int, uids: IntArray, expectedTask: String, expiresAt: Long): Array<String?> = privileged {
         require(uids.size <= 4096) { "Invalid foreground lease batch" }
-        Array(uids.size) { applyRule(chain, uids[it], 0, temporary = true) }
+        Array(uids.size) { applyRule(chain, uids[it], 0, expectedTask, expiresAt) }
     }
 
     override fun getForegroundTask(): String = privileged { SystemDaemon.foregroundTask() }
@@ -53,6 +53,10 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
     override fun getUidFirewallRule(chain: Int, uid: Int): String = privileged { SystemDaemon.getUidRule(chain, uid) }
 
     override fun getFirewallSnapshot(): String = privileged { SystemDaemon.firewallSnapshot() }
+
+    override fun getFirewallChainState(): String = privileged { SystemDaemon.firewallChainState() }
+
+    override fun finishForegroundLeases(): String = privileged { SystemDaemon.finishForegroundLeases() }
 
     override fun resolvePackageUid(userId: Int, packageName: String): String = privileged {
         SystemDaemon.resolvePackageUid(userId, packageName)
@@ -110,11 +114,11 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
         return try { block() } finally { Binder.restoreCallingIdentity(identity) }
     }
 
-    private fun applyRule(chain: Int, uid: Int, rule: Int, temporary: Boolean = false): String? {
+    private fun applyRule(chain: Int, uid: Int, rule: Int, expectedTask: String? = null, expiresAt: Long = 0): String? {
         return try {
             val service = connectivityService() ?: return "connectivity service is unavailable"
             val method = ruleMethod(service) ?: return "setUidFirewallRule is unavailable"
-            if (temporary) SystemDaemon.applyForegroundLease(service, method, chain, uid)
+            if (expectedTask != null) SystemDaemon.applyForegroundLease(service, method, chain, uid, expectedTask, expiresAt)
             else SystemDaemon.applyUidRule(service, method, chain, uid, rule)
             null
         } catch (t: Throwable) {

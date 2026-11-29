@@ -197,11 +197,16 @@ object FirewallUtils {
             val applied = toApply.filterIndexed { index, _ -> results[index].isEffectivelySuccess }
             writeSets(prefs, applied, targets - (toApply - applied.toSet()).toSet(), block, syncSelection)
             if (block && syncSelection) applyFailureSelectionPolicy(prefs, toApply - applied.toSet())
-            if (block && syncSelection && !loadFirewallEnabled(prefs)) {
+            if (block && syncSelection && !loadFirewallEnabled(prefs) &&
+                (applied.isNotEmpty() || (toApply.isEmpty() && firewallMode(prefs).allowsDynamicSelection()))) {
                 saveFirewallEnabled(context, prefs, true)
             }
             if (!block && !loadFirewallEnabled(prefs)) {
-                executor.exec(FirewallCommands.CHAIN3_DISABLE)
+                val cleanup = executor.exec(FirewallCommands.CHAIN3_DISABLE)
+                if (!cleanup.success) {
+                    lastOperationErrors["_chain3"] = cleanup.stderr.ifBlank { cleanup.stdout }
+                    return@withLock false
+                }
             }
             applied.size == toApply.size
         }
@@ -316,6 +321,7 @@ object FirewallUtils {
             val ok = chainOk && results.all { it.isEffectivelySuccess }
             if (ok) {
                 prefs.edit().putString(MainActivity.KEY_SMART_FOREGROUND_APP, "")
+                    .putString(ForegroundDetectionService.KEY_PROTECTION_ERROR, "")
                     .putStringSet(ForegroundDetectionService.KEY_TEMPORARY_PACKAGES, emptySet()).apply()
                 saveFirewallEnabled(context, prefs, false)
                 saveActivePackages(prefs, emptySet())

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.services.ForegroundDetectionService
 import com.aistra.hail.firewall.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,7 +18,8 @@ data class FirewallState(
     val showSystemApps: Boolean = false,
     val activeProfileId: String? = null,
     val mobileOnlyApps: Set<String> = emptySet(),
-    val wifiOnlyApps: Set<String> = emptySet()
+    val wifiOnlyApps: Set<String> = emptySet(),
+    val foregroundProtectionError: String = ""
 )
 
 class FirewallStateRepository(private val context: Context) {
@@ -38,7 +40,8 @@ class FirewallStateRepository(private val context: Context) {
             key == MainActivity.KEY_ACTIVE_PROFILE_ID ||
             key == MainActivity.KEY_MOBILE_ONLY_APPS ||
             key == MainActivity.KEY_WIFI_ONLY_APPS ||
-            key == MainActivity.KEY_WORKING_MODE
+            key == MainActivity.KEY_WORKING_MODE ||
+            key == ForegroundDetectionService.KEY_PROTECTION_ERROR
         ) {
             _state.value = loadState()
         }
@@ -62,7 +65,8 @@ class FirewallStateRepository(private val context: Context) {
             showSystemApps = prefs.getBoolean(MainActivity.KEY_SHOW_SYSTEM_APPS, false),
             activeProfileId = prefs.getString(MainActivity.KEY_ACTIVE_PROFILE_ID, null),
             mobileOnlyApps = PerUidFirewall.mobileOnlyKeys(context),
-            wifiOnlyApps = PerUidFirewall.wifiOnlyKeys(context)
+            wifiOnlyApps = PerUidFirewall.wifiOnlyKeys(context),
+            foregroundProtectionError = prefs.getString(ForegroundDetectionService.KEY_PROTECTION_ERROR, "") ?: ""
         )
     }
 

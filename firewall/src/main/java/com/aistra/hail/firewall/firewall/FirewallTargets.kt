@@ -28,6 +28,9 @@ object FirewallTargets {
     fun isForegroundManaged(mode: FirewallMode, appMode: Int): Boolean =
         mode == FirewallMode.SMART_FOREGROUND || (mode == FirewallMode.HYBRID && appMode == APP_MODE_SMART_FOREGROUND)
 
+    fun allowsForegroundForUid(mode: FirewallMode, selectedSiblingModes: Collection<Int>): Boolean =
+        selectedSiblingModes.isNotEmpty() && selectedSiblingModes.all { isForegroundManaged(mode, it) }
+
     fun followsScreenLock(mode: FirewallMode, appMode: Int): Boolean =
         mode == FirewallMode.SCREEN_LOCK_MODE || (mode == FirewallMode.HYBRID && appMode == APP_MODE_SCREEN_LOCK)
 

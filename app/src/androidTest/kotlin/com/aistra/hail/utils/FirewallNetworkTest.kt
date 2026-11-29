@@ -55,9 +55,15 @@ class FirewallNetworkTest {
             waitFor("Target rule is observed in Android") { PerUidFirewall.readRule(context, targetUid, 9) == 2 }
             assertBlockedWhileRunning(target)
 
+            val stale = PerUidFirewall.setForegroundRules(context,
+                listOf(target to PerUidFirewall.RULE_DEFAULT), expectedForeground = target)
+            assertTrue("A stale foreground candidate must not open networking", stale.none { it.success })
+            assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
             val beforeAllowed = count(target)
+            launch(target)
             assertRuleResults(PerUidFirewall.setForegroundRules(context, listOf(target to PerUidFirewall.RULE_DEFAULT)))
             waitFor("A temporary exemption restores host traffic") { count(target) >= beforeAllowed + 3 }
+            device.pressHome()
             // No renewal is sent. A failed/dead app-side monitor must not grant permanent access.
             waitFor("Privileged lease expires back to deny", 18_000) {
                 PerUidFirewall.readRule(context, targetUid, 9) == 2

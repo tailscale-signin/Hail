@@ -72,6 +72,15 @@ object ForegroundTaskWatcher {
         mode = null
     }
 
+    fun invalidateShizuku() {
+        if (mode == WorkingMode.SHIZUKU || mode == WorkingMode.VPN) {
+            generation.incrementAndGet()
+            isActive = false
+            mode = null
+            shizukuListener = null
+        }
+    }
+
     private suspend fun startShizuku(onTask: (String) -> Unit): Boolean {
         if (!Shizuku.pingBinder()) return false
         val service = ShizukuUserServiceManager.obtain() ?: return false

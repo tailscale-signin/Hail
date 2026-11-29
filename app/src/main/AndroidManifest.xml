@@ -62,6 +62,17 @@
             </intent-filter>
         </activity>
         <activity
+                android:name=".ui.firewall.FirewallWidgetConfigEntryActivity"
+                android:enabled="@bool/hail_fw_firewall_available"
+                android:excludeFromRecents="true"
+                android:exported="true"
+                android:theme="@style/Theme.Hail">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity>
+        <activity
                 android:name=".ui.api.ApiActivity"
                 android:excludeFromRecents="true"
                 android:exported="true"

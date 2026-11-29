@@ -14,9 +14,10 @@ device.
 
 Hail keeps its existing package, signing identity, freeze/unfreeze functions and
 Android 6.0 installation support. The new **Firewall** tab hosts the app list and
-controls inside Hail's normal navigation. Firewall functionality requires
-Android 11 or later; earlier versions display that requirement without starting
-Firewall services. Firewall's setup and settings screens remain available from
+controls inside Hail's normal navigation. The Firewall feature requires Android 11 or later; earlier versions display
+that requirement without starting Firewall services. Android 11–12 can use the
+local VPN backend. Privileged UID rule backends require Android 13 or later,
+plus supported, observable network-policy APIs on the particular device. Firewall's setup and settings screens remain available from
 the tab, and widget/tile/notification entry points route back into the host.
 
 Upstream uses AppCompat, XML layouts and view binding, not Compose. Its UI,
@@ -39,7 +40,13 @@ Non-VPN backends require Android 13 or newer and operate on Android UID/network-
 capabilities and the observed result, journals rules before changes, and restores
 the previously observed rule when relinquishing ownership. An unsupported
 operation, unavailable helper or conflicting observed rule is an error rather
-than an assumed success. The ownership journal is separate from user settings
+than an assumed success. The old package-shell fallback is not used: it cannot
+make Android 11–12 support the required OEM UID firewall API, and it can affect
+all user copies of a package. Android documents these constraints in
+[AOSP BpfNetMaps](https://android.googlesource.com/platform/packages/modules/Connectivity/+/68897055cd/service/src/com/android/server/BpfNetMaps.java)
+(`setChildChain`/`setUidRule`) and
+[ConnectivityService](https://android.googlesource.com/platform/packages/modules/Connectivity/+/refs/heads/main/service/src/com/android/server/ConnectivityService.java)
+(`setPackageFirewallRule`). The ownership journal is separate from user settings
 and is never imported/exported or discarded by Reset Firewall after a failed
 cleanup. The chain and UID policies are shared Android resources, so running
 another privileged firewall concurrently can still cause conflicts; separate
@@ -120,14 +127,17 @@ in the [pinned source tree](https://github.com/ahmetcanarslan/shizuwall/tree/f58
 | Licenses | Offline GPLv3 source license, ShizuWall provenance, Exodus database attribution/terms and complete Ndot font OFL notice in Settings → Firewall licenses |
 
 Firewall stores are `HailFirewallPrefs`, `hail_firewall_ui`,
-`hail_firewall_adb`, `hail_firewall_daemon`, `hail_firewall_adb_logs` and
-`HailFirewallTrackers`. Backup includes only the first four and excludes app-lock
+`hail_firewall_adb`, `hail_firewall_daemon`, `hail_firewall_adb_logs`,
+`hail_firewall_adb_ui` and `HailFirewallTrackers`. Backup includes only the first four and excludes app-lock
 credentials, active/enabled state, elapsed/server/foreground recovery markers,
 pairing status/error logs and daemon tokens. Firewall ADB files live in
 `filesDir/hail-firewall-adb`. The ownership journal (`hail_firewall_ownership`)
 and private automation/daemon keys are not backup settings. Legacy import maps
 only the exact four known upstream store names into their Firewall counterparts;
 arbitrary shared-preference paths or Hail stores are rejected before any write.
+Known keys must match their expected preference type and value type. Unknown
+legacy keys, caches, credentials and live-state markers are ignored, so imports
+cannot replace a string/set setting with a boolean or overwrite recovery state.
 
 ## Secure external automation
 
@@ -172,7 +182,8 @@ this behavior before enabling access.
 
 The focused unit tests cover opt-in and exact-key authentication, missing/wrong
 types, malformed package lists, UID-overflow/injection inputs, profile command
-validation and limits. The mode tests cover target-selection decisions; the
+validation and limits. Backup policy tests reject known-key type confusion,
+invalid numeric/set values, foreign stores and credential/recovery keys. The mode tests cover target-selection decisions; the
 backend's ownership and lease behavior also needs device testing. A successful local build/unit-test run does not establish
 device-wide network behavior.
 
