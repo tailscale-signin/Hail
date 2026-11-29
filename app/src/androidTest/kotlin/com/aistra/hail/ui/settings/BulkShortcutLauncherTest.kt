@@ -58,7 +58,8 @@ class BulkShortcutLauncherTest {
     private val approve get() = By.pkg(launcher).text(Pattern.compile("add( automatically| to home screen)?", Pattern.CASE_INSENSITIVE))
 
     private fun await(selector: BySelector) = requireNotNull(device.wait(Until.findObject(selector), 15_000)) {
-        val labels = device.findObjects(By.text(Pattern.compile(".+"))).map { it.text }.take(25)
+        val labels = device.findObjects(By.text(Pattern.compile(".+")))
+            .map { "${it.text} @ ${it.visibleBounds}" }.take(25)
         "Expected $selector in ${device.currentPackageName}. Visible labels: $labels"
     }
 
@@ -83,6 +84,16 @@ class BulkShortcutLauncherTest {
 
     private fun clickPreference(@androidx.annotation.StringRes title: Int) {
         val label = context.getString(title)
+        // The title can be visible at the bottom edge while its persistent result
+        // summary is clipped by Hail's navigation. Bring the complete row into view
+        // before invoking it so the subsequent feedback assertion observes the UI.
+        for (attempt in 1..4) {
+            val row = await(By.text(label))
+            if (row.visibleBounds.bottom <= device.displayHeight * 3 / 5) break
+            device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                device.displayWidth / 2, device.displayHeight / 2, 20)
+            device.waitForIdle(500)
+        }
         var node = instrumentation.uiAutomation.rootInActiveWindow
             ?.findAccessibilityNodeInfosByText(label)?.firstOrNull { it.text?.toString() == label }
         while (node != null && !node.isClickable) node = node.parent

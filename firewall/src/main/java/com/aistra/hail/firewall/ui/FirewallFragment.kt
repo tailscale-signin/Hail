@@ -510,6 +510,8 @@ class FirewallFragment : FirewallFragmentHost() {
             if (filteredAppList.isNotEmpty()) {
                 recyclerView.smoothScrollToPosition(0)
             }
+            findViewById<com.google.android.material.appbar.AppBarLayout>(R.id.hail_fw_firewallHeader)
+                .setExpanded(true)
         }
         recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {

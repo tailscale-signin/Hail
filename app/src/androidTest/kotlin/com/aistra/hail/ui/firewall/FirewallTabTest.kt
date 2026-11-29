@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
 import android.view.View
@@ -70,12 +71,12 @@ class FirewallTabTest {
                 return@use
             }
 
-            awaitAppRows(scenario)
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                assertTrue(device.wait(Until.hasObject(By.text(context.getString(FirewallR.string.hail_fw_android11_unsupported_message))), 10_000))
                 assertFalse("Compatibility advice must not block the tab with a dialog",
                     device.hasObject(By.res("android", "button1")))
-                assertTrue(device.hasObject(By.text(context.getString(FirewallR.string.hail_fw_android11_unsupported_message))))
             }
+            awaitAppRows(scenario)
             var firstPackage = ""
             scenario.onActivity { activity ->
                 assertEquals(MainActivity::class.java, activity.javaClass)
@@ -286,15 +287,57 @@ class FirewallTabTest {
     private fun awaitHostResource(id: Int) = requireNotNull(device.wait(Until.findObject(
         By.res(context.packageName, context.resources.getResourceEntryName(id))), 12_000))
 
-    private fun awaitFirewallResource(id: Int) = awaitHostResource(id)
+    private fun awaitFirewallResource(id: Int): androidx.test.uiautomator.UiObject2 {
+        val selector = By.res(context.packageName, context.resources.getResourceEntryName(id))
+        if (!device.hasObject(selector)) swipeFirewallHeader(up = false)
+        return awaitHostResource(id)
+    }
 
-    private fun awaitAppRows(scenario: ActivityScenario<MainActivity>) = waitFor("Installed app rows are visible") {
-        var populated = false
-        scenario.onActivity { activity ->
-            val list = activity.findViewById<RecyclerView>(FirewallR.id.hail_fw_recyclerView)
-            populated = list?.isShown == true && (list.adapter?.itemCount ?: 0) > 0 && list.childCount > 0
+    private fun awaitAppRows(scenario: ActivityScenario<MainActivity>) {
+        try {
+            waitFor("Installed apps are loaded") {
+                var populated = false
+                scenario.onActivity {
+                    populated = (it.findViewById<RecyclerView>(FirewallR.id.hail_fw_recyclerView)?.adapter?.itemCount ?: 0) > 0
+                }
+                populated
+            }
+            var visible = false
+            scenario.onActivity { visible = visibleAppRows(it.findViewById(FirewallR.id.hail_fw_recyclerView)) > 0 }
+            // Long translated setup text must scroll away on a small phone without
+            // turning the RecyclerView into an unbounded, non-virtualized list.
+            if (!visible) swipeFirewallHeader(up = true)
+            waitFor("At least one app card and its label are actually visible on screen") {
+                scenario.onActivity { visible = visibleAppRows(it.findViewById(FirewallR.id.hail_fw_recyclerView)) > 0 }
+                visible
+            }
+        } catch (failure: AssertionError) {
+            runCatching { capture(scenario, "app-rows-failure") }
+            throw failure
         }
-        populated
+    }
+
+    private fun visibleAppRows(list: RecyclerView?): Int {
+        if (list?.isShown != true) return 0
+        return (0 until list.childCount).count { index ->
+            val row = list.getChildAt(index)
+            val label = row.findViewById<TextView>(FirewallR.id.hail_fw_appName)
+            val rowBounds = Rect()
+            val labelBounds = Rect()
+            label != null && !label.text.isNullOrBlank() && row.alpha > 0f &&
+                row.getGlobalVisibleRect(rowBounds) && label.getGlobalVisibleRect(labelBounds) &&
+                rowBounds.height() >= minOf(row.height, (48 * list.resources.displayMetrics.density).toInt()) &&
+                labelBounds.height() >= label.height && labelBounds.width() > 0
+        }
+    }
+
+    private fun swipeFirewallHeader(up: Boolean) {
+        val bounds = awaitHostResource(FirewallR.id.hail_fw_main).visibleBounds
+        val inset = (bounds.height() / 10).coerceAtLeast(1)
+        val top = bounds.top + inset
+        val bottom = bounds.bottom - inset
+        device.swipe(bounds.centerX(), if (up) bottom else top,
+            bounds.centerX(), if (up) top else bottom, 30)
     }
 
     private fun <T : Activity> awaitActivity(type: Class<T>): T {
@@ -319,6 +362,7 @@ class FirewallTabTest {
         val directory = requireNotNull(context.getExternalFilesDir("verification")).resolve("firewall-ui").apply { mkdirs() }
         val stem = "api-${Build.VERSION.SDK_INT}-$name"
         var rows = 0
+        val layout = JSONObject()
         scenario.onActivity { activity ->
             val root = activity.window.decorView
             assertTrue(root.width > 0 && root.height > 0)
@@ -327,12 +371,19 @@ class FirewallTabTest {
             root.draw(Canvas(image))
             File(directory, "$stem.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
             image.recycle()
-            rows = activity.findViewById<RecyclerView>(FirewallR.id.hail_fw_recyclerView)?.adapter?.itemCount ?: 0
+            val list = activity.findViewById<RecyclerView>(FirewallR.id.hail_fw_recyclerView)
+            rows = list?.adapter?.itemCount ?: 0
+            layout.put("visibleAppRows", visibleAppRows(list))
+                .put("recyclerHeight", list?.height ?: 0)
+                .put("attachedChildren", list?.childCount ?: 0)
+                .put("viewportHeight", activity.findViewById<View>(FirewallR.id.hail_fw_main)?.height ?: 0)
+                .put("headerHeight", activity.findViewById<View>(FirewallR.id.hail_fw_firewallHeader)?.height ?: 0)
         }
         File(directory, "$stem.json").writeText(JSONObject().apply {
             put("api", Build.VERSION.SDK_INT)
             put("destination", "Hail Firewall tab")
             put("installedAppRows", rows)
+            put("layout", layout)
             put("sampleInstalledPackage", samplePackage)
             put("workingMode", preferences.getString(FirewallEntry.KEY_WORKING_MODE, ""))
             put("firewallMode", preferences.getString(FirewallEntry.KEY_FIREWALL_MODE, ""))
