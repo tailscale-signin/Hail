@@ -338,10 +338,12 @@ public class SystemDaemon {
             requireFirewallPlatform();
             Object service = connectivityService();
             if (service == null) return "Error (code 1): connectivity service unavailable";
-            Method getter = service.getClass().getMethod("getFirewallChainEnabled", int.class);
+            // AIDL's concrete Stub.Proxy is private. Invoke public-interface
+            // Methods so access checks do not depend on that implementation.
+            Method getter = Class.forName("android.net.IConnectivityManager").getMethod("getFirewallChainEnabled", int.class);
             // Resolve/read before mutating: OEMs without readback are unsupported.
             getter.invoke(service, FIREWALL_CHAIN_OEM_DENY_3);
-            service.getClass()
+            Class.forName("android.net.IConnectivityManager")
                     .getMethod("setFirewallChainEnabled", int.class, boolean.class)
                     .invoke(service, FIREWALL_CHAIN_OEM_DENY_3, enabled);
             if (!Boolean.valueOf(enabled).equals(getter.invoke(service, FIREWALL_CHAIN_OEM_DENY_3))) {
@@ -360,7 +362,7 @@ public class SystemDaemon {
             requireFirewallPlatform();
             Object service = connectivityService();
             if (service == null) throw new IllegalStateException("connectivity service unavailable");
-            return ((Boolean) service.getClass().getMethod("getFirewallChainEnabled", int.class)
+            return ((Boolean) Class.forName("android.net.IConnectivityManager").getMethod("getFirewallChainEnabled", int.class)
                     .invoke(service, FIREWALL_CHAIN_OEM_DENY_3)).toString();
         } catch (Throwable failure) {
             return "Error: " + ((failure.getCause() != null) ? failure.getCause() : failure);
@@ -418,7 +420,7 @@ public class SystemDaemon {
         if (readUidRule(service, chain, uid) == rule) return;
         try {
             if (chain == FIREWALL_CHAIN_METERED_DENY_ADMIN && android.os.Build.VERSION.SDK_INT < 35) {
-                service.getClass().getMethod("updateMeteredNetworkDenyList", int.class, boolean.class)
+                Class.forName("android.net.IConnectivityManager").getMethod("updateMeteredNetworkDenyList", int.class, boolean.class)
                         .invoke(service, uid, rule == FIREWALL_RULE_DENY);
             } else {
                 setter.invoke(service, chain, uid, rule);
@@ -443,7 +445,7 @@ public class SystemDaemon {
             }
             return 0;
         }
-        Object value = service.getClass().getMethod("getUidFirewallRule", int.class, int.class)
+        Object value = Class.forName("android.net.IConnectivityManager").getMethod("getUidFirewallRule", int.class, int.class)
                 .invoke(service, chain, uid);
         int result = ((Number) value).intValue();
         if (result == 0 || result == 1) return 0; // Default/ALLOW on a deny-list chain.
@@ -470,7 +472,7 @@ public class SystemDaemon {
                     .getMethod("getService", String.class).invoke(null, "package");
             Object service = Class.forName("android.content.pm.IPackageManager$Stub")
                     .getMethod("asInterface", IBinder.class).invoke(null, binder);
-            for (Method method : service.getClass().getMethods()) {
+            for (Method method : Class.forName("android.content.pm.IPackageManager").getMethods()) {
                 Class<?>[] types = method.getParameterTypes();
                 if (!method.getName().equals("getPackageUid") || types.length != 3 || types[0] != String.class || types[2] != int.class) continue;
                 Object flags = types[1] == long.class ? (Object) Long.valueOf(0) : Integer.valueOf(0);
@@ -511,7 +513,7 @@ public class SystemDaemon {
                     String[] fields = key.split(":");
                     Object service = connectivityService();
                     if (service == null) continue;
-                    Method setter = service.getClass().getMethod("setUidFirewallRule", int.class, int.class, int.class);
+                    Method setter = Class.forName("android.net.IConnectivityManager").getMethod("setUidFirewallRule", int.class, int.class, int.class);
                     applyVerifiedUidRule(service, setter, Integer.parseInt(fields[0]), Integer.parseInt(fields[1]), FIREWALL_RULE_DENY);
                     foregroundLeases.remove(key);
                 } catch (Throwable failure) {
@@ -621,7 +623,7 @@ public class SystemDaemon {
             if (service == null) {
                 setupError = "Error (code 1): connectivity service unavailable";
             } else {
-                setter = service.getClass()
+                setter = Class.forName("android.net.IConnectivityManager")
                         .getMethod("setUidFirewallRule", int.class, int.class, int.class);
             }
         } catch (Throwable t) {
@@ -717,7 +719,7 @@ public class SystemDaemon {
                 return "Error (code 1): IActivityTaskManager unavailable";
             }
             Method getTasks = null;
-            for (Method method : atm.getClass().getMethods()) {
+            for (Method method : Class.forName("android.app.IActivityTaskManager").getMethods()) {
                 if (!"getTasks".equals(method.getName())) continue;
                 if (getTasks == null
                         || method.getParameterTypes().length > getTasks.getParameterTypes().length) {

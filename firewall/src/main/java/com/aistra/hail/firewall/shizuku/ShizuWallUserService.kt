@@ -117,7 +117,7 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
     private fun applyRule(chain: Int, uid: Int, rule: Int, expectedTask: String? = null, expiresAt: Long = 0): String? {
         return try {
             val service = connectivityService() ?: return "connectivity service is unavailable"
-            val method = ruleMethod(service) ?: return "setUidFirewallRule is unavailable"
+            val method = ruleMethod() ?: return "setUidFirewallRule is unavailable"
             if (expectedTask != null) SystemDaemon.applyForegroundLease(service, method, chain, uid, expectedTask, expiresAt)
             else SystemDaemon.applyUidRule(service, method, chain, uid, rule)
             null
@@ -144,10 +144,10 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
         return service
     }
 
-    private fun ruleMethod(service: Any): Method? {
+    private fun ruleMethod(): Method? {
         cachedMethod?.let { return it }
         val method = runCatching {
-            service.javaClass.getMethod(
+            Class.forName("android.net.IConnectivityManager").getMethod(
                 "setUidFirewallRule",
                 Int::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType,
