@@ -129,6 +129,7 @@ import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.UpdateChecker
 import com.aistra.hail.firewall.utils.WhitelistFilter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
@@ -2249,7 +2250,9 @@ class FirewallFragment : FirewallFragmentHost() {
         }
     }
 
-    private fun showOperationResult(result: FirewallOperations.Result) {
+    private suspend fun showOperationResult(result: FirewallOperations.Result) {
+        val owner = viewLifecycleOwnerLiveData.value ?: return
+        if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return
         lastOperationErrorDetails.clear()
         lastOperationErrorDetails.putAll(result.errors)
         if (!result.success && lastOperationErrorDetails.isEmpty()) {
@@ -2259,6 +2262,7 @@ class FirewallFragment : FirewallFragmentHost() {
             !sharedPreferences.getBoolean(KEY_SKIP_ERROR_DIALOG, false)) {
             val keys = lastOperationErrorDetails.keys.toList()
             if (!maybeShowLadbDaemonRecoveryDialog(keys, lastOperationErrorDetails)) {
+                if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return
                 showOperationErrorsDialog(keys, lastOperationErrorDetails)
             }
         }
@@ -2476,7 +2480,10 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private fun showOperationErrorsDialog(failedPackages: List<String>, errorDetails: Map<String, String> = emptyMap()) {
         val failedApps = appList.filter { it.key in failedPackages }
-        if (failedApps.isEmpty()) return
+        if (failedApps.isEmpty()) {
+            showGeneralOperationError(errorDetails)
+            return
+        }
 
         if (errorDetails.values.any { ShellResult.isUnsupportedPlatform(it) }) {
             FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
@@ -2526,12 +2533,27 @@ class FirewallFragment : FirewallFragmentHost() {
         dialog.show()
     }
 
+    private fun showGeneralOperationError(errorDetails: Map<String, String>) {
+        val message = buildString {
+            append(firewallContext.getString(R.string.hail_fw_firewall_rule_change_failed))
+            val details = errorDetails.values.filter { it.isNotBlank() }.distinct().joinToString("\n\n")
+            if (details.isNotEmpty()) append("\n\n").append(details.take(4000))
+        }
+        FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
+            .setTitle(R.string.hail_fw_details)
+            .setMessage(message)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
     private suspend fun maybeShowLadbDaemonRecoveryDialog(
         failedPackages: List<String>,
         errorDetails: MutableMap<String, String>
     ): Boolean {
+        val owner = viewLifecycleOwnerLiveData.value ?: return false
         if (sharedPreferences.getString(KEY_WORKING_MODE, null) != WorkingMode.LADB.name) return false
         val daemonLogs = loadRecentDaemonLogsForDiagnostics()
+        if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return false
         if (!daemonLogs.isNullOrBlank()) {
             errorDetails["_daemon_log"] = daemonLogs
         }
@@ -2590,6 +2612,8 @@ class FirewallFragment : FirewallFragmentHost() {
                 ?.joinToString("\n")
                 ?.trim()
                 ?.ifBlank { null }
+        } catch (canceled: CancellationException) {
+            throw canceled
         } catch (_: Exception) {
             null
         }
@@ -2643,7 +2667,10 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private fun showErrorDetailsDialog(failedPackages: List<String>, errorDetails: Map<String, String> = emptyMap()) {
         val failedApps = appList.filter { it.key in failedPackages }
-        if (failedApps.isEmpty()) return
+        if (failedApps.isEmpty()) {
+            showGeneralOperationError(errorDetails)
+            return
+        }
 
         val dialogView = LayoutInflater.from(firewallContext).inflate(R.layout.hail_fw_dialog_error_details, null)
         val dialog = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)

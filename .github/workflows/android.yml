@@ -25,6 +25,7 @@ on:
       - '!.github/scripts/test-shortcut-icons.sh'
       - '!.github/scripts/test-shortcut-staging.sh'
       - '!.github/scripts/install-network-fixture.sh'
+      - '!.github/scripts/firewall-echo-server.py'
       - '!.github/fixtures/network/**'
       - '!.github/scripts/check-device-results.py'
       - '!.github/scripts/check-decision-log.py'
@@ -77,7 +78,8 @@ jobs:
           for entry in source.glob('metadata-*'):
               shutil.copytree(entry, destination / entry.name, dirs_exist_ok=True)
           groups = ('androidx.fragment', 'androidx.recyclerview', 'androidx.compose.runtime',
-                    'androidx.navigationevent', 'androidx.activity', 'org.json')
+                    'androidx.navigationevent', 'androidx.activity', 'androidx.viewpager2',
+                    'androidx.emoji2', 'androidx.tracing', 'org.json')
           for group in groups:
               entry = source / 'files-2.1' / group
               if entry.exists():
