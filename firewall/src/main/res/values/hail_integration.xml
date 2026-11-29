@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hail_fw_firewall_rules_title">Rules</string>
+    <string name="hail_fw_foreground_access_shortcut">Allow while in foreground</string>
+    <string name="hail_fw_foreground_access_shortcut_description">Allow selected apps while they are in the foreground and block them again in the background. Choose Hybrid for individual rules.</string>
+    <string name="hail_fw_foreground_access_requires_backend">Foreground access needs Shizuku, wireless debugging, or root</string>
+    <string name="hail_fw_firewall_rule_change_failed">The requested firewall change could not be verified. Check the active backend and try again.</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/hail_fw_action_shizuku_guide" android:icon="@drawable/hail_fw_ic_shizuku_menu" android:title="@string/hail_fw_shizuku_setup_guide" app:iconTint="?android:attr/textColorPrimary" app:showAsAction="never" />
+    <item android:id="@+id/hail_fw_action_export_settings" android:icon="@android:drawable/stat_sys_upload" android:title="@string/hail_fw_export_settings" app:iconTint="?android:attr/textColorPrimary" app:showAsAction="never" />
+    <item android:id="@+id/hail_fw_action_import_settings" android:icon="@android:drawable/stat_sys_download" android:title="@string/hail_fw_import_settings" app:iconTint="?android:attr/textColorPrimary" app:showAsAction="never" />
+    <item android:id="@+id/hail_fw_action_reset_app" android:icon="@drawable/hail_fw_ic_picon_delete" android:title="@string/hail_fw_reset_app_menu" app:iconTint="?android:attr/textColorPrimary" app:showAsAction="never" />
+</menu>

@@ -18,6 +18,7 @@ finish_device_suite() {
         timeout 10s adb pull /sdcard/Android/data/com.aistra.hail.debug/files/verification-release \
             "$report/release-ui-evidence" >/dev/null 2>&1 || true
     fi
+    if [[ -n ${firewall_echo_pid:-} ]]; then kill "$firewall_echo_pid" 2>/dev/null || true; fi
     rm -rf "$fixture_dir" || true
     exit "$status"
 }
@@ -56,6 +57,8 @@ XML
 for name in one two; do install_fixture "$name"; done
 install_fixture dormant false
 bash .github/scripts/install-network-fixture.sh
+python3 .github/scripts/firewall-echo-server.py > "$report/firewall-echo.log" 2>&1 &
+firewall_echo_pid=$!
 # Exercise the same shell-backed Shizuku release and consent screen used on an unrooted phone.
 shizuku_apk="$fixture_dir/shizuku.apk"
 curl --fail --location --silent --show-error --retry 3 -o "$shizuku_apk" \
@@ -65,7 +68,7 @@ adb install --no-incremental --no-streaming "$shizuku_apk"
 shizuku_dir="$(adb shell pm path moe.shizuku.privileged.api | tr -d '\r' | sed -n 's|^package:\(.*\)/base.apk$|\1|p')"
 test -n "$shizuku_dir"
 adb shell "$shizuku_dir/lib/x86_64/libshizuku.so"
-classes=com.aistra.hail.app.DeviceFreezeTest,com.aistra.hail.ui.settings.BackupSettingsTest,com.aistra.hail.ui.settings.BulkShortcutLauncherTest,com.aistra.hail.ui.apps.SystemAppsTest,com.aistra.hail.ui.apps.AppRiskPresentationTest,com.aistra.hail.ui.FreezeFeedbackTest,com.aistra.hail.ui.settings.DebugLogTest,com.aistra.hail.ui.settings.IndividualShortcutBatchTest,com.aistra.hail.utils.AppIconFilterTest,com.aistra.hail.utils.ShortcutIconProviderTest,com.aistra.hail.utils.ShortcutPinStagingTest,com.aistra.hail.utils.ShizukuCompatibilityTest,com.aistra.hail.utils.ShizukuCommandServiceTest,com.aistra.hail.utils.DisabledNetworkTest
+classes=com.aistra.hail.app.DeviceFreezeTest,com.aistra.hail.ui.settings.BackupSettingsTest,com.aistra.hail.ui.settings.BulkShortcutLauncherTest,com.aistra.hail.ui.apps.SystemAppsTest,com.aistra.hail.ui.apps.AppRiskPresentationTest,com.aistra.hail.ui.FreezeFeedbackTest,com.aistra.hail.ui.settings.DebugLogTest,com.aistra.hail.ui.settings.IndividualShortcutBatchTest,com.aistra.hail.utils.AppIconFilterTest,com.aistra.hail.utils.ShortcutIconProviderTest,com.aistra.hail.utils.ShortcutPinStagingTest,com.aistra.hail.utils.ShizukuCompatibilityTest,com.aistra.hail.utils.ShizukuCommandServiceTest,com.aistra.hail.utils.DisabledNetworkTest,com.aistra.hail.utils.FirewallNetworkTest,com.aistra.hail.ui.firewall.FirewallTabTest
 # Have the complete APK on the device before instrumentation starts. Keep Android's startup diagnostics on failure.
 capture_runner_state() {
     local prefix="$1"
@@ -100,7 +103,7 @@ run_release_suite() {
     fi
 }
 run_device_suite() {
-    timeout 7m adb shell am instrument -w -r -e class "$classes" -e hailCiFixtures true \
+    timeout 10m adb shell am instrument -w -r -e class "$classes" -e hailCiFixtures true \
         com.aistra.hail.debug.test/androidx.test.runner.AndroidJUnitRunner > "$report/runner.txt" &
     local pid=$!
     for _ in {1..45}; do

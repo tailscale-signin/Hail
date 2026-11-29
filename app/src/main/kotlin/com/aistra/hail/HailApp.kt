@@ -59,6 +59,10 @@ class HailApp : Application() {
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
         ShizukuConnection.initialize()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            com.aistra.hail.firewall.ui.FirewallTheme.initialize(R.style.Theme_Hail)
+            com.aistra.hail.firewall.FirewallRuntime.initialize(this)
+        }
         // DirtyDataUpdater.update(app)
         setAppTheme(HailData.appTheme)
         val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)

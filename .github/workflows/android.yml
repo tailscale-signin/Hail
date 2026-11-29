@@ -54,7 +54,43 @@ jobs:
         with:
           packages: 'platforms;android-37.2 build-tools;36.0.0'
       - name: Test and build the candidate once for every device gate
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+        run: ./gradlew :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+      - name: Preserve unit test reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Hail-unit-test-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+            firewall/build/reports/tests/
+            firewall/build/test-results/
+          if-no-files-found: ignore
+      - name: Collect build dependencies for isolated development verification
+        if: always() && startsWith(github.head_ref, 'feat/firewall-')
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import shutil
+          source = Path.home() / '.gradle/caches/modules-2'
+          destination = Path('.ci-firewall-dependencies/modules-2')
+          for entry in source.glob('metadata-*'):
+              shutil.copytree(entry, destination / entry.name, dirs_exist_ok=True)
+          groups = ('androidx.fragment', 'androidx.recyclerview', 'androidx.compose.runtime',
+                    'androidx.navigationevent', 'androidx.activity', 'org.json')
+          for group in groups:
+              entry = source / 'files-2.1' / group
+              if entry.exists():
+                  shutil.copytree(entry, destination / 'files-2.1' / group, dirs_exist_ok=True)
+          PYCODE
+      - name: Upload isolated development dependency cache
+        if: always() && startsWith(github.head_ref, 'feat/firewall-')
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Hail-firewall-build-dependencies
+          path: .ci-firewall-dependencies/
+          retention-days: 1
+          if-no-files-found: ignore
       - name: Record candidate APK checksums
         run: |
           for directory in app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug app/build/outputs/apk/release; do

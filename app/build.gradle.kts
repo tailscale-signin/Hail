@@ -89,6 +89,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":firewall"))
     coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

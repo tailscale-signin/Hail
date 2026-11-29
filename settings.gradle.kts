@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "Hail"
-include(":app")
+include(":app", ":firewall")

@@ -43,7 +43,7 @@ class DisabledNetworkTest {
         val originalInternet = listOf(target, control).associateWith {
             pm.checkPermission(Manifest.permission.INTERNET, it)
         }
-        assertEquals("The tested Hail app must remain offline", PackageManager.PERMISSION_DENIED,
+        assertEquals("Firewall wireless ADB requires local socket access", PackageManager.PERMISSION_GRANTED,
             pm.checkPermission(Manifest.permission.INTERNET, context.packageName))
         originalInternet.values.forEach { assertEquals(PackageManager.PERMISSION_GRANTED, it) }
         try {
@@ -111,7 +111,7 @@ class DisabledNetworkTest {
                 originalInternet.forEach { (pkg, permission) ->
                     assertEquals(permission, pm.checkPermission(Manifest.permission.INTERNET, pkg))
                 }
-                assertEquals(PackageManager.PERMISSION_DENIED,
+                assertEquals(PackageManager.PERMISSION_GRANTED,
                     pm.checkPermission(Manifest.permission.INTERNET, context.packageName))
             }
         } finally {

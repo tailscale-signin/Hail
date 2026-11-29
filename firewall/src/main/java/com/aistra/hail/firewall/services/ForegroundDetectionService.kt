@@ -1,0 +1,792 @@
+package com.aistra.hail.firewall.services
+
+import android.app.Notification
+import android.app.Service
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.content.pm.ServiceInfo
+import android.view.inputmethod.InputMethodManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.aistra.hail.firewall.FirewallMode
+import com.aistra.hail.firewall.R
+import com.aistra.hail.firewall.WorkingMode
+import com.aistra.hail.firewall.shell.ShellExecutor
+import com.aistra.hail.firewall.shell.ShellExecutorProvider
+import com.aistra.hail.firewall.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
+import android.util.Log
+import com.aistra.hail.firewall.firewall.ForegroundTaskProbe
+import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
+import com.aistra.hail.firewall.utils.AppKey
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.MultiUserApps
+import com.aistra.hail.firewall.utils.ShizukuPackageResolver
+import com.aistra.hail.firewall.firewall.FirewallCommands
+import com.aistra.hail.firewall.firewall.FirewallTargets
+import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.firewall.ForegroundPolicy
+import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
+
+class ForegroundDetectionService : Service() {
+
+    companion object {
+        private const val TAG = "ForegroundDetection"
+        private const val CHANNEL_ID = "smart_foreground_channel"
+        private const val NOTIFICATION_ID = 4002
+        private const val RECONCILE_INTERVAL_MS = 3000L
+        private const val SETTLE_RECHECK_MS = 350L
+        const val KEY_TEMPORARY_PACKAGES = "firewall_temporary_packages"
+
+        private const val RETRY_DELAY_MS = 300L
+        private const val BLOCK_CONFIRM_DELAY_MS = 900L
+        private val SMART_MODES = setOf(FirewallMode.SMART_FOREGROUND, FirewallMode.HYBRID)
+
+        private val OVERLAY_PACKAGES = setOf(
+            "com.android.systemui",
+            "com.android.keyguard",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller"
+        )
+
+        private val SYSTEM_PACKAGES = setOf(
+            "com.android.systemui",
+            "com.android.launcher",
+            "com.android.launcher3",
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.apps.nexuslauncher",
+            "com.android.settings",
+            "com.android.keyguard",
+            "com.android.permissioncontroller",
+            "com.android.packageinstaller",
+            "com.android.shell",
+            "com.android.vending",
+            "com.samsung.android.app.routines",
+            "com.samsung.android.themestore",
+            "com.sec.android.app.launcher"
+        )
+        
+        private val INPUT_METHOD_PACKAGES = setOf(
+            "com.google.android.inputmethod.latin",
+            "com.samsung.android.honeyboard",
+            "com.swiftkey.swiftkeyfree",
+            "com.touchtype.swiftkey",
+            "org.futo.inputmethod.latin"
+        )
+
+        fun start(context: Context) {
+            try {
+                context.startForegroundService(Intent(context, ForegroundDetectionService::class.java))
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to start ForegroundDetectionService", e)
+            }
+        }
+
+        fun sync(context: Context) {
+            val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+            val mode = FirewallMode.fromName(prefs.getString(MainActivity.KEY_FIREWALL_MODE, null))
+            if (prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) && mode.requiresForegroundDetection()) {
+                start(context)
+                return
+            }
+            runCatching { context.stopService(Intent(context, ForegroundDetectionService::class.java)) }
+        }
+    }
+
+    @Volatile private var currentForegroundPackage: String? = null
+    @Volatile private var lastManagedPackage: String? = null
+    @Volatile private var isShizuWallFocused: Boolean? = null
+
+    @Volatile private var pendingBlockPackage: String? = null
+
+    private val serviceJob = SupervisorJob()
+    private val serviceScope = CoroutineScope(Dispatchers.Default + serviceJob)
+
+    private var pollJob: Job? = null
+    private val reconcile = Channel<Unit>(Channel.CONFLATED)
+    private val samples = Channel<String>(Channel.CONFLATED)
+
+    private lateinit var sharedPreferences: SharedPreferences
+
+    @Volatile private var cachedFirewallEnabled = false
+    @Volatile private var cachedFirewallMode = FirewallMode.DEFAULT
+
+    @Volatile private var cachedShellExecutor: ShellExecutor? = null
+    private val executorLock = Any()
+
+    @Volatile private var dynamicSkipPackages: Set<String> = emptySet()
+    @Volatile private var dynamicImePackages: Set<String> = emptySet()
+    @Volatile private var selectedPackages: Set<String> = emptySet()
+    @Volatile private var cachedAppModes: Map<String, Int> = emptyMap()
+
+    private fun startForegroundService() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification(null),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification(null))
+            }
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Failed to start foreground - already in foreground state", e)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to start foreground", e)
+        }
+    }
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        when (key) {
+            MainActivity.KEY_FIREWALL_ENABLED -> {
+                cachedFirewallEnabled = prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
+                reconcile.trySend(Unit)
+            }
+            MainActivity.KEY_FIREWALL_MODE -> {
+                cachedFirewallMode = FirewallMode.fromName(prefs.getString(MainActivity.KEY_FIREWALL_MODE, null))
+                samples.trySend("")
+                reconcile.trySend(Unit)
+            }
+            MainActivity.KEY_WORKING_MODE -> {
+                synchronized(executorLock) { cachedShellExecutor = null }
+                reconcile.trySend(Unit)
+            }
+            MainActivity.KEY_SELECTED_APPS -> {
+                selectedPackages = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()) ?: emptySet()
+                samples.trySend("")
+                reconcile.trySend(Unit)
+            }
+            MainActivity.KEY_APP_MODES -> {
+                cachedAppModes = FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))
+                samples.trySend("")
+                reconcile.trySend(Unit)
+            }
+        }
+    }
+
+    private fun stopDetection() {
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to stop foreground", e)
+        }
+        resetForegroundState()
+        stopSelf()
+    }
+
+    private fun resetForegroundState() {
+        currentForegroundPackage = null
+        pendingBlockPackage = null
+        isShizuWallFocused = null
+        sharedPreferences.edit().putString(MainActivity.KEY_SMART_FOREGROUND_APP, "").apply()
+    }
+
+    private val packageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val action = intent.action ?: return
+            if (action == Intent.ACTION_PACKAGE_ADDED || action == Intent.ACTION_PACKAGE_REMOVED) {
+                serviceScope.launch(Dispatchers.Default) {
+                    dynamicSkipPackages = resolveDynamicSkipPackages()
+                    Log.d(TAG, "Skip-packages refreshed (${dynamicSkipPackages.size} pkgs)")
+                }
+            }
+        }
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) samples.trySend("")
+            reconcile.trySend(Unit)
+        }
+    }
+
+    private fun deviceUnlocked(): Boolean =
+        (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive &&
+            !ScreenLockModeReceiver.isDeviceLocked(this)
+
+    override fun onCreate() {
+        super.onCreate()
+        sharedPreferences = getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+
+        cachedFirewallEnabled = sharedPreferences.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
+        val modeName = sharedPreferences.getString(MainActivity.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
+        cachedFirewallMode = FirewallMode.fromName(modeName)
+
+        val restoredApp = sharedPreferences.getString(MainActivity.KEY_SMART_FOREGROUND_APP, null)
+        if (!restoredApp.isNullOrEmpty()) {
+            lastManagedPackage = restoredApp
+        }
+
+        selectedPackages = sharedPreferences.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()) ?: emptySet()
+        cachedAppModes = FirewallTargets.parseAppModes(sharedPreferences.getString(MainActivity.KEY_APP_MODES, "{}"))
+
+        serviceScope.launch(Dispatchers.IO) {
+            dynamicSkipPackages = resolveDynamicSkipPackages()
+        }
+
+        sharedPreferences.registerOnSharedPreferenceChangeListener(prefListener)
+
+        val pkgFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(this, packageReceiver, pkgFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        createNotificationChannel()
+
+        Log.d(TAG, "Service created (restored=$restoredApp, dynamicSkip=${dynamicSkipPackages.size} pkgs)")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundService()
+        startPolling()
+        reconcile.trySend(Unit)
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        ForegroundTaskWatcher.stop()
+        sharedPreferences.unregisterOnSharedPreferenceChangeListener(prefListener)
+        try { unregisterReceiver(packageReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+        serviceScope.cancel()
+        // An orderly service stop restores immediately. Abrupt app death is
+        // bounded by the privileged helper's independently expiring leases.
+        CoroutineScope(Dispatchers.IO).launch { revokeTemporaryAccess() }
+        Log.d(TAG, "Service destroyed")
+        super.onDestroy()
+    }
+
+    private fun startPolling() {
+        if (pollJob?.isActive == true) return
+        pollJob = serviceScope.launch {
+            revokeTemporaryAccess()
+            val consumer = launch {
+                for (key in samples) {
+                    try {
+                        onForegroundSample(key)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Foreground sample handling failed", e)
+                        revokeTemporaryAccess()
+                    }
+                }
+            }
+            try {
+                while (isActive) {
+                    if (!cachedFirewallEnabled || !cachedFirewallMode.requiresForegroundDetection()) {
+                        revokeTemporaryAccess()
+                        stopDetection()
+                        return@launch
+                    }
+                    try {
+                        val working = WorkingMode.fromName(sharedPreferences.getString(MainActivity.KEY_WORKING_MODE, null))
+                        if (!ForegroundTaskWatcher.isActive || ForegroundTaskWatcher.mode != working) {
+                            ForegroundTaskWatcher.start(applicationContext) { samples.trySend(it) }
+                        }
+                        val executor = getShellExecutor()
+                        if (!executor.exec("cmd connectivity get-chain3-enabled").stdout.trim().equals("true", ignoreCase = true)) {
+                            executor.exec(FirewallCommands.CHAIN3_ENABLE)
+                        }
+                        samples.trySend(if (deviceUnlocked()) ForegroundTaskProbe.query(applicationContext).orEmpty() else "")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Reconcile iteration failed", e)
+                        samples.trySend("")
+                    }
+                    withTimeoutOrNull(RECONCILE_INTERVAL_MS) { reconcile.receive() }
+                }
+            } finally {
+                consumer.cancel()
+                samples.close()
+                ForegroundTaskWatcher.stop()
+            }
+        }
+    }
+
+    private suspend fun onForegroundSample(packageName: String) {
+        if (packageName.isBlank() || !deviceUnlocked()) {
+            revokeTemporaryAccess()
+            return
+        }
+        if (isTransientOverlayPackage(packageName)) {
+            revokeTemporaryAccess()
+            return
+        }
+
+        if (cachedFirewallMode == FirewallMode.FOCUS_TRACKER) {
+            processFocusTracker(packageName)
+            return
+        }
+
+        if (packageName == currentForegroundPackage) {
+            healBlockedForegroundApp(packageName)
+            return
+        }
+
+        delay(SETTLE_RECHECK_MS)
+        val confirm = ForegroundTaskProbe.query(applicationContext)
+        if (ForegroundPolicy.confirmed(packageName, confirm, deviceUnlocked()) == null) {
+            revokeTemporaryAccess()
+            return
+        }
+        processPackageChange(packageName)
+    }
+
+    private suspend fun healBlockedForegroundApp(packageName: String) {
+        if (!cachedFirewallEnabled) return
+        if (packageName != lastManagedPackage) return
+        if (!PerUidFirewall.canTemporarilyAllow(this, packageName)) { revokeTemporaryAccess(); return }
+        whileIn(SMART_MODES, Unit) {
+            try {
+                val confirmed = ForegroundTaskProbe.query(applicationContext)
+                if (!ForegroundPolicy.mayRenew(packageName, confirmed, deviceUnlocked())) return@whileIn
+                recordTemporary(listOf(packageName))
+                val result = PerUidFirewall.setForegroundRules(this, listOf(packageName to PerUidFirewall.RULE_DEFAULT)).single()
+                if (result.success) {
+                    val blocked = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()).orEmpty()
+                    sharedPreferences.edit()
+                        .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, blocked - packageName)
+                        .putString(MainActivity.KEY_SMART_FOREGROUND_APP, packageName)
+                        .apply()
+                    Log.d(TAG, "$packageName → [heal] re-allowed while in foreground")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Heal allow failed for $packageName", e)
+            }
+        }
+    }
+
+    private suspend fun processFocusTracker(newPackage: String) {
+        currentForegroundPackage = newPackage
+        val isNowFocused = (AppKey.packageOf(newPackage) == this.packageName)
+        
+        isShizuWallFocused = isNowFocused
+        try {
+                whileIn(setOf(FirewallMode.FOCUS_TRACKER), Unit) {
+                    val confirmed = ForegroundTaskProbe.query(applicationContext)
+                    val focused = isNowFocused && deviceUnlocked() && confirmed == newPackage
+                    applyFocusTrackerRules(getShellExecutor(), focused)
+                }
+                Log.d(TAG, "ShizuWall Focused: $isNowFocused")
+            } catch (e: Exception) {
+                Log.e(TAG, "Focus Tracker rule update failed", e)
+            }
+    }
+
+    private suspend fun processPackageChange(newPackage: String) {
+        if (cachedFirewallMode !in SMART_MODES || !cachedFirewallEnabled) return
+        if (newPackage == currentForegroundPackage) return
+
+        val isPlatformSkip = shouldAlwaysSkipPackage(newPackage)
+        val shouldManage = !isPlatformSkip && PerUidFirewall.canTemporarilyAllow(this, newPackage)
+
+        if (!shouldManage) {
+            currentForegroundPackage = newPackage
+            val previous = lastManagedPackage
+            if (previous != null) {
+                if (blockPackage(previous)) lastManagedPackage = null
+            }
+
+            return
+        }
+
+        if (newPackage == pendingBlockPackage) {
+            pendingBlockPackage = null
+        }
+
+        val previous = lastManagedPackage
+        currentForegroundPackage = newPackage
+        lastManagedPackage = newPackage
+
+        handleForegroundAppChange(previous, newPackage)
+    }
+
+    private fun isPackageSelected(key: String): Boolean {
+        if (selectedPackages.contains(key)) return true
+        if (AppKey.isSecondary(key) && !MultiUserApps.isEnabled(this)) {
+            return selectedPackages.contains(AppKey.packageOf(key))
+        }
+        return false
+    }
+
+    private fun shouldAlwaysSkipPackage(key: String): Boolean {
+        val packageName = AppKey.packageOf(key)
+        if (packageName == this.packageName) return true
+        if (SYSTEM_PACKAGES.contains(packageName)) return true
+        if (INPUT_METHOD_PACKAGES.contains(packageName)) return true
+        if (dynamicSkipPackages.contains(packageName)) return true
+
+        if (packageName.contains("launcher", ignoreCase = true)) return true
+        if (packageName.startsWith("com.android.") && !packageName.contains("chrome")) return true
+        if (packageName.contains("inputmethod", ignoreCase = true) ||
+            packageName.contains("keyboard", ignoreCase = true) ||
+            packageName.contains(".ime.", ignoreCase = true) ||
+            packageName.endsWith(".ime", ignoreCase = true)) {
+            return true
+        }
+        return false
+    }
+
+    private fun resolveDynamicSkipPackages(): Set<String> {
+        val packages = mutableSetOf<String>()
+        try {
+            val homeIntent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_HOME) }
+            for (info in packageManager.queryIntentActivities(homeIntent, PackageManager.MATCH_ALL)) {
+                packages.add(info.activityInfo.packageName)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to resolve launchers", e)
+        }
+        val imePackages = mutableSetOf<String>()
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.enabledInputMethodList?.forEach { imePackages.add(it.packageName) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to resolve input methods", e)
+        }
+        dynamicImePackages = imePackages
+        packages.addAll(imePackages)
+        return packages
+    }
+
+    private fun isTransientOverlayPackage(key: String): Boolean {
+        val packageName = AppKey.packageOf(key)
+        if (OVERLAY_PACKAGES.contains(packageName)) return true
+        if (INPUT_METHOD_PACKAGES.contains(packageName)) return true
+        if (dynamicImePackages.contains(packageName)) return true
+        return packageName.contains("inputmethod", ignoreCase = true) ||
+                packageName.contains("keyboard", ignoreCase = true) ||
+                packageName.contains(".ime.", ignoreCase = true) ||
+                packageName.endsWith(".ime", ignoreCase = true)
+    }
+
+    private suspend fun handleForegroundAppChange(previousPackage: String?, newPackage: String) {
+        val start = System.currentTimeMillis()
+        val success = updateFirewallRules(previousPackage, newPackage)
+        val elapsed = System.currentTimeMillis() - start
+
+        Log.d(TAG, "$previousPackage → $newPackage (${elapsed}ms, ok=$success)")
+
+        if (success) {
+            sharedPreferences.edit()
+                .putString(MainActivity.KEY_SMART_FOREGROUND_APP, newPackage)
+                .apply()
+
+            updateNotification(newPackage)
+        } else {
+            if (previousPackage != null && isPackageSelected(previousPackage) && !shouldAlwaysSkipPackage(previousPackage)) {
+                lastManagedPackage = previousPackage
+                currentForegroundPackage = previousPackage
+            } else {
+                lastManagedPackage = null
+                currentForegroundPackage = null
+            }
+        }
+    }
+
+    private suspend fun <T> whileIn(modes: Set<FirewallMode>, fallback: T, block: suspend () -> T): T =
+        withContext(Dispatchers.IO) {
+            FirewallUtils.stateLock.withLock {
+                val live = sharedPreferences.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) &&
+                    FirewallUtils.firewallMode(sharedPreferences) in modes
+                if (live) block() else fallback
+            }
+        }
+
+    private suspend fun blockPackage(packageName: String): Boolean =
+        whileIn(FirewallMode.entries.toSet(), false) {
+            try {
+                val group = PerUidFirewall.foregroundGroup(this, packageName).ifEmpty { listOf(packageName) }
+                val mode = FirewallUtils.firewallMode(sharedPreferences)
+                val liveModes = FirewallTargets.parseAppModes(sharedPreferences.getString(MainActivity.KEY_APP_MODES, "{}"))
+                val block = group.any { key ->
+                    val policyKey = if (MultiUserApps.isEnabled(this)) key else AppKey.packageOf(key)
+                    FirewallTargets.shouldBlockOnToggle(mode, isPackageSelected(key), liveModes[policyKey] ?: 0,
+                        ScreenLockModeReceiver.isDeviceLocked(this))
+                }
+                val result = execWithRetry(getShellExecutor(), FirewallCommands.networking(packageName, !block))
+                if (!result.success) {
+                    Log.w(TAG, "Failed to block $packageName: ${result.stderr}")
+                    return@whileIn false
+                }
+
+                val currentActive = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet())?.toMutableSet() ?: mutableSetOf()
+                if (block) currentActive.addAll(group.filter { isPackageSelected(it) }.ifEmpty { listOf(packageName) })
+                else currentActive.removeAll(group.toSet())
+
+                sharedPreferences.edit()
+                    .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, currentActive)
+                    .putString(MainActivity.KEY_SMART_FOREGROUND_APP, "")
+                    .putStringSet(KEY_TEMPORARY_PACKAGES, sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty() - packageName)
+                    .apply()
+
+                withContext(Dispatchers.Main) { updateNotification(null) }
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Error blocking $packageName", e)
+                false
+            }
+        }
+
+    private suspend fun revokeTemporaryAccess() {
+        if (!sharedPreferences.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)) return
+        val pending = sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty().toMutableSet()
+        lastManagedPackage?.let(pending::add)
+        sharedPreferences.getString(MainActivity.KEY_SMART_FOREGROUND_APP, null)?.takeIf { it.isNotBlank() }?.let(pending::add)
+        for (key in pending) {
+            if (blockPackage(key) && lastManagedPackage == key) lastManagedPackage = null
+        }
+        currentForegroundPackage = null
+    }
+
+    private fun recordTemporary(keys: Collection<String>) {
+        check(sharedPreferences.edit().putStringSet(KEY_TEMPORARY_PACKAGES,
+            sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty() + keys).commit()) {
+            "Could not record temporary firewall access"
+        }
+    }
+
+    private suspend fun applyFocusTrackerRules(executor: ShellExecutor, isFocused: Boolean) {
+        val pkgs = selectedPackages.toList()
+        val shouldEnableNetworking = isFocused
+
+        val targets = pkgs.filterNot { it == packageName || ShizukuPackageResolver.isShizukuPackage(this, it) }
+        val results: List<com.aistra.hail.firewall.shell.ShellResult>
+        if (targets.isNotEmpty()) {
+            results = if (shouldEnableNetworking) {
+                recordTemporary(targets)
+                PerUidFirewall.setForegroundRules(this, targets.map { it to PerUidFirewall.RULE_DEFAULT })
+                    .map { com.aistra.hail.firewall.shell.ShellResult(if (it.success) 0 else 1, "", it.error) }
+            } else executor.execBatch(FirewallCommands.blockAll(targets))
+        } else results = emptyList()
+
+        val activePkgs = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()).orEmpty().toMutableSet()
+        targets.forEachIndexed { index, key ->
+            if (results[index].success) { if (isFocused) activePkgs.remove(key) else activePkgs.add(key) }
+            else Log.w(TAG, "Focus tracker update failed for $key: ${results[index].stderr}")
+        }
+        sharedPreferences.edit()
+            .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, activePkgs)
+            .apply {
+                if (!isFocused) putStringSet(KEY_TEMPORARY_PACKAGES,
+                    sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty() -
+                        targets.filterIndexed { index, _ -> results[index].success }.toSet())
+            }
+            .apply()
+
+        withContext(Dispatchers.Main) {
+            val title = if (!isFocused) getString(R.string.hail_fw_focus_tracker_active) else getString(R.string.hail_fw_focus_tracker_paused)
+            val notification = NotificationCompat.Builder(this@ForegroundDetectionService, CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(getString(R.string.hail_fw_notification_hold_to_disable))
+                .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
+                .setOngoing(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun getShellExecutor(): ShellExecutor {
+        cachedShellExecutor?.let { return it }
+        synchronized(executorLock) {
+            cachedShellExecutor?.let { return it }
+            return ShellExecutorProvider.forContext(this).also { cachedShellExecutor = it }
+        }
+    }
+
+    private suspend fun execWithRetry(executor: ShellExecutor, command: String): com.aistra.hail.firewall.shell.ShellResult {
+        val first = executor.exec(command)
+        if (first.success) return first
+        delay(RETRY_DELAY_MS)
+        return executor.exec(command)
+    }
+
+    private suspend fun cleanupStaleBlockedPackages() {
+        val blocked = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()) ?: emptySet()
+        if (blocked.isEmpty()) return
+
+        val stale = blocked.filter { !selectedPackages.contains(it) }.toSet()
+        if (stale.isEmpty()) return
+
+        try {
+            val executor = getShellExecutor()
+            val remaining = blocked.toMutableSet()
+            var pending = stale.toList()
+            repeat(2) { attempt ->
+                if (pending.isEmpty()) return@repeat
+                if (attempt > 0) delay(RETRY_DELAY_MS)
+                val results = executor.execBatch(
+                    FirewallCommands.unblockAll(pending)
+                )
+                val failed = mutableListOf<String>()
+                pending.forEachIndexed { index, pkg ->
+                    val result = results[index]
+                    if (result.isEffectivelySuccess) {
+                        remaining.remove(pkg)
+                        Log.d(TAG, "Cleared stale blocked package: $pkg")
+                    } else {
+                        failed.add(pkg)
+                        if (attempt > 0) {
+                            val err = result.stderr.ifEmpty { result.stdout }
+                            Log.w(TAG, "Failed to clear stale blocked package $pkg: $err")
+                        }
+                    }
+                }
+                pending = failed
+            }
+            sharedPreferences.edit()
+                .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, remaining)
+                .apply()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed stale-block cleanup", e)
+        }
+    }
+
+    private suspend fun updateFirewallRules(previousPackage: String?, newPackage: String): Boolean {
+        return whileIn(SMART_MODES, false) {
+            try {
+                val executor = getShellExecutor()
+                val shouldBlockPrevious = !previousPackage.isNullOrEmpty() && previousPackage != newPackage
+                val blockResult = if (shouldBlockPrevious) {
+                    execWithRetry(executor, FirewallCommands.block(previousPackage))
+                } else {
+                    null
+                }
+                val blockOk = blockResult?.success ?: true
+
+                if (!blockOk) {
+                    val blockErr = blockResult?.stderr?.ifEmpty { blockResult.stdout } ?: ""
+                    Log.w(TAG, "Failed to block $previousPackage: $blockErr")
+                    return@whileIn false // Never open a second UID while the old exception remains uncertain.
+                }
+
+                val confirmed = ForegroundTaskProbe.query(applicationContext)
+                if (ForegroundPolicy.confirmed(newPackage, confirmed, deviceUnlocked()) == null ||
+                    !PerUidFirewall.canTemporarilyAllow(this, newPackage)) return@whileIn false
+                recordTemporary(listOf(newPackage))
+                val allowResult = PerUidFirewall.setForegroundRules(this,
+                    listOf(newPackage to PerUidFirewall.RULE_DEFAULT)).single()
+                val allowOk = allowResult.success
+                if (!allowOk) {
+                    Log.w(TAG, "Failed to allow $newPackage: ${allowResult.error}")
+                    return@whileIn false
+                }
+
+                val currentActive = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet())?.toMutableSet() ?: mutableSetOf()
+                if (blockOk && shouldBlockPrevious) {
+                    currentActive.add(previousPackage!!)
+                }
+                if (allowOk) {
+                    currentActive.removeAll(PerUidFirewall.foregroundGroup(this, newPackage).toSet())
+                }
+
+                sharedPreferences.edit()
+                    .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, currentActive)
+                    .putStringSet(KEY_TEMPORARY_PACKAGES,
+                        sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty() -
+                            if (shouldBlockPrevious) setOf(previousPackage!!) else emptySet())
+                    .apply()
+
+                allowOk && blockOk
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error updating firewall rules", e)
+                false
+            }
+        }
+    }
+
+    private fun createNotificationChannel() {
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.hail_fw_smart_foreground_notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.hail_fw_smart_foreground_notification_channel_description)
+            setShowBadge(false)
+        }
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(activePackage: String?): Notification {
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val contentText = if (activePackage != null) {
+            val appLabel = try {
+                packageManager.getApplicationLabel(
+                    packageManager.getApplicationInfo(AppKey.packageOf(activePackage), 0)
+                ).toString()
+            } catch (_: Exception) {
+                activePackage
+            }
+            getString(
+                R.string.hail_fw_notification_body_with_hint,
+                getString(R.string.hail_fw_smart_foreground_active_app, appLabel),
+                getString(R.string.hail_fw_notification_hold_to_disable)
+            )
+        } else {
+            getString(R.string.hail_fw_notification_hold_to_disable)
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.hail_fw_smart_foreground_active))
+            .setContentText(contentText)
+            .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    private fun updateNotification(activePackage: String?) {
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIFICATION_ID, buildNotification(activePackage))
+        } catch (_: Exception) {}
+    }
+}

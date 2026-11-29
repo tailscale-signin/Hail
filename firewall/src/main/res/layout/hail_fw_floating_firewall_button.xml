@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/hail_fw_floating_button_bg" android:elevation="6dp">
+    <ImageView android:id="@+id/hail_fw_fabFirewallIcon" android:layout_width="28dp" android:layout_height="28dp" android:layout_gravity="center" android:src="@drawable/hail_fw_ic_quick_tile" android:contentDescription="@string/hail_fw_floating_button_content_description" />
+</FrameLayout>

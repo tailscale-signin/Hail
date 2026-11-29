@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/hail_fw_action_advanced_mode" android:checkable="true" android:title="@string/hail_fw_advanced_mode" app:showAsAction="never" />
+</menu>

@@ -1,0 +1,224 @@
+package com.aistra.hail.utils
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import com.aistra.hail.ui.main.MainActivity
+import com.aistra.hail.firewall.FirewallMode
+import com.aistra.hail.firewall.WorkingMode
+import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.services.ForegroundDetectionService
+import com.aistra.hail.firewall.ui.MainActivity as FirewallSettings
+import com.aistra.hail.firewall.utils.FirewallUtils
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import rikka.shizuku.Shizuku
+import java.util.regex.Pattern
+
+/** Actual network policy on the disposable CI emulator, independent of package freezing. */
+@RunWith(AndroidJUnit4::class)
+class FirewallNetworkTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val device = UiDevice.getInstance(instrumentation)
+    private val target = "com.aistra.hail.testfixture.network"
+    private val control = "com.aistra.hail.testfixture.networkcontrol"
+    private val pm = context.packageManager
+    private val prefs = context.getSharedPreferences(FirewallSettings.PREF_NAME, Context.MODE_PRIVATE)
+    private val targetUid get() = pm.getApplicationInfo(target, 0).uid
+    private val controlUid get() = pm.getApplicationInfo(control, 0).uid
+
+    @Test fun firewallBlocksTrafficWithoutFreezingAndExpiresTemporaryAccess() = runBlocking {
+        fixtureSession {
+            launch(control)
+            launch(target)
+            openHail()
+            waitFor("Both live apps communicate with the host") { count(target) >= 3 && count(control) >= 3 }
+            assertTrue(PerUidFirewall.lastError, PerUidFirewall.setChainEnabled(context, true))
+            assertRuleResults(PerUidFirewall.setRules(context, listOf(target to PerUidFirewall.RULE_DENY)))
+            waitFor("Target rule is observed in Android") { PerUidFirewall.readRule(context, targetUid, 9) == 2 }
+            assertBlockedWhileRunning(target)
+
+            val beforeAllowed = count(target)
+            assertRuleResults(PerUidFirewall.setForegroundRules(context, listOf(target to PerUidFirewall.RULE_DEFAULT)))
+            waitFor("A temporary exemption restores host traffic") { count(target) >= beforeAllowed + 3 }
+            // No renewal is sent. A failed/dead app-side monitor must not grant permanent access.
+            waitFor("Privileged lease expires back to deny", 18_000) {
+                PerUidFirewall.readRule(context, targetUid, 9) == 2
+            }
+            assertBlockedWhileRunning(target)
+
+            // Simulate another firewall writing an unrelated UID after Hail takes ownership.
+            shell("cmd connectivity set-package-networking-enabled false $control")
+            waitFor("External fixture rule is present") { PerUidFirewall.readRule(context, controlUid, 9) == 2 }
+            assertTrue(PerUidFirewall.lastError, PerUidFirewall.setChainEnabled(context, false))
+            assertEquals("Hail restores its own target", 0, PerUidFirewall.readRule(context, targetUid, 9))
+            assertEquals("Another writer's rule survives Hail cleanup", 2, PerUidFirewall.readRule(context, controlUid, 9))
+            assertEquals("A chain still used by another writer stays enabled", true, PerUidFirewall.chainEnabled(context))
+            val resumed = count(target)
+            waitFor("Own target networking resumes after firewall off") { count(target) >= resumed + 3 }
+        }
+    }
+
+    @Test fun foregroundAccessFollowsTheVisibleAppAndReblocksOnLock() = runBlocking {
+        fixtureSession {
+            launch(control)
+            launch(target)
+            openHail()
+            waitFor("Target fixture is communicating") { count(target) >= 3 }
+            prefs.edit()
+                .putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.SMART_FOREGROUND.name)
+                .putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target))
+                .commit()
+            assertTrue(FirewallUtils.operationErrors().toString(), FirewallUtils.toggle(context, prefs, true))
+            waitFor("A background selected app is blocked") { PerUidFirewall.readRule(context, targetUid, 9) == 2 }
+            assertBlockedWhileRunning(target)
+            val beforeForeground = count(target)
+            launch(target)
+            waitFor("Opening the target temporarily allows it") {
+                PerUidFirewall.readRule(context, targetUid, 9) == 0 && count(target) >= beforeForeground + 3
+            }
+            device.pressHome()
+            waitFor("Leaving the target reblocks it") { PerUidFirewall.readRule(context, targetUid, 9) == 2 }
+            assertBlockedWhileRunning(target)
+            launch(target)
+            waitFor("Returning to the target allows it again") { PerUidFirewall.readRule(context, targetUid, 9) == 0 }
+            device.sleep()
+            waitFor("Locking the screen removes the foreground exception") { PerUidFirewall.readRule(context, targetUid, 9) == 2 }
+            assertBlockedWhileRunning(target)
+            device.wakeUp()
+            device.pressMenu()
+            openHail()
+            assertTrue(FirewallUtils.operationErrors().toString(), FirewallUtils.toggle(context, prefs, false))
+            val afterOff = count(target)
+            waitFor("Turning the firewall off restores traffic") { count(target) >= afterOff + 3 }
+            assertEquals(PackageManager.PERMISSION_GRANTED, pm.checkPermission(Manifest.permission.INTERNET, target))
+        }
+    }
+
+    private suspend fun fixtureSession(block: suspend () -> Unit) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
+        val original = prefs.all.toMap()
+        val enabled = listOf(target, control).associateWith(pm::getApplicationEnabledSetting)
+        var originalChain: Boolean? = null
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor("Shizuku binder is available") { Shizuku.pingBinder() }
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                Shizuku.requestPermission(9147)
+                requireNotNull(device.wait(Until.findObject(By.pkg("moe.shizuku.privileged.api")
+                    .text(Pattern.compile("Allow all the time", Pattern.CASE_INSENSITIVE))), 12_000)).click()
+            }
+            waitFor("The fixture uses an authorized real shell-backed Shizuku") {
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED && Shizuku.getUid() == 2000
+            }
+            prefs.edit().clear().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name)
+                .putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.ADAPTIVE.name).commit()
+            try {
+                originalChain = PerUidFirewall.chainEnabled(context)
+                assertNotNull("The Android 16 device must expose observable UID firewall state: ${PerUidFirewall.lastError}", originalChain)
+                for (pkg in listOf(target, control)) {
+                    shell("pm enable --user ${HPackages.myUserId} $pkg")
+                    shell("am force-stop --user ${HPackages.myUserId} $pkg")
+                }
+                block()
+            } finally {
+                if (!device.isScreenOn) device.wakeUp()
+                device.pressMenu()
+                context.stopService(Intent(context, ForegroundDetectionService::class.java))
+                FirewallUtils.toggle(context, prefs, false)
+                PerUidFirewall.setChainEnabled(context, false)
+                // Only disposable fixture UIDs are touched by this simulated external writer.
+                for (pkg in listOf(target, control)) shell("cmd connectivity set-package-networking-enabled true $pkg")
+                if (originalChain == false) shell("cmd connectivity set-chain3-enabled false")
+                for ((pkg, state) in enabled) {
+                    shell("am force-stop --user ${HPackages.myUserId} $pkg")
+                    val command = when (state) {
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED -> "disable"
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER -> "disable-user"
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> "disable-until-used"
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> "enable"
+                        else -> "default-state"
+                    }
+                    shell("pm $command --user ${HPackages.myUserId} $pkg")
+                }
+                restore(original)
+            }
+        }
+    }
+
+    private suspend fun assertBlockedWhileRunning(pkg: String) {
+        delay(900) // Drain the single acknowledgement that may already have been in flight.
+        val stopped = count(pkg)
+        val heartbeat = counter(pkg, "firewall-heartbeat.txt")
+        val independent = count(control)
+        delay(1800)
+        assertEquals("UID firewall prevents acknowledged host traffic", stopped, count(pkg))
+        assertTrue("The application is still running", shell("pidof $pkg $pkg:worker").isNotEmpty())
+        assertTrue("The worker keeps executing while its traffic is denied", counter(pkg, "firewall-heartbeat.txt") > heartbeat)
+        val info = pm.getApplicationInfo(pkg, 0)
+        assertTrue(info.enabled)
+        assertEquals(0, info.flags and ApplicationInfo.FLAG_STOPPED)
+        assertEquals(PackageManager.PERMISSION_GRANTED, pm.checkPermission(Manifest.permission.INTERNET, pkg))
+        assertTrue("An unrelated app keeps communicating", count(control) > independent)
+    }
+
+    private fun assertRuleResults(results: List<PerUidFirewall.RuleOutcome>) {
+        assertTrue(results.isNotEmpty())
+        assertTrue(results.joinToString { it.error }, results.all { it.success })
+    }
+
+    private fun launch(pkg: String) {
+        context.startActivity(Intent().setComponent(ComponentName(pkg,
+            "com.aistra.hail.testfixture.network.FirewallProbeActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        assertTrue("Fixture is visible", device.wait(Until.hasObject(By.pkg(pkg)), 10_000))
+    }
+
+    private fun openHail() {
+        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        assertTrue(device.wait(Until.hasObject(By.pkg(context.packageName)), 10_000))
+    }
+
+    private fun count(pkg: String) = counter(pkg, "firewall-acks.txt")
+    private fun counter(pkg: String, name: String) = shell("run-as $pkg cat files/$name").toLongOrNull() ?: 0
+    private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(
+        instrumentation.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText().trim() }
+
+    private suspend fun waitFor(message: String, timeout: Long = 12_000, predicate: suspend () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (predicate()) return
+            delay(100)
+        }
+        assertTrue(message, predicate())
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun restore(snapshot: Map<String, Any?>) {
+        prefs.edit().clear().apply {
+            for ((key, value) in snapshot) when (value) {
+                is String -> putString(key, value)
+                is Boolean -> putBoolean(key, value)
+                is Int -> putInt(key, value)
+                is Long -> putLong(key, value)
+                is Float -> putFloat(key, value)
+                is Set<*> -> putStringSet(key, value as Set<String>)
+            }
+        }.commit()
+    }
+}
