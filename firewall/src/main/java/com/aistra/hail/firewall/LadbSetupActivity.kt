@@ -1,0 +1,1189 @@
+package com.aistra.hail.firewall
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.os.Bundle
+import android.view.ViewGroup
+import androidx.activity.enableEdgeToEdge
+import com.aistra.hail.firewall.ui.BaseActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import android.widget.TextView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import android.view.View
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.aistra.hail.firewall.ladb.LadbLogStore
+import com.aistra.hail.firewall.ladb.LadbManager
+import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.widget.LinearLayout
+import androidx.core.widget.NestedScrollView
+import java.net.Inet4Address
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
+import com.aistra.hail.firewall.receivers.LadbPairingCodeReceiver
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.util.Log
+import java.net.Socket
+import java.net.InetSocketAddress
+import android.os.Handler
+import android.os.Looper
+import android.graphics.Color
+import com.aistra.hail.firewall.daemon.AdbDaemonBootstrap
+import com.aistra.hail.firewall.daemon.PersistentDaemonManager
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+
+class LadbSetupActivity : BaseActivity(), AdbPortListener {
+
+    private lateinit var rootView: View
+    private lateinit var tvStatus: TextView
+    private lateinit var btnUnpair: MaterialButton
+    private lateinit var btnPair: MaterialButton
+    private lateinit var btnPairSimple: MaterialButton
+    private lateinit var btnConnect: MaterialButton
+    private lateinit var tvLadbLogs: TextView
+    private lateinit var switchEnableLogs: com.google.android.material.materialswitch.MaterialSwitch
+    private lateinit var logsContainer: LinearLayout
+    private lateinit var simpleSetupContainer: LinearLayout
+    private lateinit var tvAdbCommand: TextView
+    private lateinit var btnCopyAdbCommand: MaterialButton
+    private lateinit var btnShareAdbCommand: MaterialButton
+    private var adbCommand: String? = null
+    private lateinit var advancedSetupContainer: LinearLayout
+
+    private lateinit var daemonStatusIndicator: View
+    private lateinit var daemonStatusIndicatorSimple: View
+    private lateinit var tvDaemonStatus: TextView
+    private lateinit var tvDaemonStatusSimple: TextView
+    private lateinit var connectProgress: android.widget.ProgressBar
+    private lateinit var connectProgressSimple: android.widget.ProgressBar
+    private lateinit var btnStartDaemon: MaterialButton
+    private lateinit var btnKillDaemon: MaterialButton
+
+    private lateinit var etManualHost: com.google.android.material.textfield.TextInputEditText
+    private lateinit var etManualPort: com.google.android.material.textfield.TextInputEditText
+    private lateinit var btnCheckAndConnect: MaterialButton
+    private lateinit var checkConnectProgress: android.widget.ProgressBar
+    private lateinit var tvManualConnectStatus: TextView
+
+    private lateinit var ladbManager: LadbManager
+    private lateinit var daemonManager: PersistentDaemonManager
+    private lateinit var adbBootstrap: AdbDaemonBootstrap
+    private var adbPortFinder: AdbPortFinder? = null
+    private var localIp: String? = null
+    private val detectedConnectPorts = mutableListOf<Pair<String, Int>>()
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastShownErrorHash: Int? = null
+    private var mPermissionCallback: (() -> Unit)? = null
+    private var isDaemonRunning = false
+    private var setupJob: Job? = null
+
+    private fun updateStatus() {
+        runOnUiThread {
+            val state = ladbManager.state
+            val savedHost = ladbManager.getSavedHost()
+            val savedPairingPort = ladbManager.getSavedPairingPort()
+            val savedConnectPort = ladbManager.getSavedConnectPort()
+
+            val effectiveState = when {
+                state == LadbManager.State.CONNECTED -> LadbManager.State.CONNECTED
+                state == LadbManager.State.ERROR -> LadbManager.State.ERROR
+                savedConnectPort > 0 && savedHost != null -> LadbManager.State.DISCONNECTED
+                (savedPairingPort > 0 || ladbManager.isPaired()) && savedHost != null -> LadbManager.State.PAIRED
+                else -> LadbManager.State.UNCONFIGURED
+            }
+
+            tvStatus.text = when (effectiveState) {
+                LadbManager.State.UNCONFIGURED -> getString(R.string.hail_fw_ladb_status_unconfigured)
+                LadbManager.State.PAIRED -> getString(R.string.hail_fw_ladb_status_paired)
+                LadbManager.State.CONNECTED -> getString(R.string.hail_fw_ladb_status_connected)
+                LadbManager.State.DISCONNECTED -> getString(R.string.hail_fw_ladb_status_disconnected)
+                LadbManager.State.ERROR -> "Error"
+            }
+
+            val isPaired = effectiveState == LadbManager.State.PAIRED ||
+                    effectiveState == LadbManager.State.DISCONNECTED
+
+            val isConnected = effectiveState == LadbManager.State.CONNECTED
+
+            fun applyButtonEnabledState(button: MaterialButton, enabled: Boolean) {
+                button.isEnabled = enabled
+                button.alpha = if (enabled) 1.0f else 0.5f
+            }
+
+            if (isConnected) {
+                applyButtonEnabledState(btnPair, false)
+                applyButtonEnabledState(btnConnect, false)
+                applyButtonEnabledState(btnUnpair, true)
+            } else if (isPaired) {
+                applyButtonEnabledState(btnPair, false)
+                applyButtonEnabledState(btnConnect, true)
+                applyButtonEnabledState(btnUnpair, true)
+            } else {
+                applyButtonEnabledState(btnPair, true)
+                applyButtonEnabledState(btnConnect, false)
+                applyButtonEnabledState(btnUnpair, false)
+            }
+
+            if (isDaemonRunning) {
+                btnPairSimple.text = getString(R.string.hail_fw_daemon_status_running)
+            } else if (isConnected) {
+                btnPairSimple.text = getString(R.string.hail_fw_ladb_status_connected)
+            } else if (isPaired) {
+                btnPairSimple.text = getString(R.string.hail_fw_ladb_connect)
+            } else {
+                btnPairSimple.text = getString(R.string.hail_fw_pair)
+            }
+
+            applyButtonEnabledState(btnPairSimple, !isDaemonRunning)
+
+            if (isDaemonRunning) {
+                daemonStatusIndicator.setBackgroundColor(Color.GREEN)
+                daemonStatusIndicatorSimple.setBackgroundColor(Color.GREEN)
+                tvDaemonStatus.text = getString(R.string.hail_fw_daemon_status_running)
+                tvDaemonStatusSimple.text = getString(R.string.hail_fw_daemon_status_running)
+                tvDaemonStatus.setTextColor(Color.GREEN)
+                tvDaemonStatusSimple.setTextColor(Color.GREEN)
+                applyButtonEnabledState(btnStartDaemon, false)
+                applyButtonEnabledState(btnKillDaemon, true)
+            } else {
+                daemonStatusIndicator.setBackgroundColor(Color.RED)
+                daemonStatusIndicatorSimple.setBackgroundColor(Color.RED)
+                tvDaemonStatus.text = getString(R.string.hail_fw_daemon_status_stopped)
+                tvDaemonStatusSimple.text = getString(R.string.hail_fw_daemon_status_stopped)
+                tvDaemonStatus.setTextColor(Color.RED)
+                tvDaemonStatusSimple.setTextColor(Color.RED)
+                applyButtonEnabledState(btnStartDaemon, isConnected)
+                applyButtonEnabledState(btnKillDaemon, false)
+            }
+        }
+    }
+
+    private fun appendLog(message: String) {
+        if (!LadbLogStore.isEnabled(this)) return
+        LadbLogStore.append(this, message)
+        runOnUiThread { showLogs(LadbLogStore.read(this)) }
+    }
+
+    private fun showLogs(logs: String) {
+        tvLadbLogs.text = logs
+        val scrollView = tvLadbLogs.parent as? NestedScrollView
+        scrollView?.post { scrollView.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun animateLogsContainer(show: Boolean) {
+        logsContainer.animate().cancel()
+
+        if (show) {
+            logsContainer.visibility = View.VISIBLE
+            logsContainer.alpha = 0f
+            logsContainer.animate()
+                .alpha(1f)
+                .setDuration(300)
+                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                .setListener(null)
+                .start()
+        } else {
+            logsContainer.animate()
+                .alpha(0f)
+                .setDuration(300)
+                .setInterpolator(android.view.animation.AccelerateInterpolator())
+                .setListener(object : android.animation.Animator.AnimatorListener {
+                    override fun onAnimationStart(animation: android.animation.Animator) {}
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (!LadbLogStore.isEnabled(this@LadbSetupActivity)) {
+                            logsContainer.visibility = View.GONE
+                        }
+                    }
+                    override fun onAnimationCancel(animation: android.animation.Animator) {
+                        if (!LadbLogStore.isEnabled(this@LadbSetupActivity)) {
+                            logsContainer.visibility = View.GONE
+                            logsContainer.alpha = 0f
+                        }
+                    }
+                    override fun onAnimationRepeat(animation: android.animation.Animator) {}
+                })
+                .start()
+        }
+    }
+
+    private fun showLadbErrorDialog(title: String, logs: String) {
+        lastShownErrorHash = logs.hashCode()
+        val hint = if (logs.contains("ECONNREFUSED", ignoreCase = true) || logs.contains("Connection refused", ignoreCase = true)) {
+            getString(R.string.hail_fw_ladb_hint_connection_refused)
+        } else {
+            ""
+        }
+
+        val merged = if (hint.isNotBlank()) {
+            "$hint\n\n$logs"
+        } else {
+            logs
+        }
+
+        val dialogView = layoutInflater.inflate(R.layout.hail_fw_dialog_ladb_error, null)
+        val tvLogs = dialogView.findViewById<TextView>(R.id.hail_fw_tvLadbErrorLogs)
+        val btnCopy = dialogView.findViewById<android.widget.Button>(R.id.hail_fw_btnCopy)
+        val btnClose = dialogView.findViewById<android.widget.Button>(R.id.hail_fw_btnClose)
+
+        tvLogs.text = merged
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setView(dialogView)
+            .setCancelable(true)
+            .create()
+
+        btnCopy.setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = android.content.ClipData.newPlainText("hail_firewall_adb_logs", merged)
+            cm.setPrimaryClip(clip)
+            Snackbar.make(rootView, R.string.hail_fw_copy_logs_success, Snackbar.LENGTH_SHORT).show()
+        }
+
+        btnClose.setOnClickListener { dialog.dismiss() }
+        dialog.show()
+    }
+
+    private fun showNotificationPermissionDialog(onPermissionGranted: (() -> Unit)? = null) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.hail_fw_notification_permission_required_title)
+            .setMessage(R.string.hail_fw_notification_permission_required_message)
+            .setPositiveButton(R.string.hail_fw_grant_permission) { _, _ ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    mPermissionCallback = onPermissionGranted
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+                } else {
+                    val intent = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                    }
+                    startActivity(intent)
+                }
+            }
+            .setNegativeButton(R.string.hail_fw_cancel) { _, _ ->
+                showNotificationDeniedDialog()
+            }
+            .show()
+    }
+
+    private fun showNotificationDeniedDialog() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.hail_fw_cannot_continue)
+            .setMessage(R.string.hail_fw_notification_permission_required_ladb)
+            .setPositiveButton(R.string.hail_fw_ok, null)
+            .show()
+    }
+
+    private fun showPairingInfoDialog() {
+        MaterialAlertDialogBuilder(this)
+            .setMessage(R.string.hail_fw_enter_pairing_code_hint)
+            .setNegativeButton(R.string.hail_fw_cancel, null)
+            .setPositiveButton(R.string.hail_fw_open_developer_settings) { _, _ ->
+                val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                
+                proceedWithPairing()
+            }
+            .show()
+    }
+
+    private fun proceedWithPairing() {
+        val savedHost = ladbManager.getSavedHost()
+        val savedPairingPort = ladbManager.getSavedPairingPort()
+        
+        if (savedHost.isNullOrBlank() || savedPairingPort <= 0) {
+            appendLog(getString(R.string.hail_fw_log_no_pairing_config))
+            Snackbar.make(rootView, R.string.hail_fw_waiting_for_pairing_discovery, Snackbar.LENGTH_SHORT).show()
+            return
+        }
+
+        appendLog(getString(R.string.hail_fw_log_showing_pairing_notif, savedHost, savedPairingPort))
+        showPairingCodeNotification()
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val focused = currentFocus
+        if (ev.action == android.view.MotionEvent.ACTION_DOWN && focused is android.widget.EditText) {
+            val r = android.graphics.Rect().also { focused.getGlobalVisibleRect(it) }
+            if (!r.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                focused.clearFocus()
+                getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(focused.windowToken, 0)
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContentView(R.layout.hail_fw_activity_ladb_setup)
+
+        val toolbar = findViewById<MaterialToolbar?>(R.id.hail_fw_ladbToolbar)
+        toolbar?.setNavigationOnClickListener { finish() }
+        toolbar?.inflateMenu(R.menu.hail_fw_menu_ladb_setup)
+
+        try {
+            val typedValue = android.util.TypedValue()
+            theme.resolveAttribute(com.google.android.material.R.attr.colorOnSurface, typedValue, true)
+            val onSurfaceColor = typedValue.data
+            toolbar?.setTitleTextColor(onSurfaceColor)
+            toolbar?.navigationIcon?.setTint(onSurfaceColor)
+            toolbar?.overflowIcon?.setTint(onSurfaceColor)
+        } catch (_: Exception) {
+        }
+
+        rootView = findViewById<android.view.View>(R.id.hail_fw_ladbSetupRoot) ?: return
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            try {
+                toolbar?.let {
+                    val toolbarParams = it.layoutParams as ViewGroup.MarginLayoutParams
+                    toolbarParams.topMargin = systemBars.top
+                    it.layoutParams = toolbarParams
+                }
+            } catch (e: Exception) {
+            }
+            view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, systemBars.bottom)
+            insets
+        }
+
+        tvStatus = findViewById<TextView>(R.id.hail_fw_tvLadbStatus)
+        btnPair = findViewById<MaterialButton>(R.id.hail_fw_btnPair)
+        btnPairSimple = findViewById<MaterialButton>(R.id.hail_fw_btnPairSimple)
+        btnConnect = findViewById<MaterialButton>(R.id.hail_fw_btnConnect)
+        connectProgress = findViewById(R.id.hail_fw_connectProgress)
+        connectProgressSimple = findViewById(R.id.hail_fw_connectProgressSimple)
+        btnUnpair = findViewById<MaterialButton>(R.id.hail_fw_btnUnpair)
+        tvLadbLogs = findViewById<TextView>(R.id.hail_fw_tvLadbLogs)
+        val btnClearLogs = findViewById<MaterialButton>(R.id.hail_fw_btnClearLogs)
+        val btnCopyLogs = findViewById<MaterialButton>(R.id.hail_fw_btnCopyLogs)
+        switchEnableLogs = findViewById<com.google.android.material.materialswitch.MaterialSwitch>(R.id.hail_fw_switchEnableLogs)
+        logsContainer = findViewById<LinearLayout>(R.id.hail_fw_logsContainer)
+        simpleSetupContainer = findViewById<LinearLayout>(R.id.hail_fw_simpleSetupContainer)
+        advancedSetupContainer = findViewById<LinearLayout>(R.id.hail_fw_advancedSetupContainer)
+        daemonStatusIndicator = findViewById(R.id.hail_fw_daemonStatusIndicator)
+        daemonStatusIndicatorSimple = findViewById(R.id.hail_fw_daemonStatusIndicatorSimple)
+        tvDaemonStatus = findViewById(R.id.hail_fw_tvDaemonStatus)
+        tvDaemonStatusSimple = findViewById(R.id.hail_fw_tvDaemonStatusSimple)
+        btnStartDaemon = findViewById(R.id.hail_fw_btnStartDaemon)
+        btnKillDaemon = findViewById(R.id.hail_fw_btnKillDaemon)
+
+        etManualHost = findViewById(R.id.hail_fw_etManualHost)
+        etManualPort = findViewById(R.id.hail_fw_etManualPort)
+        btnCheckAndConnect = findViewById(R.id.hail_fw_btnCheckAndConnect)
+        checkConnectProgress = findViewById(R.id.hail_fw_checkConnectProgress)
+        tvManualConnectStatus = findViewById(R.id.hail_fw_tvManualConnectStatus)
+        btnCheckAndConnect.setOnClickListener { handleCheckAndConnect() }
+
+        findViewById<View>(R.id.hail_fw_btnPingDaemon).setOnClickListener { pingDaemon() }
+        switchEnableLogs.isChecked = LadbLogStore.isEnabled(this)
+        
+        logsContainer.visibility = if (LadbLogStore.isEnabled(this)) View.VISIBLE else View.GONE
+
+        switchEnableLogs.setOnCheckedChangeListener { _, isChecked ->
+            LadbLogStore.setEnabled(this, isChecked)
+            animateLogsContainer(isChecked)
+            if (isChecked) {
+                appendLog(getString(R.string.hail_fw_log_logging_enabled))
+            }
+        }
+
+        val prefs = getSharedPreferences("hail_firewall_adb_ui", Context.MODE_PRIVATE)
+        val isAdvanced = prefs.getBoolean("advanced_mode", false)
+        toolbar?.menu?.findItem(R.id.hail_fw_action_advanced_mode)?.isChecked = isAdvanced
+        simpleSetupContainer.visibility = if (isAdvanced) View.GONE else View.VISIBLE
+        advancedSetupContainer.visibility = if (isAdvanced) View.VISIBLE else View.GONE
+
+        toolbar?.setOnMenuItemClickListener { item ->
+            val isChecked = !item.isChecked
+            item.isChecked = isChecked
+            prefs.edit().putBoolean("advanced_mode", isChecked).apply()
+            
+            val outgoing = if (isChecked) simpleSetupContainer else advancedSetupContainer
+            val incoming = if (isChecked) advancedSetupContainer else simpleSetupContainer
+
+            simpleSetupContainer.animate().cancel()
+            advancedSetupContainer.animate().cancel()
+
+            outgoing.animate()
+                .alpha(0f)
+                .setDuration(200)
+                .setInterpolator(android.view.animation.AccelerateInterpolator())
+                .withEndAction {
+                    outgoing.visibility = View.GONE
+                    incoming.alpha = 0f
+                    incoming.visibility = View.VISIBLE
+                    incoming.animate()
+                        .alpha(1f)
+                        .setDuration(200)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator())
+                        .start()
+                }
+                .start()
+            true
+        }
+
+        val manualContent = findViewById<View>(R.id.hail_fw_manualConnectContent)
+        val manualArrow = findViewById<View>(R.id.hail_fw_ivManualConnectArrow)
+        val manualExpanded = prefs.getBoolean("manual_connect_expanded", true)
+        manualContent.visibility = if (manualExpanded) View.VISIBLE else View.GONE
+        manualArrow.rotation = if (manualExpanded) 90f else 0f
+        findViewById<View>(R.id.hail_fw_manualConnectHeader).setOnClickListener {
+            val expand = manualContent.visibility != View.VISIBLE
+            prefs.edit().putBoolean("manual_connect_expanded", expand).apply()
+            android.transition.TransitionManager.beginDelayedTransition(manualContent.rootView as android.view.ViewGroup)
+            manualContent.visibility = if (expand) View.VISIBLE else View.GONE
+            manualArrow.animate().rotation(if (expand) 90f else 0f).setDuration(200).start()
+        }
+
+        LadbLogStore.read(this).takeIf { it.isNotEmpty() }?.let { showLogs(it) }
+
+        ladbManager = LadbManager.getInstance(this)
+        daemonManager = PersistentDaemonManager(this)
+        adbBootstrap = AdbDaemonBootstrap(this)
+
+        tvAdbCommand = findViewById(R.id.hail_fw_tvAdbCommand)
+        btnCopyAdbCommand = findViewById(R.id.hail_fw_btnCopyAdbCommand)
+        btnShareAdbCommand = findViewById(R.id.hail_fw_btnShareAdbCommand)
+        prepareAdbCommand()
+
+        btnCopyAdbCommand.setOnClickListener {
+            val command = adbCommand
+            if (command == null) {
+                prepareAdbCommand()
+                return@setOnClickListener
+            }
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("shizuwall_adb", command))
+            Snackbar.make(rootView, R.string.hail_fw_ladb_command_copied, Snackbar.LENGTH_SHORT).show()
+        }
+
+        btnShareAdbCommand.setOnClickListener {
+            val command = adbCommand ?: return@setOnClickListener
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, command)
+            }
+            startActivity(Intent.createChooser(share, getString(R.string.hail_fw_ladb_share_command)))
+        }
+
+        ladbManager.getSavedHost()?.let { etManualHost.setText(it) }
+        ladbManager.getSavedConnectPort().takeIf { it > 0 }?.let { etManualPort.setText(it.toString()) }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    val running = withContext(Dispatchers.IO) { daemonManager.isDaemonRunning() }
+                    if (isDaemonRunning != running) {
+                        isDaemonRunning = running
+                        updateStatus()
+                    }
+                    delay(2000)
+                }
+            }
+        }
+
+        updateStatus()
+        getSharedPreferences(LadbManager.PREFS_NAME, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pairedListener)
+
+        if (ladbManager.isPaired() && ladbManager.state != LadbManager.State.CONNECTED) {
+            initializePortFinder()
+        }
+
+        btnPair.setOnClickListener {
+            handlePairingClick()
+        }
+
+        btnPairSimple.setOnClickListener {
+            if (connectProgress.visibility == View.VISIBLE || connectProgressSimple.visibility == View.VISIBLE) {
+                return@setOnClickListener
+            }
+            val state = ladbManager.state
+            val savedHost = ladbManager.getSavedHost()
+            val savedPairingPort = ladbManager.getSavedPairingPort()
+            
+            val isPaired = (savedPairingPort > 0 || ladbManager.isPaired()) && savedHost != null
+            val isConnected = state == LadbManager.State.CONNECTED
+
+            if (isConnected) {
+                if (!isDaemonRunning) runSetup { startDaemon() }
+            } else if (isPaired) {
+                performConnection()
+            } else {
+                handlePairingClick()
+            }
+        }
+
+        btnStartDaemon.setOnClickListener {
+            if (isDaemonRunning) {
+                appendLog(getString(R.string.hail_fw_log_daemon_already_running))
+                return@setOnClickListener
+            }
+            runSetup { startDaemon() }
+        }
+
+        btnKillDaemon.setOnClickListener {
+            appendLog(getString(R.string.hail_fw_log_killing_daemon))
+            lifecycleScope.launch {
+                val cmd = "kill \$(cat /data/local/tmp/daemon.pid 2>/dev/null) 2>/dev/null; pkill -f 'com.aistra.hail.firewall.daemon.[S]ystemDaemon'"
+                isDaemonRunning = withContext(Dispatchers.IO) {
+                    if (ladbManager.isConnected()) ladbManager.execShell(cmd) else daemonManager.executeCommand(cmd)
+                    delay(300)
+                    daemonManager.isDaemonRunning()
+                }
+                appendLog(if (isDaemonRunning) getString(R.string.hail_fw_log_kill_failed, "") else getString(R.string.hail_fw_log_kill_success))
+                updateStatus()
+            }
+        }
+
+        btnConnect.setOnClickListener {
+            if (connectProgress.visibility == View.VISIBLE || connectProgressSimple.visibility == View.VISIBLE) {
+                return@setOnClickListener
+            }
+            performConnection()
+        }
+
+        btnUnpair.setOnClickListener {
+            appendLog(getString(R.string.hail_fw_log_unpairing))
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { ladbManager.clearAllConfig() }
+                
+                updateStatus()
+                appendLog(getString(R.string.hail_fw_log_device_unpaired))
+            }
+        }
+
+        btnClearLogs.setOnClickListener {
+            tvLadbLogs.text = ""
+            LadbLogStore.clear(this)
+            Snackbar.make(rootView, R.string.hail_fw_log_logs_cleared, Snackbar.LENGTH_SHORT).show()
+        }
+
+        btnCopyLogs.setOnClickListener {
+            val logs = tvLadbLogs.text.toString()
+            val placeholder = getString(R.string.hail_fw_ladb_logs_empty)
+            if (logs.isNotBlank() && logs != placeholder) {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val clip = android.content.ClipData.newPlainText("hail_firewall_adb_logs", logs)
+                clipboard.setPrimaryClip(clip)
+                Snackbar.make(rootView, R.string.hail_fw_copy_logs_success, Snackbar.LENGTH_SHORT).show()
+                appendLog(getString(R.string.hail_fw_log_logs_copied))
+            } else {
+                Snackbar.make(rootView, R.string.hail_fw_no_logs_to_copy, Snackbar.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun handlePairingClick() {
+        initializePortFinder()
+        
+        lifecycleScope.launch {
+            ladbManager.clearPairingPort()
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                showNotificationPermissionDialog {
+                    showPairingInfoDialog()
+                }
+                return
+            }
+        } else if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            showNotificationDeniedDialog()
+            return
+        }
+        
+        showPairingInfoDialog()
+    }
+
+    private fun performConnection() {
+        initializePortFinder()
+
+        runSetup {
+            appendLog(getString(R.string.hail_fw_log_starting_connection))
+            var savedHost = ladbManager.getSavedHost()
+            var savedConnectPort = ladbManager.getSavedConnectPort()
+
+            if ((savedHost.isNullOrBlank() || savedConnectPort <= 0)) {
+                appendLog(getString(R.string.hail_fw_log_no_connect_config))
+                var waitCount = 0
+                while (waitCount < 30) {
+                    delay(100)
+                    savedHost = ladbManager.getSavedHost()
+                    savedConnectPort = ladbManager.getSavedConnectPort()
+                    if (savedHost != null && savedConnectPort > 0) {
+                        appendLog(getString(R.string.hail_fw_log_connect_config_found))
+                        break
+                    }
+                    waitCount++
+                }
+            }
+
+            if ((savedHost.isNullOrBlank() || savedConnectPort <= 0)) {
+                val host = savedHost ?: localIp
+                if (!host.isNullOrBlank()) {
+                    val hasPorts = synchronized(detectedConnectPorts) {
+                        detectedConnectPorts.any { it.first == host }
+                    }
+                    if (hasPorts) {
+                        appendLog(getString(R.string.hail_fw_log_scanning_ports))
+                        val foundPort = withContext(Dispatchers.IO) {
+                            scanAndSaveConnectPort(host)
+                        }
+                        if (foundPort > 0) {
+                            savedHost = host
+                            savedConnectPort = foundPort
+                        }
+                    }
+                }
+            }
+
+            if (savedHost.isNullOrBlank() || savedConnectPort <= 0) {
+                appendLog(getString(R.string.hail_fw_log_no_connect_config_final))
+                Snackbar.make(rootView, R.string.hail_fw_no_connection_config_found, Snackbar.LENGTH_LONG).show()
+                return@runSetup
+            }
+
+            appendLog(getString(R.string.hail_fw_log_connecting_to, savedHost, savedConnectPort))
+            val ok = withContext(Dispatchers.IO) { ladbManager.connect(savedHost, savedConnectPort) }
+            updateStatus()
+            if (!ok) {
+                val logs = ladbManager.getLastErrorLog()
+                val errorMessage = if (logs.isNullOrBlank()) {
+                    getString(R.string.hail_fw_ladb_connection_failed_help)
+                } else {
+                    logs
+                }
+                appendLog(getString(R.string.hail_fw_log_connection_failed, errorMessage))
+                
+                withContext(Dispatchers.IO) {
+                    ladbManager.clearConnectPort()
+                }
+                
+                showLadbErrorDialog(getString(R.string.hail_fw_ladb_error_title), errorMessage)
+            } else {
+                appendLog(getString(R.string.hail_fw_log_connection_success))
+                if (isDaemonRunning) appendLog(getString(R.string.hail_fw_log_daemon_running_skipping)) else startDaemon()
+            }
+        }
+    }
+
+    private fun runSetup(block: suspend () -> Unit) {
+        if (setupJob?.isActive == true) return
+        setupJob = lifecycleScope.launch {
+            setBusy(true)
+            try {
+                block()
+            } finally {
+                setBusy(false)
+                updateStatus()
+            }
+        }
+    }
+
+    private fun setBusy(busy: Boolean) {
+        btnConnect.isEnabled = !busy
+        btnPairSimple.isEnabled = !busy
+        btnStartDaemon.isEnabled = !busy
+        connectProgress.visibility = if (busy) View.VISIBLE else View.GONE
+        connectProgressSimple.visibility = if (busy) View.VISIBLE else View.GONE
+    }
+
+    private fun handleCheckAndConnect() {
+        val host = etManualHost.text?.toString()?.trim().takeUnless { it.isNullOrBlank() } ?: "127.0.0.1"
+        val port = etManualPort.text?.toString()?.trim()?.toIntOrNull()
+
+        if (port == null || port !in 1..65535) {
+            tvManualConnectStatus.visibility = View.VISIBLE
+            tvManualConnectStatus.text = getString(R.string.hail_fw_manual_connect_invalid_port)
+            return
+        }
+
+        lifecycleScope.launch {
+            btnCheckAndConnect.isEnabled = false
+            checkConnectProgress.visibility = View.VISIBLE
+            tvManualConnectStatus.visibility = View.VISIBLE
+            tvManualConnectStatus.text = getString(R.string.hail_fw_manual_connect_checking)
+
+            val reachable = withContext(Dispatchers.IO) {
+                try {
+                    Socket().use { it.connect(InetSocketAddress(host, port), 1000) }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+
+            if (!reachable) {
+                tvManualConnectStatus.text = getString(R.string.hail_fw_manual_connect_not_available)
+                btnCheckAndConnect.isEnabled = true
+                checkConnectProgress.visibility = View.GONE
+                return@launch
+            }
+
+            withContext(Dispatchers.IO) { ladbManager.saveConnectConfig(host, port) }
+            appendLog(getString(R.string.hail_fw_log_connecting_to, host, port))
+
+            tvManualConnectStatus.text = getString(R.string.hail_fw_manual_connect_authorize)
+            val ok = withContext(Dispatchers.IO) { ladbManager.connect(host, port) }
+            updateStatus()
+
+            if (ok) {
+                tvManualConnectStatus.text = getString(R.string.hail_fw_manual_connect_success)
+                appendLog(getString(R.string.hail_fw_log_connection_success))
+            } else if (ladbManager.state == LadbManager.State.PAIRED) {
+                tvManualConnectStatus.text = getString(R.string.hail_fw_manual_connect_needs_pairing)
+            } else {
+                tvManualConnectStatus.text = getString(R.string.hail_fw_manual_connect_authorize_timeout)
+                ladbManager.getLastErrorLog()?.takeIf { it.isNotBlank() }?.let { showLadbErrorDialog(getString(R.string.hail_fw_ladb_error_title), it) }
+            }
+
+            btnCheckAndConnect.isEnabled = true
+            checkConnectProgress.visibility = View.GONE
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        tvStatus.post { 
+            try {
+                updateStatus()
+
+                val hasPairingConfig = ladbManager.getSavedPairingPort() > 0 || ladbManager.isPaired()
+                val hasConnectConfig = ladbManager.getSavedConnectPort() > 0
+                
+                if (hasPairingConfig && !hasConnectConfig) {
+                    val savedHost = ladbManager.getSavedHost()
+                    if (!savedHost.isNullOrBlank()) {
+                        val hasPorts = synchronized(detectedConnectPorts) {
+                            detectedConnectPorts.any { it.first == savedHost }
+                        }
+                        if (hasPorts) {
+                            scanForOpenPort(savedHost)
+                        }
+                    }
+                }
+
+                if (ladbManager.state == LadbManager.State.ERROR) {
+                    val logs = ladbManager.getLastErrorLog().orEmpty()
+                    if (logs.isNotBlank()) {
+                        if (lastShownErrorHash != logs.hashCode()) {
+                            showLadbErrorDialog(getString(R.string.hail_fw_ladb_error_title), logs)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private val pairedListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key != LadbManager.KEY_IS_PAIRED || !ladbManager.isPaired()) return@OnSharedPreferenceChangeListener
+        updateStatus()
+        ladbManager.getSavedHost()?.let { scanForOpenPort(it) }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        getSharedPreferences(LadbManager.PREFS_NAME, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pairedListener)
+        handler.removeCallbacksAndMessages(null)
+        adbPortFinder?.stopDiscovery()
+    }
+
+    override fun onPairingPortFound(host: String, port: Int) {
+        appendLog("Pairing port detected: $host:$port")
+        if (host == "unknown" || port <= 0 || port > 65535) return
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            ladbManager.clearConnectPort()
+            val success = ladbManager.savePairingConfig(host, port)
+            withContext(Dispatchers.Main) {
+                appendLog(if (success) "Pairing config saved" else "Failed to save pairing config")
+                showPairingCodeNotification()
+            }
+        }
+    }
+
+    override fun onConnectPortFound(host: String, port: Int) {
+        appendLog("Connect port detected: $host:$port")
+        synchronized(detectedConnectPorts) {
+            if (detectedConnectPorts.none { it.first == host && it.second == port }) {
+                detectedConnectPorts.add(host to port)
+            }
+        }
+        
+        val savedHost = ladbManager.getSavedHost()
+        if (host == localIp || (savedHost != null && host == savedHost)) {
+            handler.removeCallbacksAndMessages(null) 
+            handler.postDelayed({ scanForOpenPort(host) }, 2000)
+        }
+    }
+
+    private suspend fun scanAndSaveConnectPort(host: String): Int {
+        val ports = synchronized(detectedConnectPorts) {
+            detectedConnectPorts.filter { it.first == host }.map { it.second }.sorted()
+        }
+        
+        if (ports.isEmpty()) {
+            withContext(Dispatchers.Main) { appendLog("No detected ports for host $host") }
+            return -1
+        }
+
+        val realPort = withContext(Dispatchers.IO) { firstOpenPort(host, ports) }
+        if (realPort != -1) {
+            withContext(Dispatchers.Main) { appendLog("Real connect port found: $realPort") }
+            val hasPairingConfig = ladbManager.getSavedPairingPort() > 0 && ladbManager.getSavedHost() != null
+            if (hasPairingConfig) {
+                val success = ladbManager.saveConnectConfig(host, realPort)
+                withContext(Dispatchers.Main) {
+                    if (success) {
+                        appendLog("Connect config saved")
+                    } else {
+                        appendLog("Failed to save connect config")
+                    }
+                }
+                return if (success) realPort else -1
+            }
+        } else {
+            withContext(Dispatchers.Main) { appendLog("No open connect port found from detected ports for $host") }
+        }
+        return realPort
+    }
+
+    private fun firstOpenPort(host: String, ports: List<Int>): Int {
+        for (port in ports) {
+            try {
+                Socket().use { it.connect(InetSocketAddress(host, port), 200) }
+                return port
+            } catch (_: Exception) {
+            }
+        }
+        return -1
+    }
+
+    private fun scanForOpenPort(host: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val ports = synchronized(detectedConnectPorts) {
+                detectedConnectPorts.filter { it.first == host }.map { it.second }.sorted()
+            }
+            val realPort = firstOpenPort(host, ports)
+            withContext(Dispatchers.Main) {
+                if (realPort != -1) {
+                    appendLog("Real connect port found: $realPort")
+                    lifecycleScope.launch {
+                        if (ladbManager.isPaired() && ladbManager.getSavedHost() != null) {
+                            val success = ladbManager.saveConnectConfig(host, realPort)
+                            if (success) {
+                                appendLog("Connect config saved")
+                                updateStatus()
+                                
+                                if (ladbManager.state != LadbManager.State.CONNECTED) {
+                                    appendLog("Discovered port - attempting auto-connection...")
+                                    performConnection()
+                                }
+                            } else {
+                                appendLog("Failed to save connect config")
+                            }
+                        } else {
+                            appendLog("Connect port found but not saving config (device not paired)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun startDaemon() {
+        appendLog("Starting daemon installation...")
+        btnStartDaemon.text = getString(R.string.hail_fw_daemon_installing)
+        try {
+            isDaemonRunning = daemonManager.installDaemon { appendLog("Daemon: $it") }
+            appendLog(if (isDaemonRunning) "Daemon started successfully!" else "Daemon failed to start. Check LADB connection.")
+            if (!isDaemonRunning) Snackbar.make(rootView, R.string.hail_fw_daemon_not_running, Snackbar.LENGTH_LONG).show()
+        } finally {
+            btnStartDaemon.text = getString(R.string.hail_fw_daemon_start)
+        }
+    }
+
+    private fun prepareAdbCommand() {
+        lifecycleScope.launch {
+            val command = try {
+                adbBootstrap.stage()
+            } catch (e: Exception) {
+                appendLog("Failed to stage ADB command: ${e.message}")
+                tvAdbCommand.text = getString(R.string.hail_fw_ladb_command_prepare_failed, e.message ?: "")
+                null
+            }
+            if (command != null) {
+                adbCommand = command
+                tvAdbCommand.text = command
+            }
+        }
+    }
+
+    private fun pingDaemon() {
+        lifecycleScope.launch {
+            val response = daemonManager.executeCommand("ping").trim()
+            isDaemonRunning = response == "pong"
+            appendLog(if (isDaemonRunning) "✓ Daemon is alive and responding!" else "✗ Ping failed: $response")
+            Snackbar.make(rootView, if (isDaemonRunning) R.string.hail_fw_helper_ping_ok else R.string.hail_fw_ladb_daemon_restart_reason_unresponsive, Snackbar.LENGTH_SHORT).show()
+            updateStatus()
+        }
+    }
+
+    private fun initializePortFinder() {
+        if (localIp == null) {
+            localIp = detectLocalIpv4OrNull()
+        }
+        if (adbPortFinder == null) {
+            adbPortFinder = AdbPortFinder(this, this)
+            synchronized(detectedConnectPorts) {
+                detectedConnectPorts.clear()
+            }
+            adbPortFinder?.startDiscovery()
+        }
+    }
+
+    private fun detectLocalIpv4OrNull(): String? {
+        return try {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+            val network = cm.activeNetwork ?: return null
+            val lp: LinkProperties = cm.getLinkProperties(network) ?: return null
+            lp.linkAddresses
+                .mapNotNull { it.address }
+                .firstOrNull { addr -> addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress }
+                ?.hostAddress
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun createPairingNotificationChannel() {
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(PAIRING_CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                PAIRING_CHANNEL_ID,
+                getString(R.string.hail_fw_ladb_pairing_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun showPairingCodeNotification() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                Snackbar.make(rootView, getString(R.string.hail_fw_ladb_notification_permission_required), Snackbar.LENGTH_LONG).show()
+                return
+            }
+        }
+
+        createPairingNotificationChannel()
+
+        val hasPairingPort = ladbManager.getSavedPairingPort() > 0
+        val detailsLabel = if (hasPairingPort) {
+            getString(R.string.hail_fw_ladb_pairing_details_hint_code_only)
+        } else {
+            getString(R.string.hail_fw_ladb_pairing_details_hint_port_code)
+        }
+        val remoteDetails = RemoteInput.Builder(LadbPairingCodeReceiver.KEY_REMOTE_INPUT_DETAILS)
+            .setLabel(detailsLabel)
+            .build()
+
+        val intent = Intent(this, LadbPairingCodeReceiver::class.java).apply {
+            action = LadbPairingCodeReceiver.ACTION_LADB_PAIRING_CODE
+        }
+
+        val actionFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val pendingIntent = PendingIntent.getBroadcast(this, 0, intent, actionFlags)
+
+        val action = NotificationCompat.Action.Builder(
+            0,
+            getString(R.string.hail_fw_ladb_enter_pairing_details_action),
+            pendingIntent
+        )
+            .addRemoteInput(remoteDetails)
+            .setAllowGeneratedReplies(false)
+            .build()
+
+        val openIntent = Intent(this, LadbSetupActivity::class.java)
+        val contentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val contentIntent = PendingIntent.getActivity(this, 0, openIntent, contentFlags)
+
+        val notification = NotificationCompat.Builder(this, PAIRING_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.hail_fw_ic_launcher)
+            .setContentTitle(getString(R.string.hail_fw_ladb_pairing_notification_title))
+            .setContentText(
+                if (hasPairingPort) {
+                    getString(R.string.hail_fw_ladb_pairing_notification_text_code_only)
+                } else {
+                    getString(R.string.hail_fw_ladb_pairing_notification_text)
+                }
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(contentIntent)
+            .addAction(action)
+            .build()
+
+        NotificationManagerCompat.from(this)
+            .notify(LadbPairingCodeReceiver.NOTIFICATION_ID, notification)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1001) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                Snackbar.make(rootView, R.string.hail_fw_notification_permission_granted, Snackbar.LENGTH_SHORT).show()
+                mPermissionCallback?.invoke()
+                mPermissionCallback = null
+            } else {
+                showNotificationDeniedDialog()
+            }
+        }
+    }
+
+    companion object {
+        private const val PAIRING_CHANNEL_ID = "ladb_pairing"
+    }
+}
+
+interface AdbPortListener {
+    fun onPairingPortFound(host: String, port: Int)
+    fun onConnectPortFound(host: String, port: Int)
+}
+
+class AdbPortFinder(context: Context, private val listener: AdbPortListener) {
+
+    private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+
+    private val PAIRING_SERVICE_TYPE = "_adb-tls-pairing._tcp"
+    private val CONNECT_SERVICE_TYPE = "_adb-tls-connect._tcp"
+    private val TAG = "AdbPortFinder"
+
+    fun startDiscovery() {
+        stopDiscovery()
+        nsdManager.discoverServices(
+            PAIRING_SERVICE_TYPE,
+            NsdManager.PROTOCOL_DNS_SD,
+            pairingDiscoveryListener
+        )
+        nsdManager.discoverServices(
+            CONNECT_SERVICE_TYPE,
+            NsdManager.PROTOCOL_DNS_SD,
+            connectDiscoveryListener
+        )
+    }
+
+    fun stopDiscovery() {
+        try {
+            nsdManager.stopServiceDiscovery(pairingDiscoveryListener)
+        } catch (e: Exception) {
+        }
+        try {
+            nsdManager.stopServiceDiscovery(connectDiscoveryListener)
+        } catch (e: Exception) {
+        }
+    }
+
+    private val pairingDiscoveryListener = object : NsdManager.DiscoveryListener {
+        override fun onDiscoveryStarted(regType: String) {
+            Log.d(TAG, "Pairing service discovery started")
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onServiceFound(service: NsdServiceInfo) {
+            Log.d(TAG, "Pairing service found: ${service.serviceName}")
+            nsdManager.resolveService(service, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    Log.e(TAG, "Pairing resolve failed: $errorCode")
+                }
+
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    val port = serviceInfo.port
+                    val host = serviceInfo.host?.hostAddress ?: "unknown"
+                    Log.d(TAG, "Pairing resolved! IP: $host, PORT: $port")
+                    listener.onPairingPortFound(host, port)
+                }
+            })
+        }
+
+        override fun onServiceLost(service: NsdServiceInfo) {
+            Log.e(TAG, "Pairing service lost: $service")
+        }
+
+        override fun onDiscoveryStopped(serviceType: String) {
+            Log.i(TAG, "Pairing discovery stopped")
+        }
+
+        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+            Log.e(TAG, "Pairing discovery start failed: $errorCode")
+            nsdManager.stopServiceDiscovery(this)
+        }
+
+        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+            nsdManager.stopServiceDiscovery(this)
+        }
+    }
+
+    private val connectDiscoveryListener = object : NsdManager.DiscoveryListener {
+        override fun onDiscoveryStarted(regType: String) {
+            Log.d(TAG, "Connect service discovery started")
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onServiceFound(service: NsdServiceInfo) {
+            Log.d(TAG, "Connect service found: ${service.serviceName}")
+            nsdManager.resolveService(service, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    Log.e(TAG, "Connect resolve failed: $errorCode")
+                }
+
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    val port = serviceInfo.port
+                    val host = serviceInfo.host?.hostAddress ?: "unknown"
+                    Log.d(TAG, "Connect resolved! IP: $host, PORT: $port")
+                    listener.onConnectPortFound(host, port)
+                }
+            })
+        }
+
+        override fun onServiceLost(service: NsdServiceInfo) {
+            Log.e(TAG, "Connect service lost: $service")
+        }
+
+        override fun onDiscoveryStopped(serviceType: String) {
+            Log.i(TAG, "Connect discovery stopped")
+        }
+
+        override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+            Log.e(TAG, "Connect discovery start failed: $errorCode")
+            nsdManager.stopServiceDiscovery(this)
+        }
+
+        override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+            nsdManager.stopServiceDiscovery(this)
+        }
+    }
+}

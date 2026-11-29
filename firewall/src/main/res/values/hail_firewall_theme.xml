@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="HailFirewall.ThemeOverlay.HailFirewall.Widgets" parent="">
+        <item name="chipStyle">@style/HailFirewall.Widget.ShizuWall.Chip</item>
+        <item name="materialCardViewStyle">@style/HailFirewall.Widget.ShizuWall.CardView</item>
+        <item name="materialIconButtonStyle">@style/Widget.Material3Expressive.Button.IconButton.Standard</item>
+        <item name="materialIconButtonFilledStyle">@style/Widget.Material3Expressive.Button.IconButton.Filled</item>
+        <item name="materialIconButtonFilledTonalStyle">@style/Widget.Material3Expressive.Button.IconButton.Tonal</item>
+        <item name="materialIconButtonOutlinedStyle">@style/Widget.Material3Expressive.Button.IconButton.Outlined</item>
+        <item name="circularProgressIndicatorStyle">@style/Widget.Material3Expressive.CircularProgressIndicator.Wavy</item>
+        <item name="linearProgressIndicatorStyle">@style/Widget.Material3Expressive.LinearProgressIndicator.Wavy</item>
+        <item name="materialButtonGroupStyle">@style/Widget.Material3Expressive.MaterialButtonGroup</item>
+        <item name="materialButtonToggleGroupStyle">@style/Widget.Material3Expressive.MaterialButtonToggleGroup</item>
+        <item name="sliderStyle">@style/Widget.Material3Expressive.Slider.Medium</item>
+        <item name="materialSearchBarStyle">@style/Widget.Material3Expressive.SearchBar</item>
+        <item name="materialSearchViewStyle">@style/Widget.Material3Expressive.SearchView</item>
+        <item name="snackbarButtonStyle">@style/Widget.Material3Expressive.Button.TextButton.Snackbar</item>
+    </style>
+    <style name="HailFirewall.ThemeOverlay.HailFirewall.Ndot" parent="">
+        <item name="android:fontFamily">@font/hail_fw_ndot</item>
+        <item name="fontFamily">@font/hail_fw_ndot</item>
+        <item name="chipStyle">@style/HailFirewall.Widget.ShizuWall.Chip.Ndot</item>
+    </style>
+    <style name="HailFirewall.ThemeOverlay.HailFirewall.Amoled" parent="">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="colorSurface">@android:color/black</item>
+        <item name="android:colorBackground">@android:color/black</item>
+        <item name="colorSurfaceDim">@android:color/black</item>
+        <item name="colorSurfaceBright">@android:color/black</item>
+        <item name="colorSurfaceContainerLowest">#FF050505</item>
+        <item name="colorSurfaceContainerLow">#FF0A0A0A</item>
+        <item name="colorSurfaceContainer">#FF111111</item>
+        <item name="colorSurfaceContainerHigh">#FF171717</item>
+        <item name="colorSurfaceContainerHighest">#FF1F1F1F</item>
+    </style>
+    <string name="hail_fw_firewall_theme_follow_hail">Follow Hail</string>
+</resources>

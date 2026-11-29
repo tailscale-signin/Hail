@@ -1,0 +1,954 @@
+package com.aistra.hail.firewall.daemon;
+
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileReader;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.PrintWriter;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.Arrays;
+import java.util.List;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public class SystemDaemon {
+    
+    private static final String TAG = "HailFirewallDaemon";
+    private static final int PORT = Integer.parseInt(System.getenv().getOrDefault("HAIL_FIREWALL_PORT", "18523"));
+    private static final String TOKEN_PATH = System.getenv().getOrDefault("HAIL_FIREWALL_TOKEN_PATH", "/data/local/tmp/hail-firewall.token");
+    private static final int MAX_CONCURRENT_COMMANDS = 4;
+    private static final int COMMAND_TIMEOUT_SECONDS = 30;
+    private static final int MAX_COMMAND_LENGTH = 4096;
+    private static final String FW_UID_RULES_COMMAND = "fw-uid-rules";
+    private static final String FW_UID_SERVER_COMMAND = "fw-uid-server";
+    private static final String FW_CHAIN_COMMAND = "fw-chain";
+    private static final String FW_SNAPSHOT_COMMAND = "fw-snapshot";
+    private static final String FW_GET_COMMAND = "fw-uid-get";
+    private static final String FW_LEASE_COMMAND = "fw-uid-lease";
+    private static final String FW_PACKAGE_COMMAND = "fw-package-uid";
+    private static final String FW_CHAIN_GET_COMMAND = "fw-chain-get";
+    private static final String FG_TASK_COMMAND = "fg-task";
+    private static final String FG_WATCH_COMMAND = "fg-watch";
+    private static final long FG_DEBOUNCE_MS = 150;
+    private static final long FG_HEARTBEAT_MS = 3000;
+    private static final String FG_KEEPALIVE = ".";
+    private static final int FIREWALL_CHAIN_OEM_DENY_3 = 9;
+    private static final int FIREWALL_CHAIN_METERED_DENY_ADMIN = 12;
+    private static final int FIREWALL_RULE_DENY = 2;
+    private static final String UID_OWNER_MAP_MISSING = "suidownermap does not have entry for uid";
+    
+    private static final Set<String> BLOCKED_PATTERNS = new HashSet<>(Arrays.asList(
+        "rm -rf /",
+        "mkfs",
+        "dd if=",
+        "> /dev/",
+        ":(){ :|:& };:"
+    ));
+    
+    private static String authToken = "";
+    private static final ExecutorService executor = Executors.newFixedThreadPool(MAX_CONCURRENT_COMMANDS * 2);
+    private static final Semaphore commandSemaphore = new Semaphore(MAX_CONCURRENT_COMMANDS);
+    private static final AtomicInteger activeConnections = new AtomicInteger(0);
+    private static volatile boolean running = true;
+
+    // A foreground exemption is a short lease, not a permanent allow rule. This
+    // executor lives in the privileged helper, independently of the Hail UI.
+    private static final Object RULE_LOCK = new Object();
+    private static final long FOREGROUND_LEASE_MS = 10000;
+    private static final Map<String, Long> foregroundLeases = new LinkedHashMap<>();
+    private static final ScheduledExecutorService leaseExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread thread = new Thread(r, "hail-firewall-leases");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final AtomicBoolean leaseTimerStarted = new AtomicBoolean();
+
+    private static void logD(String message) {
+        System.out.println(TAG + " [D] " + message);
+    }
+
+    private static void logW(String message) {
+        System.err.println(TAG + " [W] " + message);
+    }
+
+    private static void logE(String message, Throwable t) {
+        System.err.println(TAG + " [E] " + message);
+        if (t != null) {
+            t.printStackTrace(System.err);
+        }
+    }
+    
+    public static void main(String[] args) {
+        if (args != null && args.length == 1 && FW_UID_SERVER_COMMAND.equals(args[0])) {
+            runUidRuleServer();
+            return;
+        }
+        if (args != null && args.length == 1 && FG_WATCH_COMMAND.equals(args[0])) {
+            final PrintWriter stdout = new PrintWriter(new BufferedWriter(new OutputStreamWriter(System.out)), true);
+            watchForegroundTask(new ForegroundEmitter() {
+                @Override
+                public boolean emit(String value) {
+                    stdout.println(value);
+                    return !stdout.checkError();
+                }
+            });
+            return;
+        }
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            System.out.println("SystemDaemon: Shutdown signal received");
+            running = false;
+            executor.shutdown();
+            try {
+                executor.awaitTermination(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {}
+        }));
+        
+        try {
+            File tokenFile = new File(TOKEN_PATH);
+            if (!tokenFile.exists()) {
+                System.err.println("SystemDaemon: Token file not found at " + TOKEN_PATH);
+                System.exit(1);
+            }
+            try (BufferedReader br = new BufferedReader(new FileReader(tokenFile))) {
+                authToken = br.readLine();
+            }
+            if (authToken == null || authToken.trim().isEmpty()) {
+                System.err.println("SystemDaemon: Token file is empty");
+                System.exit(1);
+            }
+            authToken = authToken.trim();
+            
+            tokenFile.setReadable(false, false);
+            tokenFile.setReadable(true, true);
+        } catch (Exception e) {
+            System.err.println("SystemDaemon: Failed to read token: " + e.getMessage());
+            System.exit(1);
+        }
+
+        logD("Daemon starting...");
+        try {
+            executeCommand("id");
+            
+            startSocketServer();
+            logD("TCP server started on port " + PORT);
+            
+            while(running) {
+                Thread.sleep(30000);
+                logD("Heartbeat - Active connections: " + activeConnections.get());
+            }
+        } catch (Exception e) {
+            System.err.println("SystemDaemon: Fatal error in main");
+            e.printStackTrace();
+        }
+    }
+    
+    private static void startSocketServer() throws Exception {
+        new Thread(() -> {
+            try {
+                ServerSocket server = new ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"));
+                server.setReuseAddress(true);
+                System.out.println("SystemDaemon: Listening on 127.0.0.1:" + PORT);
+                
+                while (running) {
+                    try {
+                        Socket client = server.accept();
+                        client.setSoTimeout(10000);
+                        activeConnections.incrementAndGet();
+                        
+                        try {
+                            executor.execute(() -> {
+                                try {
+                                    handleClient(client);
+                                } finally {
+                                    activeConnections.decrementAndGet();
+                                }
+                            });
+                        } catch (RejectedExecutionException e) {
+                            activeConnections.decrementAndGet();
+                            try {
+                                PrintWriter w = new PrintWriter(client.getOutputStream());
+                                w.println("Error: Server busy");
+                                w.flush();
+                                client.close();
+                            } catch (Exception ignored) {}
+                        }
+                    } catch (Exception e) {
+                        if (running) {
+                            System.err.println("SystemDaemon: Accept error: " + e.getMessage());
+                        }
+                    }
+                }
+                server.close();
+            } catch (Exception e) {
+                System.err.println("SystemDaemon: Socket server error");
+                e.printStackTrace();
+            }
+        }, "SocketServer").start();
+    }
+
+    private static boolean safeEquals(String a, String b) {
+        if (a == null || b == null) return false;
+        if (a.length() != b.length()) return false;
+        int result = 0;
+        for (int i = 0; i < a.length(); i++) {
+            result |= a.charAt(i) ^ b.charAt(i);
+        }
+        return result == 0;
+    }
+
+    private static void handleClient(Socket socket) {
+        String command = "unknown";
+        try (
+            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream()));
+            PrintWriter writer = new PrintWriter(new BufferedWriter(new OutputStreamWriter(socket.getOutputStream())), true)
+        ) {
+            String token = reader.readLine();
+            if (!safeEquals(token, authToken)) {
+                logW("Unauthorized access attempt");
+                writer.println("Error: Unauthorized");
+                return;
+            }
+
+            command = reader.readLine();
+            
+            if (command == null || command.trim().isEmpty()) {
+                writer.println("Error: Empty command");
+                return;
+            }
+            
+            if (command.length() > MAX_COMMAND_LENGTH) {
+                logW("Command too long: " + command.length() + " chars");
+                writer.println("Error: Command too long");
+                return;
+            }
+            
+            String lowerCmd = command.toLowerCase();
+            for (String blocked : BLOCKED_PATTERNS) {
+                if (lowerCmd.contains(blocked.toLowerCase())) {
+                    logW("Blocked dangerous command: " + command);
+                    writer.println("Error: Command blocked for safety");
+                    return;
+                }
+            }
+            
+            logD("Received command: [" + command + "]");
+
+            String result;
+            if (command.trim().equalsIgnoreCase("ping")) {
+                result = "pong";
+            } else if (command.trim().startsWith(FW_UID_RULES_COMMAND + " ")) {
+                result = setUidFirewallRules(
+                        command.trim().substring(FW_UID_RULES_COMMAND.length() + 1)
+                );
+            } else if (command.trim().startsWith(FW_CHAIN_COMMAND + " ")) {
+                result = setChainEnabled(command.trim().endsWith(" 1"));
+            } else if (command.trim().equals(FW_SNAPSHOT_COMMAND)) {
+                result = firewallSnapshot();
+            } else if (command.trim().startsWith(FW_GET_COMMAND + " ")) {
+                result = readRuleCommand(command.trim().substring(FW_GET_COMMAND.length() + 1));
+            } else if (command.trim().startsWith(FW_LEASE_COMMAND + " ")) {
+                result = setLeasedUidRules(command.trim().substring(FW_LEASE_COMMAND.length() + 1));
+            } else if (command.trim().startsWith(FW_PACKAGE_COMMAND + " ")) {
+                result = resolvePackageCommand(command.trim().substring(FW_PACKAGE_COMMAND.length() + 1));
+            } else if (command.trim().equals(FW_CHAIN_GET_COMMAND)) {
+                result = firewallChainState();
+            } else if (command.trim().equalsIgnoreCase(FG_WATCH_COMMAND)) {
+                final PrintWriter sink = writer;
+                watchForegroundTask(new ForegroundEmitter() {
+                    @Override
+                    public boolean emit(String value) {
+                        sink.println(value);
+                        return !sink.checkError();
+                    }
+                });
+                return;
+            } else if (command.trim().equalsIgnoreCase(FG_TASK_COMMAND)) {
+                result = foregroundTask();
+            } else if (command.trim().equalsIgnoreCase("status")) {
+                result = "active:" + activeConnections.get() + ",uptime:" + 
+                         (System.currentTimeMillis() / 1000);
+            } else {
+                if (!commandSemaphore.tryAcquire(5, TimeUnit.SECONDS)) {
+                    writer.println("Error: Too many concurrent commands");
+                    return;
+                }
+                try {
+                    result = executeCommand(command);
+                } finally {
+                    commandSemaphore.release();
+                }
+            }
+
+            if (result == null || result.isEmpty()) {
+                result = "(No output from command)";
+            }
+
+            logD("Sending result: " + result.substring(0, Math.min(100, result.length())));
+            
+            writer.print(result);
+            writer.flush();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            logW("Command interrupted: " + command);
+        } catch (Exception e) {
+            logE("Client handler error for command: " + command, e);
+        } finally {
+            try {
+                socket.close();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private static Object connectivityService() throws Exception {
+        Object binder = Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String.class)
+                .invoke(null, "connectivity");
+        if (binder == null) {
+            return null;
+        }
+        return Class.forName("android.net.IConnectivityManager$Stub")
+                .getMethod("asInterface", Class.forName("android.os.IBinder"))
+                .invoke(null, binder);
+    }
+
+    public static String setChainEnabled(boolean enabled) {
+        try {
+            requireFirewallPlatform();
+            Object service = connectivityService();
+            if (service == null) return "Error (code 1): connectivity service unavailable";
+            // AIDL's concrete Stub.Proxy is private. Invoke public-interface
+            // Methods so access checks do not depend on that implementation.
+            Method getter = Class.forName("android.net.IConnectivityManager").getMethod("getFirewallChainEnabled", int.class);
+            // Resolve/read before mutating: OEMs without readback are unsupported.
+            getter.invoke(service, FIREWALL_CHAIN_OEM_DENY_3);
+            Class.forName("android.net.IConnectivityManager")
+                    .getMethod("setFirewallChainEnabled", int.class, boolean.class)
+                    .invoke(service, FIREWALL_CHAIN_OEM_DENY_3, enabled);
+            if (!Boolean.valueOf(enabled).equals(getter.invoke(service, FIREWALL_CHAIN_OEM_DENY_3))) {
+                return "Error (code 1): firewall chain readback did not match";
+            }
+            return "OK";
+        } catch (Throwable t) {
+            Throwable cause = (t.getCause() != null) ? t.getCause() : t;
+            logE("setFirewallChainEnabled failed", cause);
+            return "Error (code 1): " + cause;
+        }
+    }
+
+    public static String firewallChainState() {
+        try {
+            requireFirewallPlatform();
+            Object service = connectivityService();
+            if (service == null) throw new IllegalStateException("connectivity service unavailable");
+            return ((Boolean) Class.forName("android.net.IConnectivityManager").getMethod("getFirewallChainEnabled", int.class)
+                    .invoke(service, FIREWALL_CHAIN_OEM_DENY_3)).toString();
+        } catch (Throwable failure) {
+            return "Error: " + ((failure.getCause() != null) ? failure.getCause() : failure);
+        }
+    }
+
+    public static void applyUidRule(Object service, Method setter, int chain, int uid, int rule) throws Exception {
+        synchronized (RULE_LOCK) {
+            foregroundLeases.remove(chain + ":" + uid);
+            applyVerifiedUidRule(service, setter, chain, uid, rule);
+        }
+    }
+
+    public static void applyForegroundLease(Object service, Method setter, int chain, int uid,
+            String expectedTask, long expiresAt) throws Exception {
+        synchronized (RULE_LOCK) {
+            validateRule(chain, uid, 0);
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (expiresAt <= now || expiresAt - now > FOREGROUND_LEASE_MS) {
+                throw new IllegalArgumentException("Foreground lease deadline is expired or exceeds ten seconds");
+            }
+            if (expectedTask == null || !expectedTask.equals(foregroundTask())) {
+                throw new IllegalStateException("Foreground task changed before the helper could grant access");
+            }
+            if (leaseTimerStarted.compareAndSet(false, true)) {
+                leaseExecutor.scheduleWithFixedDelay(() -> expireForegroundLeases(false), 1, 1, TimeUnit.SECONDS);
+            }
+            // Register before mutation so interruption cannot leave an untracked allow.
+            foregroundLeases.put(chain + ":" + uid, expiresAt);
+            applyVerifiedUidRule(service, setter, chain, uid, 0);
+            if (android.os.SystemClock.elapsedRealtime() >= expiresAt || !expectedTask.equals(foregroundTask())) {
+                applyVerifiedUidRule(service, setter, chain, uid, FIREWALL_RULE_DENY);
+                foregroundLeases.remove(chain + ":" + uid);
+                throw new IllegalStateException("Foreground confirmation expired during the rule update");
+            }
+        }
+    }
+
+    private static void requireFirewallPlatform() {
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            throw new UnsupportedOperationException("UID firewall is not available on pre-T devices (requires Android 13)");
+        }
+    }
+
+    private static void validateRule(int chain, int uid, int rule) {
+        requireFirewallPlatform();
+        if ((chain != FIREWALL_CHAIN_OEM_DENY_3 && chain != FIREWALL_CHAIN_METERED_DENY_ADMIN)
+                || uid < 0 || uid % 100000 < 10000 || (rule != 0 && rule != FIREWALL_RULE_DENY)) {
+            throw new IllegalArgumentException("Unsupported chain, system UID, or firewall rule");
+        }
+    }
+
+    private static void applyVerifiedUidRule(Object service, Method setter, int chain, int uid, int rule) throws Exception {
+        validateRule(chain, uid, rule);
+        if (readUidRule(service, chain, uid) == rule) return;
+        try {
+            if (chain == FIREWALL_CHAIN_METERED_DENY_ADMIN && android.os.Build.VERSION.SDK_INT < 35) {
+                Class.forName("android.net.IConnectivityManager").getMethod("updateMeteredNetworkDenyList", int.class, boolean.class)
+                        .invoke(service, uid, rule == FIREWALL_RULE_DENY);
+            } else {
+                setter.invoke(service, chain, uid, rule);
+            }
+        } catch (Exception failure) {
+            // A missing owner-map row may mean an idempotent allow, but an
+            // exception alone is never proof that a requested rule took effect.
+            if (readUidRule(service, chain, uid) != rule) throw failure;
+        }
+        if (readUidRule(service, chain, uid) != rule) {
+            throw new IllegalStateException("Firewall rule readback did not match for UID " + uid);
+        }
+    }
+
+    private static int readUidRule(Object service, int chain, int uid) throws Exception {
+        validateRule(chain, uid, 0);
+        if (chain == FIREWALL_CHAIN_METERED_DENY_ADMIN && android.os.Build.VERSION.SDK_INT < 35) {
+            String snapshot = firewallSnapshot();
+            if (!snapshot.startsWith("OK ")) throw new IllegalStateException(snapshot);
+            for (String entry : snapshot.split(";")) {
+                if (entry.equals(chain + ":" + uid)) return FIREWALL_RULE_DENY;
+            }
+            return 0;
+        }
+        Object value = Class.forName("android.net.IConnectivityManager").getMethod("getUidFirewallRule", int.class, int.class)
+                .invoke(service, chain, uid);
+        int result = ((Number) value).intValue();
+        if (result == 0 || result == 1) return 0; // Default/ALLOW on a deny-list chain.
+        if (result == FIREWALL_RULE_DENY) return result;
+        throw new IllegalStateException("Unknown firewall rule " + result);
+    }
+
+    public static String getUidRule(int chain, int uid) {
+        try {
+            Object service = connectivityService();
+            if (service == null) throw new IllegalStateException("connectivity service unavailable");
+            return Integer.toString(readUidRule(service, chain, uid));
+        } catch (Throwable t) {
+            return "Error (code 1): " + ((t.getCause() != null) ? t.getCause() : t);
+        }
+    }
+
+    public static String resolvePackageUid(int userId, String packageName) {
+        try {
+            if (userId < 0 || !packageName.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")) {
+                throw new IllegalArgumentException("Invalid package identity");
+            }
+            IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class).invoke(null, "package");
+            Object service = Class.forName("android.content.pm.IPackageManager$Stub")
+                    .getMethod("asInterface", IBinder.class).invoke(null, binder);
+            for (Method method : Class.forName("android.content.pm.IPackageManager").getMethods()) {
+                Class<?>[] types = method.getParameterTypes();
+                if (!method.getName().equals("getPackageUid") || types.length != 3 || types[0] != String.class || types[2] != int.class) continue;
+                Object flags = types[1] == long.class ? (Object) Long.valueOf(0) : Integer.valueOf(0);
+                int uid = ((Number) method.invoke(service, packageName, flags, userId)).intValue();
+                if (uid < 0 || uid / 100000 != userId) throw new IllegalStateException("Package is not installed for requested user");
+                return Integer.toString(uid);
+            }
+            throw new UnsupportedOperationException("Exact-profile package UID lookup unavailable");
+        } catch (Throwable failure) {
+            return "Error: " + ((failure.getCause() != null) ? failure.getCause() : failure);
+        }
+    }
+
+    private static String resolvePackageCommand(String args) {
+        try {
+            int separator = args.indexOf(':');
+            if (separator <= 0) throw new IllegalArgumentException("Expected user:package");
+            return resolvePackageUid(Integer.parseInt(args.substring(0, separator)), args.substring(separator + 1));
+        } catch (Exception failure) { return "Error: " + failure; }
+    }
+
+    private static String readRuleCommand(String args) {
+        try {
+            String[] fields = args.split(":");
+            if (fields.length != 2) throw new IllegalArgumentException("Expected chain:uid");
+            return getUidRule(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]));
+        } catch (Exception e) {
+            return "Error (code 22): " + e;
+        }
+    }
+
+    public static void expireForegroundLeases(boolean all) {
+        synchronized (RULE_LOCK) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            for (String key : new java.util.ArrayList<>(foregroundLeases.keySet())) {
+                if (!all && foregroundLeases.get(key) > now) continue;
+                try {
+                    String[] fields = key.split(":");
+                    Object service = connectivityService();
+                    if (service == null) continue;
+                    Method setter = Class.forName("android.net.IConnectivityManager").getMethod("setUidFirewallRule", int.class, int.class, int.class);
+                    applyVerifiedUidRule(service, setter, Integer.parseInt(fields[0]), Integer.parseInt(fields[1]), FIREWALL_RULE_DENY);
+                    foregroundLeases.remove(key);
+                } catch (Throwable failure) {
+                    // Retain the expired lease and retry on the next tick.
+                    logW("Foreground lease restoration pending: " + failure);
+                }
+            }
+        }
+    }
+
+    public static String finishForegroundLeases() {
+        expireForegroundLeases(true);
+        synchronized (RULE_LOCK) {
+            return foregroundLeases.isEmpty() ? "OK" : "Error: previous helper still has pending foreground restoration";
+        }
+    }
+
+    public static String firewallSnapshot() {
+        Process process = null;
+        try {
+            requireFirewallPlatform();
+            process = new ProcessBuilder("/system/bin/dumpsys", "-t", "5", "connectivity", "trafficcontroller")
+                    .redirectErrorStream(true).start();
+            final Process child = process;
+            final StringBuilder output = new StringBuilder();
+            final boolean[] truncated = { false };
+            Thread reader = new Thread(() -> {
+                try (BufferedReader input = new BufferedReader(new InputStreamReader(child.getInputStream()))) {
+                    String line;
+                    while ((line = input.readLine()) != null) {
+                        if (output.length() + line.length() > 1024 * 1024) { truncated[0] = true; break; }
+                        output.append(line).append('\n');
+                    }
+                } catch (Exception e) { truncated[0] = true; }
+            }, "hail-firewall-snapshot");
+            reader.setDaemon(true);
+            reader.start();
+            if (!process.waitFor(6, TimeUnit.SECONDS)) throw new IllegalStateException("Firewall snapshot timed out");
+            reader.join(1000);
+            if (reader.isAlive() || truncated[0] || process.exitValue() != 0) {
+                throw new IllegalStateException("Incomplete firewall snapshot");
+            }
+            return normalizeTrafficSnapshot(output.toString(), android.os.Build.VERSION.SDK_INT);
+        } catch (Throwable t) {
+            return "Error (code 1): " + t;
+        } finally {
+            if (process != null) process.destroy();
+        }
+    }
+
+    /** Parse only complete AOSP native/Java owner-map dumps; unfamiliar OEM output fails closed. */
+    public static String normalizeTrafficSnapshot(String dump, int sdk) {
+        Long configuration = null;
+        boolean inMap = false;
+        boolean complete = false;
+        Set<String> entries = new java.util.TreeSet<>();
+        for (String raw : dump.split("\\n")) {
+            String line = raw.trim();
+            if (line.startsWith("current ownerMatch configuration:")) {
+                String[] fields = line.substring(line.indexOf(':') + 1).trim().split("\\s+", 2);
+                try { configuration = Long.parseLong(fields[0]); }
+                catch (NumberFormatException e) { return "Error: unknown firewall configuration"; }
+            }
+            if (line.equals("sUidOwnerMap:") || line.equals("mUidOwnerMap:")) { inMap = true; continue; }
+            if (inMap && (line.equals("sUidPermissionMap:") || line.equals("mUidPermissionMap:"))) {
+                complete = true; inMap = false; continue;
+            }
+            if (!inMap || line.isEmpty()) continue;
+            String[] fields = line.split("\\s+", 2);
+            if (fields.length != 2 || !fields[0].matches("[0-9]+") || line.contains("UNKNOWN")) {
+                return "Error: incomplete or unknown UID owner map";
+            }
+            try { Integer.parseInt(fields[0]); }
+            catch (NumberFormatException e) { return "Error: invalid UID in owner map"; }
+            if (fields[1].contains("OEM_DENY_3_MATCH")) entries.add("9:" + fields[0]);
+            String metered = sdk >= 35 ? "PENALTY_BOX_ADMIN_MATCH" : "PENALTY_BOX_MATCH";
+            if (fields[1].contains(metered) || (sdk < 35 && fields[1].contains("PENALTY_BOX_USER_MATCH"))) {
+                entries.add("12:" + fields[0]);
+            }
+        }
+        if (configuration == null || !complete) return "Error: complete firewall owner map unavailable";
+        return "OK " + ((configuration & (1L << 11)) != 0 ? "1" : "0")
+                + (entries.isEmpty() ? "" : ";" + String.join(";", entries));
+    }
+
+    private static String setUidFirewallRules(String encodedRules) {
+        return setUidFirewallRules(encodedRules, null, 0);
+    }
+
+    private static String setLeasedUidRules(String command) {
+        try {
+            String[] fields = command.split("\\|", 3);
+            if (fields.length != 3 || !fields[0].matches("[0-9]+:[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")) {
+                throw new IllegalArgumentException("Invalid foreground lease request");
+            }
+            return setUidFirewallRules(fields[2], fields[0], Long.parseLong(fields[1]));
+        } catch (Exception failure) { return "Error: " + failure; }
+    }
+
+    private static String setUidFirewallRules(String encodedRules, String expectedTask, long expiresAt) {
+        boolean temporary = expectedTask != null;
+        Object service = null;
+        Method setter = null;
+        String setupError = null;
+        try {
+            service = connectivityService();
+            if (service == null) {
+                setupError = "Error (code 1): connectivity service unavailable";
+            } else {
+                setter = Class.forName("android.net.IConnectivityManager")
+                        .getMethod("setUidFirewallRule", int.class, int.class, int.class);
+            }
+        } catch (Throwable t) {
+            Throwable cause = (t.getCause() != null) ? t.getCause() : t;
+            logE("could not bind IConnectivityManager", cause);
+            setupError = "Error (code 1): " + cause;
+        }
+
+        StringBuilder result = new StringBuilder();
+        for (String encodedRule : encodedRules.split(",")) {
+            String response;
+            String[] values = encodedRule.split(":");
+            if (setupError != null) {
+                response = setupError;
+            } else if (values.length != 2 && values.length != 3) {
+                response = "Error (code 22): invalid uid rule";
+            } else {
+                int uid = 0;
+                int rule = 0;
+                int chain = FIREWALL_CHAIN_OEM_DENY_3;
+                boolean parsed;
+                try {
+                    uid = Integer.parseInt(values[0].trim());
+                    rule = Integer.parseInt(values[1].trim());
+                    if (values.length == 3) chain = Integer.parseInt(values[2].trim());
+                    parsed = true;
+                } catch (NumberFormatException e) {
+                    parsed = false;
+                }
+                if (!parsed) {
+                    response = "Error (code 22): uid and rule must be integers";
+                } else {
+                    try {
+                        if (temporary && rule != 0) throw new IllegalArgumentException("Only allow rules can be leased");
+                        if (temporary) applyForegroundLease(service, setter, chain, uid, expectedTask, expiresAt);
+                        else applyUidRule(service, setter, chain, uid, rule);
+                        response = "OK " + uid + " " + rule;
+                    } catch (Throwable t) {
+                        Throwable cause = (t.getCause() != null) ? t.getCause() : t;
+                        logE("setUidFirewallRule failed for uid " + uid, cause);
+                        response = "Error (code 1): " + cause;
+                    }
+                }
+            }
+            if (result.length() > 0) result.append(';');
+            result.append(response.replace(';', ',').replace('\n', ' ').replace('\r', ' '));
+        }
+        return result.toString();
+    }
+
+    private static Object fieldValue(Object target, String name) {
+        Class<?> type = target.getClass();
+        while (type != null) {
+            try {
+                Field field = type.getDeclaredField(name);
+                field.setAccessible(true);
+                return field.get(target);
+            } catch (Throwable ignored) {
+                type = type.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private static Object[] taskQueryArgs(Class<?>[] types) {
+        Object[] args = new Object[types.length];
+        int intIndex = 0;
+        int boolIndex = 0;
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] == int.class || types[i] == Integer.class) {
+                args[i] = (intIndex++ == 0) ? Integer.valueOf(1) : Integer.valueOf(0);
+            } else if (types[i] == boolean.class || types[i] == Boolean.class) {
+                args[i] = Boolean.valueOf(boolIndex++ == 0);
+            } else {
+                args[i] = null;
+            }
+        }
+        return args;
+    }
+
+    public static String foregroundTask() {
+        try {
+            Object binder = Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class)
+                    .invoke(null, "activity_task");
+            if (binder == null) {
+                return "Error (code 1): activity_task service unavailable";
+            }
+            Object atm = Class.forName("android.app.IActivityTaskManager$Stub")
+                    .getMethod("asInterface", Class.forName("android.os.IBinder"))
+                    .invoke(null, binder);
+            if (atm == null) {
+                return "Error (code 1): IActivityTaskManager unavailable";
+            }
+            Method getTasks = null;
+            for (Method method : Class.forName("android.app.IActivityTaskManager").getMethods()) {
+                if (!"getTasks".equals(method.getName())) continue;
+                if (getTasks == null
+                        || method.getParameterTypes().length > getTasks.getParameterTypes().length) {
+                    getTasks = method;
+                }
+            }
+            if (getTasks == null) {
+                return "Error (code 1): getTasks unavailable";
+            }
+            Object raw = getTasks.invoke(atm, taskQueryArgs(getTasks.getParameterTypes()));
+            if (!(raw instanceof List) || ((List<?>) raw).isEmpty()) {
+                return "Error (code 2): no visible task";
+            }
+            Object task = ((List<?>) raw).get(0);
+            Object component = fieldValue(task, "topActivity");
+            if (component == null) {
+                return "Error (code 2): task has no activity";
+            }
+            String packageName = (String) component.getClass()
+                    .getMethod("getPackageName")
+                    .invoke(component);
+            if (packageName == null || packageName.isEmpty()) {
+                return "Error (code 2): task has no package";
+            }
+            Object userId = fieldValue(task, "userId");
+            int user = (userId instanceof Integer) ? (Integer) userId : 0;
+            return user + ":" + packageName;
+        } catch (Throwable t) {
+            Throwable cause = (t.getCause() != null) ? t.getCause() : t;
+            return "Error (code 1): " + cause;
+        }
+    }
+
+    public interface ForegroundEmitter {
+        boolean emit(String value);
+    }
+
+    private static boolean taskStackListener(IBinder listener, boolean register) {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            IBinder service = (IBinder) Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class)
+                    .invoke(null, "activity_task");
+            if (service == null) {
+                return false;
+            }
+            Field codeField = Class.forName("android.app.IActivityTaskManager$Stub")
+                    .getDeclaredField(register ? "TRANSACTION_registerTaskStackListener" : "TRANSACTION_unregisterTaskStackListener");
+            codeField.setAccessible(true);
+            int code = codeField.getInt(null);
+            data.writeInterfaceToken(service.getInterfaceDescriptor());
+            data.writeStrongBinder(listener);
+            if (!service.transact(code, data, reply, 0)) {
+                return false;
+            }
+            reply.readException();
+            return true;
+        } catch (Throwable t) {
+            logW("Task-stack listener registration=" + register + " failed: " + t);
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    public static void watchForegroundTask(ForegroundEmitter emitter) {
+        watchForegroundTask(emitter, true);
+    }
+
+    public static void watchForegroundTask(ForegroundEmitter emitter, boolean keepalive) {
+        final Object lock = new Object();
+        final boolean[] dirty = { true };
+        Binder listener = new Binder() {
+            @Override
+            protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                    throws RemoteException {
+                if (code >= IBinder.FIRST_CALL_TRANSACTION) {
+                    synchronized (lock) {
+                        dirty[0] = true;
+                        lock.notifyAll();
+                    }
+                    return true;
+                }
+                return super.onTransact(code, data, reply, flags);
+            }
+        };
+        if (!taskStackListener(listener, true)) {
+            emitter.emit("Error (code 1): registerTaskStackListener rejected");
+            return;
+        }
+        logD("Foreground watch started");
+
+        String last = null;
+        try {
+        while (true) {
+            synchronized (lock) {
+                if (!dirty[0]) {
+                    try {
+                        lock.wait(FG_HEARTBEAT_MS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                dirty[0] = false;
+            }
+            try {
+                Thread.sleep(FG_DEBOUNCE_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            synchronized (lock) {
+                dirty[0] = false;
+            }
+            String current = foregroundTask();
+            if (current.startsWith("Error (code 1)")) {
+                emitter.emit(current);
+                return;
+            }
+            // Unknown/no-visible-task must revoke a foreground exemption too.
+            if (current.startsWith("Error")) { emitter.emit(current); last = null; continue; }
+            boolean alive;
+            if (current.equals(last)) {
+                alive = !keepalive || emitter.emit(FG_KEEPALIVE);
+            } else {
+                last = current;
+                alive = emitter.emit(current);
+            }
+            if (!alive) {
+                logD("Foreground watch client disconnected");
+                return;
+            }
+        }
+        } finally {
+            taskStackListener(listener, false);
+        }
+    }
+
+    private static void runUidRuleServer() {
+        try (
+            BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
+            PrintWriter writer = new PrintWriter(new BufferedWriter(new OutputStreamWriter(System.out)), true)
+        ) {
+            writer.println("READY");
+            String command;
+            while ((command = reader.readLine()) != null) {
+                if ("exit".equals(command)) return;
+                String result;
+                if (command.startsWith(FW_UID_RULES_COMMAND + " ")) {
+                    result = setUidFirewallRules(command.substring(FW_UID_RULES_COMMAND.length() + 1));
+                } else if (command.startsWith(FW_CHAIN_COMMAND + " ")) {
+                    result = setChainEnabled(command.endsWith(" 1"));
+                } else if (FW_SNAPSHOT_COMMAND.equals(command)) {
+                    result = firewallSnapshot();
+                } else if (command.startsWith(FW_GET_COMMAND + " ")) {
+                    result = readRuleCommand(command.substring(FW_GET_COMMAND.length() + 1));
+                } else if (command.startsWith(FW_LEASE_COMMAND + " ")) {
+                    result = setLeasedUidRules(command.substring(FW_LEASE_COMMAND.length() + 1));
+                } else if (command.startsWith(FW_PACKAGE_COMMAND + " ")) {
+                    result = resolvePackageCommand(command.substring(FW_PACKAGE_COMMAND.length() + 1));
+                } else if (FW_CHAIN_GET_COMMAND.equals(command)) {
+                    result = firewallChainState();
+                } else if (FG_TASK_COMMAND.equals(command)) {
+                    result = foregroundTask();
+                } else {
+                    result = "Error (code 22): unsupported command";
+                }
+                writer.println(result);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            expireForegroundLeases(true);
+        }
+    }
+
+    private static String executeCommand(String cmd) {
+        System.out.println("SystemDaemon: Executing: " + cmd);
+        System.out.flush();
+        
+        Process p = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/system/bin/sh", "-c", cmd + " 2>&1");
+            pb.redirectErrorStream(true);
+            p = pb.start();
+            
+            StringBuilder output = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                int totalLength = 0;
+                final int MAX_OUTPUT = 1024 * 1024;
+                
+                while ((line = reader.readLine()) != null) {
+                    if (totalLength + line.length() > MAX_OUTPUT) {
+                        output.append("\n... (output truncated)");
+                        break;
+                    }
+                    output.append(line).append("\n");
+                    totalLength += line.length() + 1;
+                }
+            }
+            
+            boolean finished = p.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroyForcibly();
+                return "Error (code 124): Command timed out after " + COMMAND_TIMEOUT_SECONDS + " seconds";
+            }
+            
+            int exitCode = p.exitValue();
+            String result = output.toString().trim();
+            
+            if (exitCode != 0 && result.isEmpty()) {
+                return "Error (code " + exitCode + "): Command failed with no output";
+            }
+            
+            if (result.isEmpty()) {
+                return "Command finished with exit code " + exitCode + " (No output)";
+            }
+            
+            return result;
+        } catch (Exception e) {
+            logE("Execution error", e);
+            return "Error: " + e.getMessage();
+        } finally {
+            if (p != null && p.isAlive()) {
+                p.destroyForcibly();
+            }
+        }
+    }
+}

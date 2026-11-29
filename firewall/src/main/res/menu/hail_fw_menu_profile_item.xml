@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/hail_fw_action_profile_rename" android:icon="@drawable/hail_fw_ic_edit_24px" android:title="@string/hail_fw_profile_rename" />
+    <item android:id="@+id/hail_fw_action_profile_icon" android:icon="@drawable/hail_fw_ic_picon_palette" android:title="@string/hail_fw_profile_change_icon" />
+    <item android:id="@+id/hail_fw_action_profile_tile" android:icon="@drawable/hail_fw_ic_picon_dashboard" android:title="@string/hail_fw_profile_add_tile" />
+    <item android:id="@+id/hail_fw_action_profile_tile_remove" android:icon="@drawable/hail_fw_ic_picon_remove" android:title="@string/hail_fw_profile_remove_tile" />
+    <item android:id="@+id/hail_fw_action_profile_update" android:icon="@drawable/hail_fw_content_copy_24px" android:title="@string/hail_fw_profile_update_to_current" />
+    <item android:id="@+id/hail_fw_action_profile_automation" android:icon="@drawable/hail_fw_adb_24px" android:title="@string/hail_fw_profile_automation" />
+    <item android:id="@+id/hail_fw_action_profile_delete" android:icon="@drawable/hail_fw_ic_delete_24px" android:title="@string/hail_fw_profile_delete" />
+</menu>

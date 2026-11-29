@@ -1,0 +1,94 @@
+package com.aistra.hail.firewall
+
+import android.app.Activity
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.aistra.hail.firewall.receivers.FirewallControlReceiver
+import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
+import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.vpn.FirewallVpnService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
+
+/** Hosts the firewall without replacing Hail's Application, theme, or freeze lifecycle. */
+object FirewallRuntime {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var initialized = false
+    @Volatile private var startedActivities = 0
+
+    @Synchronized fun initialize(app: Application) {
+        if (initialized || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        initialized = true
+        val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+        // External requests are opt-in; simply opening Hail never checks a remote service.
+        if (!prefs.contains(MainActivity.KEY_AUTO_CHECK_UPDATES)) {
+            prefs.edit().putBoolean(MainActivity.KEY_AUTO_CHECK_UPDATES, false).apply()
+        }
+        if (WorkingMode.of(app) == WorkingMode.VPN && FirewallUtils.loadFirewallEnabled(prefs)) {
+            runCatching { FirewallVpnService.apply(app) {} }
+                .onFailure { Log.w("HailFirewall", "Could not resume the VPN firewall", it) }
+        }
+        app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) { startedActivities++ }
+            override fun onActivityStopped(activity: Activity) { startedActivities = (startedActivities - 1).coerceAtLeast(0) }
+            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
+        ContextCompat.registerReceiver(app, object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val pkg = intent.data?.schemeSpecificPart ?: return
+                val returned = when (intent.action) {
+                    Intent.ACTION_PACKAGE_CHANGED -> intent.getStringArrayExtra(Intent.EXTRA_CHANGED_COMPONENT_NAME_LIST)?.contains(pkg) == true
+                    else -> !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+                }
+                if (returned) FirewallUtils.reapply(context, prefs, pkg)
+            }
+        }, IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky {
+                scope.launch {
+                    runCatching { enableIfRequested(app) }
+                        .onFailure { Log.w("HailFirewall", "Shizuku restart check failed", it) }
+                }
+            }
+        }.onFailure { Log.w("HailFirewall", "Could not observe Shizuku", it) }
+    }
+
+    private suspend fun enableIfRequested(context: Context) {
+        val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+        if (WorkingMode.of(context) != WorkingMode.SHIZUKU ||
+            !prefs.getBoolean(MainActivity.KEY_AUTO_ENABLE_ON_SHIZUKU_START, false) ||
+            Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return
+        val pid = ShizukuShellExecutor().exec("echo \$PPID").stdout.trim()
+        if (pid.isEmpty()) return
+        val serverId = "${Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)}:$pid"
+        if (prefs.getString(MainActivity.KEY_SHIZUKU_SERVER_ID, null) == serverId) return
+        // Record an actual attempt, so a denied/transient connection remains retryable.
+        if (startedActivities > 0 || FirewallUtils.loadFirewallEnabled(prefs)) return
+        prefs.edit().putString(MainActivity.KEY_SHIZUKU_SERVER_ID, serverId).apply()
+        context.sendBroadcast(Intent(context, FirewallControlReceiver::class.java).apply {
+            action = MainActivity.ACTION_FIREWALL_CONTROL
+            putExtra(MainActivity.EXTRA_FIREWALL_ENABLED, true)
+            putExtra(FirewallControlReceiver.EXTRA_AUTOMATION_EVENT, true)
+        })
+    }
+}

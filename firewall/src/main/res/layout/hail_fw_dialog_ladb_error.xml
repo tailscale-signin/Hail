@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+    <ScrollView android:layout_width="match_parent" android:layout_height="200dp" android:overScrollMode="never">
+        <TextView android:id="@+id/hail_fw_tvLadbErrorLogs" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="?attr/textAppearanceBodySmall" android:textIsSelectable="true" />
+    </ScrollView>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="end" android:paddingTop="12dp">
+        <Button android:id="@+id/hail_fw_btnCopy" style="?attr/materialButtonOutlinedStyle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="8dp" android:text="@string/hail_fw_copy" />
+        <Button android:id="@+id/hail_fw_btnClose" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_close" />
+    </LinearLayout>
+</LinearLayout>

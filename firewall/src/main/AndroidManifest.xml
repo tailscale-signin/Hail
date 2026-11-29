@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="PackageVisibilityPolicy,QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <application>
+        <activity android:name="com.aistra.hail.firewall.ui.OnboardingActivity" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" android:exported="false" />
+        <activity android:name="com.aistra.hail.firewall.shizuku.ShizukuSetupActivity" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" android:exported="false" />
+        <activity android:name="com.aistra.hail.firewall.LadbSetupActivity" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" android:exported="false" />
+        <activity android:name="com.aistra.hail.firewall.ui.SettingsActivity" android:label="Settings" android:parentActivityName="com.aistra.hail.firewall.ui.MainActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
+        <activity android:name="com.aistra.hail.firewall.ui.FloatingButtonSettingsActivity" android:parentActivityName="com.aistra.hail.firewall.ui.SettingsActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
+        <activity android:name="com.aistra.hail.firewall.ui.AppearanceSettingsActivity" android:parentActivityName="com.aistra.hail.firewall.ui.SettingsActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
+        <activity android:name="com.aistra.hail.firewall.ui.FirewallSettingsActivity" android:parentActivityName="com.aistra.hail.firewall.ui.SettingsActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
+        <activity android:name="com.aistra.hail.firewall.ui.BackendSettingsActivity" android:parentActivityName="com.aistra.hail.firewall.ui.SettingsActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
+        <activity android:name="com.aistra.hail.firewall.ui.NotificationsSettingsActivity" android:parentActivityName="com.aistra.hail.firewall.ui.SettingsActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
+        <activity android:name="com.aistra.hail.firewall.ui.SecuritySettingsActivity" android:parentActivityName="com.aistra.hail.firewall.ui.SettingsActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
+        <activity android:name="com.aistra.hail.firewall.ui.AppLockActivity" android:launchMode="singleTop" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
+        <activity android:name="com.aistra.hail.firewall.ui.MainActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall">
+            </activity>
+        <receiver android:name="com.aistra.hail.firewall.receivers.BootReceiver" android:exported="true" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name="com.aistra.hail.firewall.receivers.FirewallControlReceiver" android:exported="false" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="shizuwall.CONTROL" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name="com.aistra.hail.firewall.receivers.ProfileControlReceiver" android:exported="false" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="shizuwall.PROFILE" />
+            </intent-filter>
+        </receiver>
+        <service android:name="com.aistra.hail.firewall.services.ScreenLockMonitorService" android:enabled="@bool/hail_fw_firewall_available" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled firewall monitoring, profiles, and foreground-only network exceptions" />
+        </service>
+        <receiver android:name="com.aistra.hail.firewall.receivers.LadbPairingCodeReceiver" android:exported="false" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="com.aistra.hail.firewall.ACTION_LADB_PAIRING_CODE" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name="com.aistra.hail.firewall.receivers.AppInstalledReceiver" android:exported="false" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="shizuwall.APP_INSTALLED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name="com.aistra.hail.firewall.receivers.NotificationActionReceiver" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" />
+        <receiver android:name="com.aistra.hail.firewall.receivers.PackageChangeReceiver" android:exported="false" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REMOVED" />
+                <action android:name="android.intent.action.PACKAGE_REPLACED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
+        <service android:name="com.aistra.hail.firewall.vpn.FirewallVpnService" android:exported="false" android:permission="android.permission.BIND_VPN_SERVICE" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+        <service android:name="com.aistra.hail.firewall.vpn.FirewallVpnService$Keeper" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" />
+        <service android:name="com.aistra.hail.firewall.services.AppMonitorService" android:enabled="@bool/hail_fw_firewall_available" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled firewall monitoring, profiles, and foreground-only network exceptions" />
+        </service>
+        <service android:name="com.aistra.hail.firewall.services.FirewallTileService" android:label="Firewall Toggle" android:icon="@drawable/hail_fw_ic_quick_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service android:name="com.aistra.hail.firewall.services.ProfileTileService1" android:enabled="false" android:exported="true" android:icon="@drawable/hail_fw_ic_profiles_24px" android:label="@string/hail_fw_profile_tile_label_1" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service android:name="com.aistra.hail.firewall.services.ProfileTileService2" android:enabled="false" android:exported="true" android:icon="@drawable/hail_fw_ic_profiles_24px" android:label="@string/hail_fw_profile_tile_label_2" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service android:name="com.aistra.hail.firewall.services.ProfileTileService3" android:enabled="false" android:exported="true" android:icon="@drawable/hail_fw_ic_profiles_24px" android:label="@string/hail_fw_profile_tile_label_3" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service android:name="com.aistra.hail.firewall.services.ProfileTileService4" android:enabled="false" android:exported="true" android:icon="@drawable/hail_fw_ic_profiles_24px" android:label="@string/hail_fw_profile_tile_label_4" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service android:name="com.aistra.hail.firewall.services.ProfileTileService5" android:enabled="false" android:exported="true" android:icon="@drawable/hail_fw_ic_profiles_24px" android:label="@string/hail_fw_profile_tile_label_5" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service android:name="com.aistra.hail.firewall.services.FloatingButtonService" android:enabled="@bool/hail_fw_firewall_available" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled firewall monitoring, profiles, and foreground-only network exceptions" />
+        </service>
+        <service android:name="com.aistra.hail.firewall.services.ForegroundDetectionService" android:enabled="@bool/hail_fw_firewall_available" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled firewall monitoring, profiles, and foreground-only network exceptions" />
+        </service>
+        <receiver android:name="com.aistra.hail.firewall.widgets.FirewallWidgetProvider" android:exported="false" android:label="@string/hail_fw_widget_firewall_label" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.aistra.hail.firewall.ACTION_FIREWALL_STATE_CHANGED" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/hail_fw_firewall_widget_info" />
+        </receiver>
+        <receiver android:name="com.aistra.hail.firewall.widgets.ProfileWidgetProvider" android:exported="false" android:label="@string/hail_fw_widget_profile_label" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.aistra.hail.firewall.ACTION_FIREWALL_STATE_CHANGED" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/hail_fw_profile_widget_info" />
+        </receiver>
+        <activity android:name="com.aistra.hail.firewall.ui.ProfileWidgetConfigActivity" android:exported="false" android:label="@string/hail_fw_widget_profile_label" android:theme="@style/HailFirewall.Theme.ShizuWall" android:enabled="@bool/hail_fw_firewall_available" />
+        <activity android:name="com.aistra.hail.firewall.ui.FirewallWidgetConfigActivity" android:exported="false" android:label="@string/hail_fw_widget_firewall_label" android:theme="@style/HailFirewall.Theme.ShizuWall" android:enabled="@bool/hail_fw_firewall_available" />
+        <activity android:name="com.aistra.hail.firewall.ui.FirewallAutomationActivity" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" android:theme="@style/HailFirewall.Theme.ShizuWall" />
+        <receiver android:name="com.aistra.hail.firewall.automation.FirewallAutomationReceiver" android:exported="true" android:enabled="@bool/hail_fw_firewall_available">
+            <intent-filter>
+                <action android:name="${applicationId}.firewall.CONTROL" />
+                <action android:name="${applicationId}.firewall.PROFILE" />
+                <action android:name="${applicationId}.firewall.APP_INSTALLED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

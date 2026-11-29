@@ -4,7 +4,7 @@
 
 Hail's Disable modes apply Android's disabled setting for the current user, then verify that the installed app is disabled and force-stopped. Shell-backed Shizuku uses `DISABLED_USER`; root-backed Shizuku uses `DISABLED`. The verification also covers apps that were already disabled, so a repeated freeze repairs a missing stopped state instead of assuming that the prior operation is sufficient.
 
-For an ordinary app, this prevents its normal activities, services, receivers and providers from starting and ends the app's processes. A process that has stopped cannot continue its own network connections. This network effect follows from stopping execution; Hail does not add an independent firewall rule.
+For an ordinary app, this prevents its normal activities, services, receivers and providers from starting and ends the app's processes. A process that has stopped cannot continue its own network connections. This network effect follows from stopping execution; An ordinary freeze does not add an independent firewall rule. The separate Firewall tab can independently block networking while an app remains enabled; see [Firewall behavior](firewall-feature-parity.md).
 
 Enabling restores component eligibility. Launching the app resumes its ordinary execution and network use. Hail preserves the app's data, permissions and network-policy settings. Android can cancel pending intents when an app is force-stopped, so previously scheduled work is not a snapshot that Hail restores automatically.
 

@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:id="@+id/hail_fw_appearanceSettingsRoot" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="?attr/colorSurface">
+    <com.google.android.material.appbar.MaterialToolbar android:id="@+id/hail_fw_toolbar" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="?attr/actionBarSize" app:title="@string/hail_fw_settings_category_appearance_title" app:navigationIcon="?attr/homeAsUpIndicator" app:titleTextColor="?android:attr/textColorPrimary" />
+    <ScrollView android:layout_width="match_parent" android:layout_height="match_parent">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingTop="8dp" android:paddingBottom="32dp">
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_move_up_24px" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_move_selected_top" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_move_selected_top_description" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/hail_fw_switchMoveSelectedTop" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" app:thumbIcon="@drawable/hail_fw_check_24px" app:thumbIconTint="@color/hail_fw_switch_thumb_icon_tint" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_ic_picon_visibility_off" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_hide_unblockable_apps" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_hide_unblockable_apps_description" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/hail_fw_switchHideUnblockable" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" app:thumbIcon="@drawable/hail_fw_check_24px" app:thumbIconTint="@color/hail_fw_switch_thumb_icon_tint" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_wifi_off_24px" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_hide_no_internet_apps" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_hide_no_internet_apps_description" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/hail_fw_switchHideNoInternet" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" app:thumbIcon="@drawable/hail_fw_check_24px" app:thumbIconTint="@color/hail_fw_switch_thumb_icon_tint" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_info_24px" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_app_info_button_title" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_app_info_button_description" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/hail_fw_switchAppInfoButton" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" app:thumbIcon="@drawable/hail_fw_check_24px" app:thumbIconTint="@color/hail_fw_switch_thumb_icon_tint" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_colors_24px" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_use_dynamic_color" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_use_dynamic_color_description" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/hail_fw_switchUseDynamicColor" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" app:thumbIcon="@drawable/hail_fw_check_24px" app:thumbIconTint="@color/hail_fw_switch_thumb_icon_tint" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_light_off_24dp" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_use_amoled_black" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_use_amoled_black_description" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/hail_fw_switchUseAmoledBlack" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" app:thumbIcon="@drawable/hail_fw_check_24px" app:thumbIconTint="@color/hail_fw_switch_thumb_icon_tint" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_ic_picon_contrast" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_use_monochrome" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_use_monochrome_description" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/hail_fw_switchUseMonochrome" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" app:thumbIcon="@drawable/hail_fw_check_24px" app:thumbIconTint="@color/hail_fw_switch_thumb_icon_tint" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:id="@+id/hail_fw_layoutChangeTheme" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp" android:clickable="true" android:focusable="true" android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_ic_picon_brightness_6" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_theme" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:id="@+id/hail_fw_tvCurrentTheme" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_widget_theme_system" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@android:drawable/ic_menu_edit" app:tint="?android:attr/textColorSecondary" android:contentDescription="@null" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:id="@+id/hail_fw_layoutChangeFont" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp" android:clickable="true" android:focusable="true" android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_text_format_24px" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_font" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:id="@+id/hail_fw_tvCurrentFont" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_font_default" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@android:drawable/ic_menu_edit" app:tint="?android:attr/textColorSecondary" android:contentDescription="@null" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="16dp" android:layout_marginBottom="8dp" app:cardCornerRadius="20dp" app:cardBackgroundColor="?attr/colorSurfaceContainer" app:strokeWidth="0dp">
+                <LinearLayout android:id="@+id/hail_fw_layoutChangeLanguage" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="64dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="8dp" android:clickable="true" android:focusable="true" android:background="?attr/selectableItemBackground">
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@drawable/hail_fw_ic_world" app:tint="?attr/colorPrimary" android:layout_marginEnd="12dp" android:contentDescription="@null" />
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_language" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?android:attr/textColorPrimary" />
+                        <TextView android:id="@+id/hail_fw_tvCurrentLanguage" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_language_system_default" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+                    <ImageView android:layout_width="24dp" android:layout_height="24dp" android:src="@android:drawable/ic_menu_edit" app:tint="?android:attr/textColorSecondary" android:contentDescription="@null" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

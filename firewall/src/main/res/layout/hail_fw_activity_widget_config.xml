@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:id="@+id/hail_fw_widgetConfigRoot" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:fillViewport="true">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="@dimen/hail_fw_widget_config_h_padding" android:paddingTop="28dp" android:paddingEnd="@dimen/hail_fw_widget_config_h_padding" android:paddingBottom="16dp">
+            <TextView android:id="@+id/hail_fw_widgetConfigTitle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textAppearance="?attr/textAppearanceHeadlineSmall" />
+            <TextView android:id="@+id/hail_fw_widgetConfigSubtitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:alpha="0.7" android:textAppearance="?attr/textAppearanceBodyMedium" />
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp" app:cardCornerRadius="24dp" app:cardElevation="0dp" app:strokeColor="?attr/colorOutlineVariant" app:strokeWidth="1dp">
+                <FrameLayout android:id="@+id/hail_fw_widgetPreviewContainer" android:layout_width="match_parent" android:layout_height="@dimen/hail_fw_widget_preview_card_height" android:background="@drawable/hail_fw_widget_preview_backdrop" android:padding="@dimen/hail_fw_widget_preview_card_padding" />
+            </com.google.android.material.card.MaterialCardView>
+            <TextView android:id="@+id/hail_fw_widgetProfileHeader" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/hail_fw_widget_config_profile" android:textAppearance="?attr/textAppearanceTitleMedium" />
+            <LinearLayout android:id="@+id/hail_fw_widgetProfileList" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="vertical" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/hail_fw_widget_config_appearance" android:textAppearance="?attr/textAppearanceTitleMedium" />
+            <com.google.android.material.chip.ChipGroup android:id="@+id/hail_fw_widgetThemeChips" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" app:singleSelection="true" app:selectionRequired="true" />
+        </LinearLayout>
+    </ScrollView>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="end" android:orientation="horizontal" android:paddingStart="@dimen/hail_fw_widget_config_h_padding" android:paddingTop="8dp" android:paddingEnd="@dimen/hail_fw_widget_config_h_padding" android:paddingBottom="20dp">
+        <com.google.android.material.button.MaterialButton android:id="@+id/hail_fw_widgetConfigCancel" style="@style/Widget.Material3Expressive.Button.TextButton" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/hail_fw_cancel" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/hail_fw_widgetConfigConfirm" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:text="@string/hail_fw_widget_config_add" />
+    </LinearLayout>
+</LinearLayout>

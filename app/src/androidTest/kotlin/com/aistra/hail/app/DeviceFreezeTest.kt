@@ -72,7 +72,8 @@ class DeviceFreezeTest {
         }
         assertEquals(setOf("cloud-backup", "device-transfer"), exclusions.keys)
         exclusions.values.forEach { assertEquals(domains, it) }
-        assertEquals(PackageManager.PERMISSION_DENIED, pm.checkPermission(Manifest.permission.INTERNET, context.packageName))
+        // Firewall wireless ADB needs local sockets; remote update checks remain opt-in.
+        assertEquals(PackageManager.PERMISSION_GRANTED, pm.checkPermission(Manifest.permission.INTERNET, context.packageName))
         val internal = android.content.ComponentName(context, com.aistra.hail.ui.api.InternalActionActivity::class.java)
         assertFalse(pm.getActivityInfo(internal, 0).exported)
         assertTrue(pm.getActivityInfo(android.content.ComponentName(context, ApiActivity::class.java), 0).exported)

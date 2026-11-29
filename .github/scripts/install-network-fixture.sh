@@ -36,6 +36,8 @@ for network_name in network networkcontrol; do
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:debuggable="true" android:allowBackup="false" android:label="Hail $network_name fixture">
         <activity android:name="com.aistra.hail.testfixture.network.ProbeActivity" android:exported="true" />
+        <activity android:name="com.aistra.hail.testfixture.network.FirewallProbeActivity" android:exported="true" />
+        <service android:name="com.aistra.hail.testfixture.network.FirewallProbeService" android:exported="false" android:process=":worker" />
         <service android:name="com.aistra.hail.testfixture.network.ProbeService" android:exported="true" android:process=":worker" />
         <receiver android:name="com.aistra.hail.testfixture.network.ProbeReceiver" android:exported="true" />
     </application>

@@ -25,6 +25,7 @@ on:
       - '!.github/scripts/test-shortcut-icons.sh'
       - '!.github/scripts/test-shortcut-staging.sh'
       - '!.github/scripts/install-network-fixture.sh'
+      - '!.github/scripts/firewall-echo-server.py'
       - '!.github/fixtures/network/**'
       - '!.github/scripts/check-device-results.py'
       - '!.github/scripts/check-decision-log.py'
@@ -54,7 +55,18 @@ jobs:
         with:
           packages: 'platforms;android-37.2 build-tools;36.0.0'
       - name: Test and build the candidate once for every device gate
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+        run: ./gradlew :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+      - name: Preserve unit test reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Hail-unit-test-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+            firewall/build/reports/tests/
+            firewall/build/test-results/
+          if-no-files-found: ignore
       - name: Record candidate APK checksums
         run: |
           for directory in app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug app/build/outputs/apk/release; do

@@ -16,6 +16,11 @@
         android:label="@string/title_apps" />
 
     <fragment
+        android:id="@+id/nav_firewall"
+        android:name="com.aistra.hail.ui.firewall.FirewallTabFragment"
+        android:label="@string/title_firewall" />
+
+    <fragment
         android:id="@+id/nav_settings"
         android:name="com.aistra.hail.ui.settings.SettingsFragment"
         android:label="@string/title_settings" />

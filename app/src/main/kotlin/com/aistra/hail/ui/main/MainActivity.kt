@@ -3,6 +3,7 @@ package com.aistra.hail.ui.main
 import com.aistra.hail.ui.DeviceUnlock
 import com.aistra.hail.ui.protectContent
 import android.os.Bundle
+import android.content.Intent
 import android.view.Menu
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.MenuCompat
@@ -10,6 +11,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.isVisible
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.navOptions
 import androidx.navigation.fragment.NavHostFragment
 import androidx.navigation.ui.AppBarConfiguration
 import androidx.navigation.ui.setupActionBarWithNavController
@@ -34,6 +37,7 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
     private lateinit var binding: ActivityMainBinding
     private var authenticated = false
     private var authenticating = false
+    private var pendingFirewallNavigation = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         window.protectContent()
@@ -41,6 +45,20 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
         WindowCompat.setDecorFitsSystemWindows(window, false)
         binding = initView()
         binding.root.isVisible = !HailData.biometricLogin
+        readFirewallDestination(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        readFirewallDestination(intent)
+    }
+
+    private fun readFirewallDestination(intent: Intent?) {
+        val extra = com.aistra.hail.firewall.ui.MainActivity.EXTRA_OPEN_FIREWALL
+        if (intent?.getBooleanExtra(extra, false) == true) {
+            pendingFirewallNavigation = true
+            intent.removeExtra(extra)
+        }
     }
 
     override fun onStart() {
@@ -70,6 +88,18 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
     override fun onResume() {
         super.onResume()
         app.repairShortcutIconsOnce()
+        if (pendingFirewallNavigation) {
+            pendingFirewallNavigation = false
+            val host = supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
+            val controller = host.navController
+            if (controller.currentDestination?.id != R.id.nav_firewall) {
+                controller.navigate(R.id.nav_firewall, null, navOptions {
+                    launchSingleTop = true
+                    restoreState = true
+                    popUpTo(controller.graph.findStartDestination().id) { saveState = true }
+                })
+            }
+        }
     }
 
     private fun initView() = ActivityMainBinding.inflate(layoutInflater).apply {
@@ -82,7 +112,7 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
         val navController = navHostFragment.navController
         navController.addOnDestinationChangedListener(this@MainActivity)
         val appBarConfiguration = AppBarConfiguration.Builder(
-            R.id.nav_home, R.id.nav_apps, R.id.nav_settings, R.id.nav_about
+            R.id.nav_home, R.id.nav_apps, R.id.nav_firewall, R.id.nav_settings, R.id.nav_about
         ).build()
         setupActionBarWithNavController(navController, appBarConfiguration)
         bottomNav?.setupWithNavController(navController)

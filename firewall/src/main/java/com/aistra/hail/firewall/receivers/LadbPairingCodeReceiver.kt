@@ -1,0 +1,139 @@
+package com.aistra.hail.firewall.receivers
+
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.app.PendingIntent
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
+import com.aistra.hail.firewall.R
+import com.aistra.hail.firewall.LadbSetupActivity
+import com.aistra.hail.firewall.ladb.LadbManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+class LadbPairingCodeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_LADB_PAIRING_CODE) return
+
+        val results = RemoteInput.getResultsFromIntent(intent) ?: return
+
+        val rawDetails = results.getCharSequence(KEY_REMOTE_INPUT_DETAILS)?.toString()?.trim().orEmpty()
+
+        val pendingResult = goAsync()
+
+        fun parseDetails(input: String): Pair<Int?, String?> {
+            val s = input.trim()
+            if (s.isEmpty()) return null to null
+
+            val tokens = s.split(Regex("[\\s,:]+"), limit = 2).filter { it.isNotBlank() }
+            if (tokens.size != 2) return null to null
+
+            val first = tokens[0]
+            val second = tokens[1]
+
+            val port: Int?
+            val code: String?
+
+            if (first.length == 6 && first.toIntOrNull() != null && second.toIntOrNull() != null && second.toInt() in 1..65535) {
+                code = first
+                port = second.toInt()
+            } else if (first.toIntOrNull() != null && first.toInt() in 1..65535) {
+                port = first.toInt()
+                code = second
+            } else {
+                return null to null
+            }
+
+            return port to code
+        }
+
+        fun postResultNotification(title: String, text: String) {
+            val openIntent = Intent(context, LadbSetupActivity::class.java)
+            val contentFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val contentIntent = PendingIntent.getActivity(context, 0, openIntent, contentFlags)
+
+            val notification = NotificationCompat.Builder(context, PAIRING_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.hail_fw_ic_launcher)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(contentIntent)
+                .build()
+
+            val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+            }
+        }
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val ladb = LadbManager.getInstance(context)
+
+                val (port, detailsCode) = parseDetails(rawDetails)
+                val code = detailsCode?.takeIf { it.isNotBlank() } ?: rawDetails.takeIf { it.isNotBlank() }
+
+                if (code.isNullOrBlank()) {
+                    postResultNotification(
+                        context.getString(R.string.hail_fw_ladb_pairing_notification_title),
+                        context.getString(R.string.hail_fw_ladb_pairing_result_missing_code)
+                    )
+                    return@launch
+                }
+
+                if (port != null) {
+                    ladb.savePairingPortUsingSavedHost(port)
+                }
+
+                if (ladb.getSavedPairingPort() <= 0) {
+                    postResultNotification(
+                        context.getString(R.string.hail_fw_ladb_pairing_result_failed_title),
+                        context.getString(R.string.hail_fw_ladb_pairing_result_missing_port)
+                    )
+                    return@launch
+                }
+
+                val ok = ladb.pairUsingSavedConfig(code)
+                if (ok) {
+                    postResultNotification(
+                        context.getString(R.string.hail_fw_ladb_pairing_result_success_title),
+                        context.getString(R.string.hail_fw_ladb_pairing_result_success_text)
+                    )
+                } else {
+                    val log = ladb.getLastErrorLog().orEmpty()
+                    val summary = log.lineSequence()
+                        .firstOrNull { it.startsWith("exception=") }
+                        ?.removePrefix("exception=")
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: context.getString(R.string.hail_fw_ladb_pairing_result_failed_text)
+
+                    postResultNotification(
+                        context.getString(R.string.hail_fw_ladb_pairing_result_failed_title),
+                        summary
+                    )
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_LADB_PAIRING_CODE = "com.aistra.hail.firewall.ACTION_LADB_PAIRING_CODE"
+        const val KEY_REMOTE_INPUT_DETAILS = "pairing_details"
+        const val NOTIFICATION_ID = 2201
+        const val PAIRING_CHANNEL_ID = "ladb_pairing"
+    }
+}

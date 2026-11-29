@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_firewall">Firewall</string>
+    <string name="firewall_android_requirement">Firewall requires Android 11 or newer. This device cannot run the firewall backends.</string>
+    <item name="firewall_fragment_container" type="id" />
+</resources>

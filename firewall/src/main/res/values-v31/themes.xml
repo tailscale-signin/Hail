@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="HailFirewall.Base.Theme.ShizuWall" parent="HailFirewall.Theme.ShizuWallBase">
+        <item name="android:windowSplashScreenBackground">@color/hail_fw_black</item>
+    </style>
+</resources>

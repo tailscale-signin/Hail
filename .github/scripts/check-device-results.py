@@ -6,6 +6,17 @@ import sys
 import xml.etree.ElementTree as ET
 
 expected = {
+    ("FirewallTabTest", "appearanceOverridesOnlyRebuildTheFirewallView"),
+    ("FirewallTabTest", "firewallTabShowsInstalledAppsInsideHailAndSurvivesRecreation"),
+    ("FirewallTabTest", "foregroundOptionAndAdvancedSettingsAreReachableWithoutLeavingHail"),
+    ("FirewallTabTest", "vpnModeExplainsWhyForegroundTrackingNeedsAnotherBackend"),
+    ("FirewallTabTest", "notificationEntryOpensTheFirewallTabAndAddsNoSecondLauncher"),
+    ("FirewallNetworkTest", "firewallBlocksTrafficWithoutFreezingAndExpiresTemporaryAccess"),
+    ("FirewallNetworkTest", "foregroundAccessFollowsTheVisibleAppAndReblocksOnLock"),
+    ("FirewallWidgetEntryTest", "widgetConfigurationIsExportedOnlyThroughHostAuthentication"),
+    ("FirewallWidgetEntryTest", "unboundWidgetIdsCannotReachConfiguration"),
+    ("FirewallWidgetEntryTest", "validWidgetStillRequiresHostAuthentication"),
+    ("FirewallWidgetEntryTest", "widgetEntryForwardsTheLauncherConfigurationResult"),
     ("ShizukuCompatibilityTest", "shizukuListenersCanBeAddedAndRemovedOnSupportedAndroidVersions"),
     ("ShizukuCommandServiceTest", "executesDrainsAndRebindsWithoutEscalation"),
     ("DisabledNetworkTest", "disabledPackageStopsServicesAndSocketTrafficUntilEnabledAgain"),

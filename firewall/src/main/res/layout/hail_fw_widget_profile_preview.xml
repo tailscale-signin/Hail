@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/hail_fw_widget_bg_system" android:gravity="center" android:orientation="vertical" android:padding="8dp">
+    <ImageView android:layout_width="32dp" android:layout_height="32dp" android:contentDescription="@string/hail_fw_widget_profile_label" android:src="@drawable/hail_fw_ic_profiles_24px" android:tint="@color/hail_fw_widget_content_system" tools:ignore="UseAppTint" />
+</LinearLayout>

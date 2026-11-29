@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="hail_fw_black">#FF000000</color>
+    <color name="hail_fw_widget_content_system">#FF1B1B1F</color>
+    <color name="hail_fw_widget_content_light">#FF1B1B1F</color>
+    <color name="hail_fw_widget_content_dark">#FFECECEC</color>
+    <color name="hail_fw_mono_fg">#FF000000</color>
+    <color name="hail_fw_mono_bg">#FFFFFFFF</color>
+</resources>
