@@ -138,6 +138,13 @@ class PackageStatusDialog : DialogFragment() {
             PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> R.string.package_retained_setting_until_used
             else -> null
         }
+        // A pending/unverified automatic deny is not an active firewall shield. Report it
+        // only on explicit inspection, without interrupting a freeze with a result panel.
+        val firewallUnverified = withContext(Dispatchers.IO) {
+            val context = com.aistra.hail.HailApp.app
+            val firewall = com.aistra.hail.firewall.utils.FreezeFirewall
+            pkg in firewall.tracked(context) && pkg !in firewall.activeKeys(context)
+        }
         binding.report.text = listOfNotNull(pkg, getString(R.string.package_user_mode, HPackages.myUserId, modeName),
             shizukuUid?.let { getString(if (it == 0) R.string.package_shizuku_root else R.string.package_shizuku_uid, it) },
             if (mode == HailData.MODE_SHIZUKU_DISABLE && shizukuUid == null)
@@ -151,6 +158,7 @@ class PackageStatusDialog : DialogFragment() {
             if (method == HailData.MODE_SHIZUKU_DISABLE && shizukuUid == 2000 &&
                 setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED) getString(R.string.package_until_used_shell) else null,
             if (enabled != null && method == null) getString(R.string.package_native_guidance) else null,
+            if (firewallUnverified) getString(R.string.freeze_firewall_unverified) else null,
             message).joinToString("\n\n")
         alert.getButton(DialogInterface.BUTTON_POSITIVE).isVisible = record != null
         binding.removeFromHome.isVisible = enabled == null && HailData.isChecked(pkg)

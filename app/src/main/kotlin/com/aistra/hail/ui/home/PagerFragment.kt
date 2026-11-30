@@ -604,7 +604,9 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     }
                 }
                 if (_binding === origin) {
-                    origin.root.showActionFeedback(if (frozen && result.firewallFailures.isEmpty()) null else result.failureDetails(frozen))
+                    // Freeze completion is count-only, even when automatic firewall readback fails.
+                    // The independent firewall failure remains in DecisionLog and package status controls.
+                    origin.root.showActionFeedback(if (frozen) null else result.failureDetails(false))
                     if (frozen && isResumed) FreezeFeedback.show(result, origin.root)
                 }
             } catch (e: CancellationException) {
