@@ -32,6 +32,9 @@ import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.adapters.AppListAdapter
+import com.aistra.hail.firewall.firewall.FirewallTargets
+import com.aistra.hail.firewall.model.AppInfo
+import com.google.android.material.button.MaterialButton
 import com.aistra.hail.firewall.security.AppLock
 import com.aistra.hail.firewall.ui.BackendSettingsActivity
 import com.aistra.hail.firewall.ui.AppearanceSettingsActivity
@@ -143,6 +146,88 @@ class FirewallTabTest {
             awaitActivity(MainActivity::class.java)
             awaitAppRows(scenario)
             capture(scenario, "foreground-selected")
+        }
+    }
+
+    @Test fun hybridRowsExposeThreeAccessibleRulesAndPersistSelection() = withSettings {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        preferences.edit().putString(FirewallEntry.KEY_FIREWALL_MODE, FirewallMode.HYBRID.name).commit()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openTab()
+            awaitAppRows(scenario)
+
+            val ruleIds = listOf(
+                FirewallR.id.hail_fw_modeScreenOff to FirewallTargets.APP_MODE_SCREEN_LOCK,
+                FirewallR.id.hail_fw_modeForegroundOnly to FirewallTargets.APP_MODE_SMART_FOREGROUND,
+                FirewallR.id.hail_fw_modeAlways to FirewallTargets.APP_MODE_INHERIT
+            )
+            var target: AppInfo? = null
+            scenario.onActivity { activity ->
+                val list = activity.findViewById<RecyclerView>(FirewallR.id.hail_fw_recyclerView)
+                val liveAdapter = list.adapter as AppListAdapter
+                val app = liveAdapter.currentList.first { it.isSelectable }
+                target = app
+
+                // Rebind the same recycled holder to check that all three choices reset correctly.
+                val clicks = mutableListOf<AppInfo>()
+                val adapter = AppListAdapter(onAppClick = { clicks.add(it) }, onAppLongClick = {})
+                adapter.setMode(FirewallMode.HYBRID)
+                val holder = adapter.onCreateViewHolder(list, 0)
+                fun buttons() = ruleIds.map { (id, _) ->
+                    holder.itemView.findViewById<MaterialButton>(id)
+                }
+                holder.bind(app.copy(isSelected = false))
+                assertEquals(View.VISIBLE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appModeControls).visibility)
+                assertTrue(buttons().all { it.isEnabled && !it.isSelected && !it.contentDescription.isNullOrBlank() })
+                for ((index, rule) in ruleIds.withIndex()) {
+                    assertTrue(buttons()[index].performClick())
+                    assertEquals(rule.second, clicks.last().appFirewallMode)
+                    assertTrue(clicks.last().isSelected)
+                    holder.bind(clicks.last())
+                    assertEquals(1, buttons().count { it.isSelected })
+                    assertTrue(buttons()[index].isSelected)
+                }
+                adapter.setSelectionEnabled(false)
+                holder.bind(clicks.last())
+                assertTrue(buttons().none { it.isEnabled })
+                adapter.setSelectionEnabled(true)
+                holder.bind(app.copy(hasInternet = false, isSelected = false))
+                assertTrue(buttons().none { it.isEnabled || it.isSelected })
+                adapter.setMode(FirewallMode.DEFAULT)
+                holder.bind(app)
+                assertEquals(View.GONE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appModeControls).visibility)
+            }
+
+            val app = requireNotNull(target)
+            for ((id, mode) in ruleIds) {
+                scenario.onActivity { activity ->
+                    val list = activity.findViewById<RecyclerView>(FirewallR.id.hail_fw_recyclerView)
+                    val adapter = list.adapter as AppListAdapter
+                    list.scrollToPosition(adapter.currentList.indexOfFirst { it.key == app.key }.also { assertTrue(it >= 0) })
+                }
+                waitFor("The selected app rule is visible and tappable") {
+                    var clicked = false
+                    scenario.onActivity { activity ->
+                        val list = activity.findViewById<RecyclerView>(FirewallR.id.hail_fw_recyclerView)
+                        val adapter = list.adapter as AppListAdapter
+                        val position = adapter.currentList.indexOfFirst { it.key == app.key }
+                        if (position >= 0) {
+                            val button = list.findViewHolderForAdapterPosition(position)
+                                ?.itemView?.findViewById<MaterialButton>(id)
+                            if (button?.isEnabled == true && button.isShown) clicked = button.performClick()
+                        }
+                    }
+                    clicked
+                }
+                waitFor("Rule ${mode} is saved for the app") {
+                    val selected = preferences.getStringSet(FirewallEntry.KEY_SELECTED_APPS, emptySet()).orEmpty()
+                    val modes = JSONObject(preferences.getString(FirewallEntry.KEY_APP_MODES, "{}") ?: "{}")
+                    app.key in selected && modes.optInt(app.key, FirewallTargets.APP_MODE_INHERIT) == mode
+                }
+            }
+            assertFalse("Configuring an app must not enable the firewall",
+                preferences.getBoolean(FirewallEntry.KEY_FIREWALL_ENABLED, false))
+            capture(scenario, "hybrid-per-app-rules")
         }
     }
 

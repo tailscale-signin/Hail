@@ -2,6 +2,7 @@ package com.aistra.hail.firewall.adapters
 
 import android.animation.ValueAnimator
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.drawable.Animatable
 import android.util.LruCache
 import android.view.LayoutInflater
@@ -23,8 +24,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.color.MaterialColors
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.children
-import androidx.core.animation.doOnEnd
-import com.aistra.hail.firewall.utils.MorphIconDrawable
+import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.UiUtils
 
@@ -112,17 +112,16 @@ class AppListAdapter(
         val packageName: TextView = itemView.findViewById(R.id.hail_fw_packageName)
         val appSwitch: ImageView = itemView.findViewById(R.id.hail_fw_appSwitch)
         val profileBadge: TextView = itemView.findViewById(R.id.hail_fw_profileBadge)
-        val modeDropdownText: MaterialButton = itemView.findViewById(R.id.hail_fw_modeDropdownText)
+        private val modeControls: View = itemView.findViewById(R.id.hail_fw_appModeControls)
+        private val screenOffButton: MaterialButton = itemView.findViewById(R.id.hail_fw_modeScreenOff)
+        private val foregroundButton: MaterialButton = itemView.findViewById(R.id.hail_fw_modeForegroundOnly)
+        private val alwaysButton: MaterialButton = itemView.findViewById(R.id.hail_fw_modeAlways)
         val appInfoButton: ImageView = itemView.findViewById(R.id.hail_fw_appInfoButton)
         val favoriteBadge: ImageView = itemView.findViewById(R.id.hail_fw_favoriteBadge)
         private var boundKey: String? = null
         private var boundFavorite: Boolean? = null
         private var boundSelected: Boolean? = null
         private var boundScope: Int? = null
-        private var boundMode: Int? = null
-        private var boundIconRes: Int = 0
-        private var modeMorphAnimator: ValueAnimator? = null
-        private var boundModeShown: Boolean? = null
         private var cardColorAnimator: ValueAnimator? = null
 
         fun bind(appInfo: AppInfo) {
@@ -150,29 +149,6 @@ class AppListAdapter(
                     itemView, com.google.android.material.R.attr.colorOnSurfaceVariant
                 )
             )
-
-            val showMode = appInfo.isSelected && isHybridMode
-            val sameItem = boundKey == appInfo.key
-            val appeared = showMode && sameItem && boundModeShown == false
-            val modeChanged = showMode && sameItem && boundMode != null && boundMode != appInfo.appFirewallMode
-            boundModeShown = showMode
-            boundMode = appInfo.appFirewallMode
-            modeDropdownText.animate().cancel()
-            modeDropdownText.visibility = if (showMode) View.VISIBLE else View.GONE
-            val iconRes = HYBRID_ICONS.getOrElse(appInfo.appFirewallMode) { R.drawable.hail_fw_wifi_off_24px }
-            when {
-                appeared -> {
-                    modeDropdownText.icon = itemView.context.getDrawable(iconRes)
-                    modeDropdownText.alpha = 0f
-                    modeDropdownText.animate().alpha(1f).setDuration(MODE_MORPH_MS).start()
-                }
-                modeChanged -> morphModeIcon(boundIconRes, iconRes)
-                boundIconRes != iconRes || modeMorphAnimator?.isRunning != true -> {
-                    modeDropdownText.icon = itemView.context.getDrawable(iconRes)
-                    modeDropdownText.alpha = 1f
-                }
-            }
-            boundIconRes = iconRes
 
             val scope = scopeOf(appInfo.key)
             val fromScope = boundScope.takeIf { boundKey == appInfo.key && it != scope }
@@ -236,6 +212,7 @@ class AppListAdapter(
             val dim = if (appInfo.isSelectable) 1f else 0.5f
             (appInfoButton.parent as ViewGroup).children.forEach { it.alpha = if (it === appInfoButton) 1f else dim }
             bindInteractions(appInfo, selectionEnabled)
+            bindModeControls(appInfo)
         }
 
         private fun animateSelection(fromColor: Int, toColor: Int) {
@@ -265,18 +242,33 @@ class AppListAdapter(
             (appSwitch.drawable as? Animatable)?.start()
         }
 
-        private fun morphModeIcon(fromRes: Int, toRes: Int) {
-            val ctx = itemView.context
-            val morph = MorphIconDrawable(ctx, fromRes, toRes)
-            modeDropdownText.icon = morph
-            modeMorphAnimator?.cancel()
-            modeMorphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = MODE_MORPH_MS
-                interpolator = androidx.interpolator.view.animation.FastOutSlowInInterpolator()
-                addUpdateListener { morph.progress = it.animatedValue as Float }
-                doOnEnd { modeDropdownText.icon = ctx.getDrawable(toRes) }
-                start()
+        /** These buttons select a blocking rule, not a transient network status. */
+        private fun bindModeControls(appInfo: AppInfo) {
+            modeControls.visibility = if (isHybridMode) View.VISIBLE else View.GONE
+            val canEdit = isHybridMode && selectionEnabled && appInfo.isSelectable
+            val primary = MaterialColors.getColor(itemView, android.R.attr.colorPrimary)
+            val onPrimary = MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnPrimary)
+            val inactiveColor = MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnSurfaceVariant)
+
+            fun bindRule(button: MaterialButton, mode: Int, description: Int) {
+                val active = appInfo.isSelected && appInfo.appFirewallMode == mode
+                val color = if (active) onPrimary else inactiveColor
+                button.isSelected = active
+                button.backgroundTintList = android.content.res.ColorStateList.valueOf(if (active) primary else Color.TRANSPARENT)
+                button.iconTint = android.content.res.ColorStateList.valueOf(color)
+                button.setTextColor(color)
+                button.contentDescription = itemView.context.getString(description, appInfo.appName)
+                button.setOnClickListener(if (canEdit) View.OnClickListener {
+                    if (!active) onAppClick(appInfo.copy(isSelected = true, appFirewallMode = mode))
+                } else null)
+                button.isEnabled = canEdit
+                button.isClickable = canEdit
+                button.alpha = if (canEdit) 1f else 0.45f
             }
+
+            bindRule(screenOffButton, FirewallTargets.APP_MODE_SCREEN_LOCK, R.string.hail_fw_rule_screen_off_description)
+            bindRule(foregroundButton, FirewallTargets.APP_MODE_SMART_FOREGROUND, R.string.hail_fw_rule_foreground_only_description)
+            bindRule(alwaysButton, FirewallTargets.APP_MODE_INHERIT, R.string.hail_fw_rule_always_description)
         }
 
         private fun showFavoriteBadge(favorite: Boolean) {
@@ -323,14 +315,12 @@ class AppListAdapter(
                 itemView.setOnClickListener { onAppClick(toggled) }
                 appSwitch.setOnClickListener { onAppClick(toggled) }
                 appSwitch.setOnLongClickListener { onAppSwitchLongClick(appInfo); true }
-                modeDropdownText.setOnClickListener { view -> showModePopupMenu(view, appInfo) }
                 return
             }
 
             appSwitch.isEnabled = false
             appSwitch.setOnLongClickListener(null)
             appSwitch.alpha = 0.4f
-            modeDropdownText.setOnClickListener(null)
 
             val explainUnsupported = selectionEnabled && !blockable
             itemView.isClickable = explainUnsupported
@@ -358,26 +348,6 @@ class AppListAdapter(
         return AppViewHolder(view)
     }
 
-    private fun showModePopupMenu(anchor: android.view.View, appInfo: AppInfo) {
-        val popupMenu = androidx.appcompat.widget.PopupMenu(anchor.context, anchor)
-        val tint = android.content.res.ColorStateList.valueOf(
-            MaterialColors.getColor(anchor, com.google.android.material.R.attr.colorOnSurface)
-        )
-        intArrayOf(R.string.hail_fw_hybrid_mode_default_block, R.string.hail_fw_hybrid_mode_smart_foreground, R.string.hail_fw_hybrid_mode_screen_lock)
-            .forEachIndexed { index, label ->
-                popupMenu.menu.add(0, index, index, anchor.context.getString(label))
-                    .setIcon(HYBRID_ICONS[index]).iconTintList = tint
-            }
-        popupMenu.setForceShowIcon(true)
-        popupMenu.setOnMenuItemClickListener { menuItem ->
-            if (appInfo.appFirewallMode != menuItem.itemId) {
-                onAppClick(appInfo.copy(appFirewallMode = menuItem.itemId))
-            }
-            true
-        }
-        popupMenu.show()
-    }
-
     override fun onBindViewHolder(holder: AppViewHolder, position: Int) {
         holder.bind(getItem(position))
     }
@@ -387,8 +357,6 @@ class AppListAdapter(
         const val FAVORITE_FADE_OUT_MS = 160L
         const val FAVORITE_SCALE_FROM = 0.4f
         const val SELECTION_ANIM_MS = 220L
-        const val MODE_MORPH_MS = 380L
-        val HYBRID_ICONS = listOf(R.drawable.hail_fw_wifi_off_24px, R.drawable.hail_fw_intelligence_24px, R.drawable.hail_fw_mobile_lock_portrait_24px)
         val SWITCH_ICONS = listOf(
             intArrayOf(R.drawable.hail_fw_circle_block_24dp, R.drawable.hail_fw_circle_24dp, R.drawable.hail_fw_avd_slash_draw, R.drawable.hail_fw_avd_slash_erase),
             intArrayOf(R.drawable.hail_fw_mobile_circle_block_24dp, R.drawable.hail_fw_mobile_circle_24dp, R.drawable.hail_fw_avd_mobile_draw, R.drawable.hail_fw_avd_mobile_erase),
