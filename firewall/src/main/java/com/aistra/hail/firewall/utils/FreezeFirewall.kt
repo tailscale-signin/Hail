@@ -25,6 +25,7 @@ object FreezeFirewall {
     private const val KEY_OWNERS = "freeze_firewall_owners"
     private const val KEY_PENDING = "freeze_firewall_pending"
     private const val KEY_BOOT = "freeze_firewall_verified_boot"
+    private const val KEY_VERIFIED = "freeze_firewall_verified_keys"
     private const val TAG = "FreezeFirewall"
 
     private fun prefs(context: Context) = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
@@ -37,16 +38,33 @@ object FreezeFirewall {
     private fun bootVerified(context: Context, prefs: SharedPreferences): Boolean =
         boot(context).let { it >= 0 && prefs.getInt(KEY_BOOT, -2) == it }
 
+    /** Only readback-confirmed automatic rules from this boot are considered active. */
+    internal fun verifiedKeys(context: Context, prefs: SharedPreferences): Set<String> =
+        if (bootVerified(context, prefs)) prefs.getStringSet(KEY_VERIFIED, emptySet()).orEmpty().toSet()
+        else emptySet()
+
     /** Used by Home; pending intent alone is never a red shield. */
     fun activeKeys(context: Context): Set<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptySet()
         val prefs = prefs(context)
+        val verified = verifiedKeys(context, prefs)
+        if (!FirewallUtils.loadFirewallEnabled(prefs)) return verified
         val active = FirewallUtils.loadActivePackages(prefs)
-        return when {
-            FirewallUtils.loadFirewallEnabled(prefs) -> active
-            bootVerified(context, prefs) -> active
-            else -> emptySet()
-        }
+        val previousAutomatic = prefs.getStringSet(KEY_VERIFIED, emptySet()).orEmpty()
+        // The combined active list also contains manual rules. Exclude unconfirmed automatic
+        // entries from a prior boot unless a currently enabled manual policy retains them.
+        return FreezeFirewallPolicy.activeKeys(active, previousAutomatic, verified, manualTargets(context, prefs))
+    }
+
+    private fun saveVerifiedState(context: Context, prefs: SharedPreferences, verified: Set<String>, active: Set<String>): Boolean {
+        val currentBoot = boot(context)
+        if (currentBoot < 0) return false
+        return prefs.edit()
+            .putInt(KEY_BOOT, currentBoot)
+            .putStringSet(KEY_VERIFIED, verified.toSet())
+            .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active.toSet())
+            .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis())
+            .commit()
     }
 
     private suspend fun group(context: Context, key: String): Set<String> =
@@ -128,9 +146,9 @@ object FreezeFirewall {
     private suspend fun changeLocked(context: Context, prefs: SharedPreferences, packages: Set<String>, frozen: Boolean): Map<String, String> {
         val errors = linkedMapOf<String, String>()
         val oldOwners = owners(prefs)
-        var active = FirewallUtils.loadActivePackages(prefs)
+        var active = activeKeys(context)
+        var verified = verifiedKeys(context, prefs)
         val manualEnabled = FirewallUtils.loadFirewallEnabled(prefs)
-        if (!manualEnabled && !bootVerified(context, prefs)) active = emptySet()
         val groups = packages.associateWith { group(context, it) }
         val manual = manualTargets(context, prefs)
         val eligible = packages.filterTo(linkedSetOf()) { pkg ->
@@ -162,12 +180,14 @@ object FreezeFirewall {
             val outcomes = PerUidFirewall.setRules(context, rules.map { it to PerUidFirewall.RULE_DENY })
             rules.forEachIndexed { i, pkg ->
                 val outcome = outcomes[i]
-                if (outcome.success) active = active + groups.getValue(pkg)
-                else errors[pkg] = outcome.error
+                if (outcome.success) {
+                    active = active + groups.getValue(pkg)
+                    verified = verified + groups.getValue(pkg)
+                } else errors[pkg] = outcome.error
             }
-            val verifiedBoot = boot(context)
-            if (verifiedBoot >= 0) prefs.edit().putInt(KEY_BOOT, verifiedBoot).apply()
-            FirewallUtils.saveActivePackages(prefs, active)
+            if (!saveVerifiedState(context, prefs, verified, active)) {
+                acquire.forEach { errors.putIfAbsent(it, "Could not persist verified firewall state") }
+            }
             return errors
         }
 
@@ -189,7 +209,12 @@ object FreezeFirewall {
         if (!saveOwners(prefs, remaining)) {
             return errors + eligible.associateWith { "Could not persist firewall cleanup" }
         }
-        FirewallUtils.saveActivePackages(prefs, active)
+        // Transferring a deny to a manual policy does not leave a phantom automatic rule.
+        val retainedAliases = remaining.flatMap { group(context, it) }.toSet()
+        verified = verified.intersect(retainedAliases)
+        if (!saveVerifiedState(context, prefs, verified, active)) {
+            eligible.forEach { errors.putIfAbsent(it, "Could not persist verified firewall cleanup") }
+        }
         if (!manualEnabled && remaining.isEmpty() && active.isEmpty() && !PerUidFirewall.setChainEnabled(context, false)) {
             // Keep the last request retryable until journal/chain restoration is confirmed.
             saveOwners(prefs, oldOwners.intersect(eligible))
@@ -201,8 +226,8 @@ object FreezeFirewall {
     /** Only retry previously recorded ownership; never claim externally frozen or manually unblocked apps. */
     suspend fun reconcile(context: Context, frozen: Set<String>, thawed: Set<String>) {
         if (thawed.isNotEmpty()) onTransition(context, thawed, false).forEach { (key, error) -> Log.w(TAG, "$key: $error") }
-        val active = activeKeys(context)
-        val retry = frozen.intersect(tracked(context)).filterTo(linkedSetOf()) { it !in active || it !in owners(context) }
+        val verified = verifiedKeys(context, prefs(context))
+        val retry = frozen.intersect(tracked(context)).filterTo(linkedSetOf()) { it !in verified || it !in owners(context) }
         if (retry.isNotEmpty()) onTransition(context, retry, true).forEach { (key, error) -> Log.w(TAG, "$key: $error") }
     }
 
@@ -239,7 +264,8 @@ object FreezeFirewall {
                     .putInt(MainActivity.KEY_SELECTED_COUNT, next.size)
                     .remove(MainActivity.KEY_ACTIVE_PROFILE_ID).commit()) return@withLock "Could not save firewall removal"
             val after = active - aliases
-            FirewallUtils.saveActivePackages(prefs, after)
+            if (!saveVerifiedState(context, prefs, verifiedKeys(context, prefs) - aliases, after))
+                return@withLock "Could not persist verified firewall removal"
             if (WorkingMode.of(context) != WorkingMode.VPN && !FirewallUtils.loadFirewallEnabled(prefs) &&
                 remaining.isEmpty() && after.isEmpty() && !PerUidFirewall.setChainEnabled(context, false)) {
                 // The per-app rule has been removed. Never reacquire it after an explicit user override.

@@ -167,6 +167,30 @@ class FirewallNetworkTest {
                 assertFalse(target in FreezeFirewall.tracked(context))
                 change(target, false)
 
+                // A manual rule added after freezing survives thaw, while turning manual
+                // mode off must not remove a separately owned automatic rule.
+                change(target, true)
+                prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target, control)).commit()
+                assertTrue(FirewallUtils.operationErrors().toString(), FirewallUtils.toggle(context, prefs, true))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+                change(target, false)
+                assertFalse(target in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertTrue(FirewallUtils.toggle(context, prefs, false))
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+
+                change(target, true)
+                prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(control)).commit()
+                assertTrue(FirewallUtils.operationErrors().toString(), FirewallUtils.toggle(context, prefs, true))
+                assertTrue(FirewallUtils.toggle(context, prefs, false))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+                assertTrue(target in FreezeFirewall.enabledKeys(context))
+                change(target, false)
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+
                 // A second automatic target must survive the first target's thaw.
                 change(target, true)
                 change(control, true)

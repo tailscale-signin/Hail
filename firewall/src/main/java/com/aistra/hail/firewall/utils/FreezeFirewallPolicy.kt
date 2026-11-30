@@ -7,4 +7,8 @@ internal object FreezeFirewallPolicy {
 
     fun mayRelease(aliases: Set<String>, remainingOwners: Set<String>, manualTargets: Set<String>): Boolean =
         aliases.none { it in remainingOwners || it in manualTargets }
+
+    fun activeKeys(active: Set<String>, previousAutomatic: Set<String>, verifiedAutomatic: Set<String>,
+                   manualTargets: Set<String>): Set<String> =
+        (active - previousAutomatic) + verifiedAutomatic + active.intersect(manualTargets)
 }

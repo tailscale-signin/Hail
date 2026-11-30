@@ -271,7 +271,7 @@ object FirewallUtils {
         val stuck = mutableListOf<String>()
         stateLock.withLock {
             val protected = FreezeFirewall.protectedKeys(context, prefs)
-            val protectedActive = loadActivePackages(prefs).intersect(protected)
+            val protectedActive = FreezeFirewall.verifiedKeys(context, prefs).intersect(protected)
             val chainOk = executor.exec(FirewallCommands.CHAIN3_ENABLE).isEffectivelySuccess
             if (!chainOk) lastOperationErrors["_chain3"] = PerUidFirewall.lastError.ifBlank { "Firewall chain enable could not be verified" }
             if (chainOk) {
@@ -333,7 +333,7 @@ object FirewallUtils {
                     .putString(ForegroundDetectionService.KEY_PROTECTION_ERROR, "")
                     .putStringSet(ForegroundDetectionService.KEY_TEMPORARY_PACKAGES, emptySet()).apply()
                 saveFirewallEnabled(context, prefs, false)
-                saveActivePackages(prefs, loadActivePackages(prefs).intersect(protected))
+                saveActivePackages(prefs, FreezeFirewall.verifiedKeys(context, prefs).intersect(protected))
             } else {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, context.getString(R.string.hail_fw_failed_to_disable_firewall), Toast.LENGTH_SHORT).show()

@@ -24,4 +24,15 @@ class FreezeFirewallPolicyTest {
     @Test fun manualRuleAddedDuringFreezeSurvivesThaw() {
         assertFalse(FreezeFirewallPolicy.mayRelease(aliases, emptySet(), setOf("app.alias")))
     }
+
+    @Test fun oldAutomaticRulesDoNotMasqueradeAsVerifiedAfterReboot() {
+        val previous = setOf("app.one", "app.alias")
+        val active = previous + "manual.app"
+        assertEquals(setOf("manual.app"),
+            FreezeFirewallPolicy.activeKeys(active, previous, emptySet(), setOf("manual.app")))
+        assertEquals(active,
+            FreezeFirewallPolicy.activeKeys(active, previous, previous, setOf("manual.app")))
+        assertEquals(setOf("manual.app", "app.alias"),
+            FreezeFirewallPolicy.activeKeys(active, previous, emptySet(), setOf("manual.app", "app.alias")))
+    }
 }

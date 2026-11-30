@@ -108,20 +108,28 @@ class HailApp : Application() {
     private val shortcutDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var serviceUpdate: Job? = null
     private var firewallReconcile: Job? = null
+    private var firewallReconcileRequested = false
     private var shortcutIconRepair: Job? = null
     private var lastServiceState: Pair<Boolean, Boolean>? = null
 
     private fun scheduleFreezeFirewallReconcile() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || firewallReconcile?.isActive == true) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (com.aistra.hail.firewall.utils.FreezeFirewall.tracked(app).isEmpty()) return
+        firewallReconcileRequested = true
+        if (firewallReconcile?.isActive == true) return
         firewallReconcile = appScope.launch {
-            delay(250)
-            try {
-                AppManager.reconcileFreezeFirewall()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                HLog.e(e)
-            }
+            do {
+                firewallReconcileRequested = false
+                delay(250)
+                try {
+                    AppManager.reconcileFreezeFirewall()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    HLog.e(e)
+                }
+                // A package/backend event during reconciliation must not be discarded.
+            } while (firewallReconcileRequested)
         }
     }
 
