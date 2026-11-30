@@ -251,7 +251,7 @@ object AppManager {
     suspend fun reconcileFreezeFirewall() = mutations.withLock {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withLock
         withContext(Dispatchers.IO) {
-            val pending = FreezeFirewall.owners(app)
+            val pending = FreezeFirewall.tracked(app)
             if (pending.isEmpty()) return@withContext
             val frozen = linkedSetOf<String>()
             val thawed = linkedSetOf<String>()

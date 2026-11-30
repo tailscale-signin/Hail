@@ -91,7 +91,7 @@ class HailApp : Application() {
         ContextCompat.registerReceiver(this, object : android.content.BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val pkg = intent.data?.schemeSpecificPart ?: return
-                if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.owners(context)) scheduleFreezeFirewallReconcile()
+                if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context)) scheduleFreezeFirewallReconcile()
             }
         }, packages, ContextCompat.RECEIVER_NOT_EXPORTED)
         appScope.launch(shortcutDispatcher) {

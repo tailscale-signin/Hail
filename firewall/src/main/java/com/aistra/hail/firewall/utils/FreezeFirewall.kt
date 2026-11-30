@@ -12,6 +12,7 @@ import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
 import com.aistra.hail.firewall.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -22,12 +23,15 @@ import kotlinx.coroutines.withContext
  */
 object FreezeFirewall {
     private const val KEY_OWNERS = "freeze_firewall_owners"
+    private const val KEY_PENDING = "freeze_firewall_pending"
     private const val KEY_BOOT = "freeze_firewall_verified_boot"
     private const val TAG = "FreezeFirewall"
 
     private fun prefs(context: Context) = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
     fun owners(context: Context): Set<String> = owners(prefs(context))
     fun owners(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_OWNERS, emptySet()).orEmpty().toSet()
+    private fun pending(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_PENDING, emptySet()).orEmpty().toSet()
+    fun tracked(context: Context): Set<String> = prefs(context).let { owners(it) + pending(it) }
 
     private fun boot(context: Context): Int = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
     private fun bootVerified(context: Context, prefs: SharedPreferences): Boolean =
@@ -58,14 +62,21 @@ object FreezeFirewall {
         else -> null
     }
 
-    private fun manualTargets(context: Context, prefs: SharedPreferences): Set<String> {
+    /** A conditional manual rule is enabled even when it temporarily allows network access. */
+    fun enabledKeys(context: Context): Set<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptySet()
+        val prefs = prefs(context)
+        return activeKeys(context) + manualTargets(context, prefs, effective = false)
+    }
+
+    private fun manualTargets(context: Context, prefs: SharedPreferences, effective: Boolean = true): Set<String> {
         if (!FirewallUtils.loadFirewallEnabled(prefs)) return emptySet()
         val selected = FirewallUtils.loadSelectedApps(context, prefs)
         val mode = FirewallUtils.firewallMode(prefs)
         val candidates = if (mode == FirewallMode.WHITELIST)
             WhitelistFilter.compute(context, selected, prefs.getBoolean(MainActivity.KEY_SHOW_SYSTEM_APPS, false)).toBlock
         else selected
-        if (mode == FirewallMode.FOCUS_TRACKER) return candidates.toSet()
+        if (!effective || mode == FirewallMode.FOCUS_TRACKER) return candidates.toSet()
         return FirewallTargets.effectiveBlockList(mode, candidates, ScreenLockModeReceiver.isDeviceLocked(context),
             FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))).toSet()
     }
@@ -79,10 +90,38 @@ object FreezeFirewall {
             if (packages.isEmpty()) return@withContext emptyMap()
             FirewallUtils.stateLock.withLock {
                 val prefs = prefs(context)
-                val candidates = if (frozen) packages else packages.intersect(owners(prefs))
+                val oldOwners = owners(prefs)
+                val oldPending = pending(prefs)
+                val candidates = if (frozen) packages else packages.intersect(oldOwners + oldPending)
                 if (candidates.isEmpty()) return@withLock emptyMap()
-                unsupported(context)?.let { detail -> return@withLock candidates.associateWith { detail } }
-                changeLocked(context, prefs, candidates, frozen)
+                // A pending request has not mutated the kernel and does not lock backend settings.
+                // Thawing cancels it even when Shizuku is unavailable.
+                if (!frozen && !prefs.edit().putStringSet(KEY_PENDING, oldPending - candidates).commit())
+                    return@withLock candidates.associateWith { "Could not cancel pending firewall rules" }
+                val work = if (frozen) candidates else candidates.intersect(oldOwners)
+                if (work.isEmpty()) return@withLock emptyMap()
+                try {
+                    if (frozen) {
+                        val existing = activeKeys(context)
+                        val needsRule = work.filterTo(linkedSetOf()) { pkg ->
+                            val aliases = group(context, pkg)
+                            FreezeFirewallPolicy.needsOwner(aliases, oldOwners, existing)
+                        }
+                        if (!prefs.edit().putStringSet(KEY_PENDING, (oldPending - work) + needsRule).commit())
+                            return@withLock needsRule.associateWith { "Could not persist pending firewall rules" }
+                        if (needsRule.isEmpty()) return@withLock emptyMap()
+                        unsupported(context)?.let { detail -> return@withLock needsRule.associateWith { detail } }
+                        changeLocked(context, prefs, needsRule, true)
+                    } else {
+                        unsupported(context)?.let { detail -> return@withLock work.associateWith { detail } }
+                        changeLocked(context, prefs, work, false)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Firewall transition could not be verified", e)
+                    work.associateWith { e.message ?: e.javaClass.simpleName }
+                }
             }
         }
 
@@ -106,10 +145,14 @@ object FreezeFirewall {
                 val aliases = groups.getValue(pkg)
                 // A pre-existing Hail rule must remain independently owned by the Firewall tab.
                 // If another freeze owns this UID, take a separate reference for this package.
-                aliases.any { it in oldOwners } || aliases.none { it in active }
+                FreezeFirewallPolicy.needsOwner(aliases, oldOwners, active)
             }
-            if (acquire.isEmpty()) return errors
-            if (!saveOwners(prefs, oldOwners + acquire)) {
+            if (acquire.isEmpty()) {
+                prefs.edit().putStringSet(KEY_PENDING, pending(prefs) - packages).apply()
+                return errors
+            }
+            if (!prefs.edit().putStringSet(KEY_OWNERS, oldOwners + acquire)
+                    .putStringSet(KEY_PENDING, pending(prefs) - packages).commit()) {
                 return errors + acquire.associateWith { "Could not persist automatic firewall ownership" }
             }
             if (!PerUidFirewall.setChainEnabled(context, true)) {
@@ -132,7 +175,7 @@ object FreezeFirewall {
         val release = eligible.filterTo(linkedSetOf()) { pkg ->
             val aliases = groups.getValue(pkg)
             // Other frozen siblings and active manual policies both retain the UID deny.
-            aliases.none { it in remaining || it in manual }
+            FreezeFirewallPolicy.mayRelease(aliases, remaining, manual)
         }.toList()
         val results = PerUidFirewall.setRules(context, release.map { it to PerUidFirewall.RULE_DEFAULT })
         release.forEachIndexed { i, pkg ->
@@ -141,12 +184,6 @@ object FreezeFirewall {
             else {
                 remaining.add(pkg)
                 errors[pkg] = outcome.error
-            }
-        }
-        // Multiple released aliases share one result. A failure must keep all affected ownership retryable.
-        for (pkg in eligible) {
-            if (groups.getValue(pkg).any { it in remaining }) {
-                if (pkg in release && pkg in errors) remaining.add(pkg)
             }
         }
         if (!saveOwners(prefs, remaining)) {
@@ -165,7 +202,7 @@ object FreezeFirewall {
     suspend fun reconcile(context: Context, frozen: Set<String>, thawed: Set<String>) {
         if (thawed.isNotEmpty()) onTransition(context, thawed, false).forEach { (key, error) -> Log.w(TAG, "$key: $error") }
         val active = activeKeys(context)
-        val retry = frozen.intersect(owners(context)).filterTo(linkedSetOf()) { it !in active }
+        val retry = frozen.intersect(tracked(context)).filterTo(linkedSetOf()) { it !in active || it !in owners(context) }
         if (retry.isNotEmpty()) onTransition(context, retry, true).forEach { (key, error) -> Log.w(TAG, "$key: $error") }
     }
 
@@ -174,7 +211,8 @@ object FreezeFirewall {
         FirewallUtils.stateLock.withLock {
             val prefs = prefs(context)
             val active = FirewallUtils.loadActivePackages(prefs)
-            if (pkg !in active && pkg !in owners(prefs)) return@withLock null
+            if (pkg !in active && pkg !in owners(prefs) && pkg !in manualTargets(context, prefs, effective = false))
+                return@withLock null
             val aliases = group(context, pkg)
             val oldOwners = owners(prefs)
             val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty()
@@ -196,6 +234,7 @@ object FreezeFirewall {
             val remaining = oldOwners - pkg
             val next = if (whitelist) selected + pkg else selected - pkg
             if (!prefs.edit().putStringSet(KEY_OWNERS, remaining)
+                    .putStringSet(KEY_PENDING, pending(prefs) - pkg)
                     .putStringSet(MainActivity.KEY_SELECTED_APPS, next)
                     .putInt(MainActivity.KEY_SELECTED_COUNT, next.size)
                     .remove(MainActivity.KEY_ACTIVE_PROFILE_ID).commit()) return@withLock "Could not save firewall removal"
@@ -203,7 +242,7 @@ object FreezeFirewall {
             FirewallUtils.saveActivePackages(prefs, after)
             if (WorkingMode.of(context) != WorkingMode.VPN && !FirewallUtils.loadFirewallEnabled(prefs) &&
                 remaining.isEmpty() && after.isEmpty() && !PerUidFirewall.setChainEnabled(context, false)) {
-                saveOwners(prefs, oldOwners)
+                // The per-app rule has been removed. Never reacquire it after an explicit user override.
                 return@withLock PerUidFirewall.lastError.ifBlank { "Firewall chain cleanup could not be verified" }
             }
             FirewallUtils.notifyProfileSurfaces(context)

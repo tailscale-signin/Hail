@@ -186,7 +186,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 val collator = Collator.getInstance()
                 val lookup = PackageLookup(mode, trace)
                 val risks = AppRisks.snapshot()
-                val firewallBlocked = FreezeFirewall.activeKeys(app)
+                val firewallBlocked = FreezeFirewall.enabledKeys(app)
                 val packages = if (snapshot.isEmpty()) emptyMap() else lookup.all()
                 snapshot.mapNotNull { row ->
                     ensureActive()
