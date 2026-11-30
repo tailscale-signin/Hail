@@ -95,7 +95,14 @@ object FirewallUtils {
         context.sendBroadcast(Intent(context, FirewallControlReceiver::class.java).apply {
             action = MainActivity.ACTION_FIREWALL_CONTROL
             putExtra(MainActivity.EXTRA_FIREWALL_ENABLED, true)
+            putExtra(FirewallControlReceiver.EXTRA_REAPPLY_PACKAGE, key.orEmpty())
         })
+    }
+
+    /** A delayed package event must not turn the manual firewall back on after an explicit stop. */
+    suspend fun refreshEnabled(context: Context, prefs: SharedPreferences, key: String): Boolean {
+        if (!withContext(Dispatchers.Main) { checkBackendReady(context, showToast = false) }) return false
+        return enable(context, prefs, reapplyKey = key)
     }
 
     fun loadActivePackages(prefs: SharedPreferences): Set<String> {
@@ -159,14 +166,8 @@ object FirewallUtils {
 
     suspend fun toggle(context: Context, prefs: SharedPreferences, enable: Boolean): Boolean {
         lastOperationErrors.clear()
-        val targets = withContext(Dispatchers.Main) {
-            when {
-                !checkBackendReady(context) -> null
-                !enable -> EnableTargets(emptyList(), emptyList())
-                else -> enableTargets(context, prefs)
-            }
-        } ?: return false
-        return if (enable) enable(context, prefs, targets) else disable(context, prefs)
+        if (!withContext(Dispatchers.Main) { checkBackendReady(context) }) return false
+        return if (enable) enable(context, prefs) else disable(context, prefs)
     }
 
     suspend fun applyDelta(
@@ -264,12 +265,19 @@ object FirewallUtils {
         edit.apply()
     }
 
-    private suspend fun enable(context: Context, prefs: SharedPreferences, targets: EnableTargets): Boolean = withContext(Dispatchers.IO) {
-        val mode = firewallMode(prefs)
-        val executor = ShellExecutorProvider.forContext(context)
-        val successful = mutableListOf<String>()
-        val stuck = mutableListOf<String>()
+    private suspend fun enable(context: Context, prefs: SharedPreferences, reapplyKey: String? = null): Boolean = withContext(Dispatchers.IO) {
         stateLock.withLock {
+            val mode = firewallMode(prefs)
+            // Package-change broadcasts can arrive after a manual toggle or selection change.
+            // Check the live intent and calculate targets only after acquiring the same lock.
+            if (reapplyKey != null && (!loadFirewallEnabled(prefs) ||
+                    (mode != FirewallMode.WHITELIST && reapplyKey !in loadSelectedApps(context, prefs)))) {
+                return@withLock true
+            }
+            val targets = withContext(Dispatchers.Main) { enableTargets(context, prefs) } ?: return@withLock false
+            val executor = ShellExecutorProvider.forContext(context)
+            val successful = mutableListOf<String>()
+            val stuck = mutableListOf<String>()
             val protected = FreezeFirewall.protectedKeys(context, prefs)
             val protectedActive = FreezeFirewall.verifiedKeys(context, prefs).intersect(protected)
             val chainOk = executor.exec(FirewallCommands.CHAIN3_ENABLE).isEffectivelySuccess

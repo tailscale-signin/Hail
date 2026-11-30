@@ -22,6 +22,7 @@ class FirewallControlReceiver : BroadcastReceiver() {
         private const val SHIZUKU_WAIT_MAX_ATTEMPTS = 10
         private const val SHIZUKU_WAIT_DELAY_MS = 300L
         const val EXTRA_AUTOMATION_EVENT = "com.aistra.hail.firewall.EXTRA_AUTOMATION_EVENT"
+        const val EXTRA_REAPPLY_PACKAGE = "com.aistra.hail.firewall.EXTRA_REAPPLY_PACKAGE"
     }
 
     private suspend fun waitForShizukuBinder() {
@@ -50,7 +51,9 @@ class FirewallControlReceiver : BroadcastReceiver() {
                 android.util.Log.d(TAG, "state=$enabled delta=${keys?.size ?: "global"}")
 
                 if (keys == null) {
-                    FirewallUtils.toggle(context, prefs, enabled)
+                    val reapplyKey = intent.getStringExtra(EXTRA_REAPPLY_PACKAGE)
+                    if (reapplyKey != null) FirewallUtils.refreshEnabled(context, prefs, reapplyKey)
+                    else FirewallUtils.toggle(context, prefs, enabled)
                     return@launch
                 }
                 val ready = withContext(Dispatchers.Main) {

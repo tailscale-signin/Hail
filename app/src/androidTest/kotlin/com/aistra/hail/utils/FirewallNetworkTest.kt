@@ -182,9 +182,16 @@ class FirewallNetworkTest {
                 assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
 
                 change(target, true)
+                assertTrue("New freeze owns its deny after manual firewall off", target in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
                 prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(control)).commit()
                 assertTrue(FirewallUtils.operationErrors().toString(), FirewallUtils.toggle(context, prefs, true))
+                assertTrue("Manual enable does not revoke freeze ownership", target in FreezeFirewall.owners(context))
                 assertTrue(FirewallUtils.toggle(context, prefs, false))
+                // A queued package event from the earlier enabled manual policy must be a no-op.
+                assertTrue(FirewallUtils.refreshEnabled(context, prefs, control))
+                assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+                assertTrue("Manual disable does not revoke freeze ownership", target in FreezeFirewall.owners(context))
                 assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
                 assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
                 assertTrue(target in FreezeFirewall.enabledKeys(context))

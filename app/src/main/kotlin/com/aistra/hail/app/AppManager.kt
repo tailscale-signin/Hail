@@ -255,11 +255,25 @@ object AppManager {
             if (pending.isEmpty()) return@withContext
             val frozen = linkedSetOf<String>()
             val thawed = linkedSetOf<String>()
+            // Prefer the authoritative current-user enabled setting over cached ApplicationInfo
+            // flags, which may still reflect the previous state when a package broadcast arrives.
+            val privileged = if (HShizuku.isAuthorized()) runCatching { HShizuku.Packages() }.getOrNull() else null
             pending.forEach { pkg ->
-                // Automatic ownership applies only to the current Android profile.
-                val info = HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
-                    ?: return@forEach
-                if (info.enabled) thawed.add(pkg) else frozen.add(pkg)
+                val setting = if (privileged != null) runCatching { privileged.setting(pkg) }.getOrNull()
+                    else HPackages.currentEnabledSetting(pkg)
+                when (setting) {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER -> frozen.add(pkg)
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> thawed.add(pkg)
+                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> {
+                        val info = if (privileged != null) runCatching { privileged.application(pkg) }.getOrNull()
+                            else HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
+                        if (info?.enabled == true) thawed.add(pkg)
+                        else if (info != null) frozen.add(pkg)
+                    }
+                    // Missing/uncertain observations do not relinquish a verified automatic rule.
+                    else -> Unit
+                }
             }
             FreezeFirewall.reconcile(app, frozen, thawed)
         }
