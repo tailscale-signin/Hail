@@ -3,4 +3,8 @@
     <string name="title_firewall">Firewall</string>
     <string name="firewall_android_requirement">Firewall requires Android 11 or newer. This device cannot run the firewall backends.</string>
     <item name="firewall_fragment_container" type="id" />
+    <string name="action_disable_firewall">Disable firewall</string>
+    <string name="firewall_badge_description">Network access blocked by Hail firewall</string>
+    <string name="firewall_disabled_for_app">Firewall disabled for this app</string>
+    <string name="freeze_firewall_unverified">App state changed, but the firewall change could not be verified.</string>
 </resources>

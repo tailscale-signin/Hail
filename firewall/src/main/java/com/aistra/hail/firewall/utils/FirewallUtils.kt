@@ -181,8 +181,10 @@ object FirewallUtils {
             .filterNot { isSelfOrBackend(context, it) || (vpn && AppKey.isSecondary(it)) }
         val targets = if (block) candidates.filter { PerUidFirewall.isBlockableKey(context, it) } else candidates
         if (targets.isEmpty()) return@withContext false
-        val toApply = if (block && syncSelection) modeAdapted(context, prefs, targets) else targets
         stateLock.withLock {
+            val protected = if (block) emptySet() else FreezeFirewall.protectedKeys(context, prefs)
+            val requested = if (block && syncSelection) modeAdapted(context, prefs, targets) else targets
+            val toApply = requested.filterNot { it in protected }
             lastOperationErrors.clear()
             val executor = ShellExecutorProvider.forContext(context)
             if (block) {
@@ -201,7 +203,7 @@ object FirewallUtils {
                 (applied.isNotEmpty() || (toApply.isEmpty() && firewallMode(prefs).allowsDynamicSelection()))) {
                 saveFirewallEnabled(context, prefs, true)
             }
-            if (!block && !loadFirewallEnabled(prefs)) {
+            if (!block && !loadFirewallEnabled(prefs) && FreezeFirewall.owners(prefs).isEmpty()) {
                 val cleanup = executor.exec(FirewallCommands.CHAIN3_DISABLE)
                 if (!cleanup.success) {
                     lastOperationErrors["_chain3"] = cleanup.stderr.ifBlank { cleanup.stdout }
@@ -214,6 +216,7 @@ object FirewallUtils {
 
     suspend fun setBlockScope(context: Context, prefs: SharedPreferences, key: String, scope: String?): Boolean = withContext(Dispatchers.IO) {
         stateLock.withLock {
+            if (key in FreezeFirewall.protectedKeys(context, prefs)) return@withLock false
             val edit = prefs.edit()
             listOf(MainActivity.KEY_MOBILE_ONLY_APPS, MainActivity.KEY_WIFI_ONLY_APPS).forEach {
                 val keys = prefs.getStringSet(it, emptySet()).orEmpty()
@@ -267,12 +270,16 @@ object FirewallUtils {
         val successful = mutableListOf<String>()
         val stuck = mutableListOf<String>()
         stateLock.withLock {
+            val protected = FreezeFirewall.protectedKeys(context, prefs)
+            val protectedActive = loadActivePackages(prefs).intersect(protected)
             val chainOk = executor.exec(FirewallCommands.CHAIN3_ENABLE).isEffectivelySuccess
             if (!chainOk) lastOperationErrors["_chain3"] = PerUidFirewall.lastError.ifBlank { "Firewall chain enable could not be verified" }
             if (chainOk) {
-                val toBlock = modeAdapted(context, prefs, targets.block).distinct().filterNot { isSelfOrBackend(context, it) }
-                val toAllow = targets.allow.filterNot { isSelfOrBackend(context, it) }
-                val stale = (loadActivePackages(prefs) - toBlock.toSet()).toList()
+                val toBlock = modeAdapted(context, prefs, targets.block).distinct().filterNot {
+                    isSelfOrBackend(context, it) || it in protectedActive
+                }
+                val toAllow = targets.allow.filterNot { isSelfOrBackend(context, it) || it in protected }
+                val stale = (loadActivePackages(prefs) - toBlock.toSet() - protected).toList()
                 val cleared = executor.execBatch(FirewallCommands.unblockAll(stale + toAllow))
                 logFailures(context, stale + toAllow, cleared)
                 stale.forEachIndexed { index, pkg -> if (!cleared[index].isEffectivelySuccess) stuck.add(pkg) }
@@ -282,9 +289,9 @@ object FirewallUtils {
                 applyFailureSelectionPolicy(prefs, toBlock - successful.toSet())
             }
 
-            if (chainOk && (successful.isNotEmpty() || mode.allowsDynamicSelection())) {
+            if (chainOk && (successful.isNotEmpty() || protectedActive.any { it in targets.block } || mode.allowsDynamicSelection())) {
                 saveFirewallEnabled(context, prefs, true)
-                saveActivePackages(prefs, (successful + stuck).toSet())
+                saveActivePackages(prefs, (successful + stuck).toSet() + protectedActive)
                 if (prefs.getBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, false)) {
                     withContext(Dispatchers.Main) { FloatingButtonService.start(context) }
                 }
@@ -310,11 +317,13 @@ object FirewallUtils {
             toUnblock.addAll(prefs.getStringSet(ForegroundDetectionService.KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty())
             // Kernel cleanup restores journaled UIDs even after package removal.
             // Re-resolving an old package name could target a reused UID.
-            val targets = if (WorkingMode.of(context) == WorkingMode.VPN)
-                toUnblock.distinct().filterNot { isSelfOrBackend(context, it) } else emptyList()
+            val protected = FreezeFirewall.protectedKeys(context, prefs)
+            val keepAutomatic = FreezeFirewall.owners(prefs).isNotEmpty()
+            val targets = if (keepAutomatic || WorkingMode.of(context) == WorkingMode.VPN)
+                toUnblock.distinct().filterNot { isSelfOrBackend(context, it) || it in protected } else emptyList()
             val results = executor.execBatch(FirewallCommands.unblockAll(targets))
             logFailures(context, targets, results)
-            val chainResult = executor.exec(FirewallCommands.CHAIN3_DISABLE)
+            val chainResult = if (keepAutomatic) ShellResult(0, "", "") else executor.exec(FirewallCommands.CHAIN3_DISABLE)
             val chainOk = chainResult.success
             if (!chainOk) lastOperationErrors["_chain3"] = chainResult.stderr.ifBlank { chainResult.stdout }
 
@@ -324,7 +333,7 @@ object FirewallUtils {
                     .putString(ForegroundDetectionService.KEY_PROTECTION_ERROR, "")
                     .putStringSet(ForegroundDetectionService.KEY_TEMPORARY_PACKAGES, emptySet()).apply()
                 saveFirewallEnabled(context, prefs, false)
-                saveActivePackages(prefs, emptySet())
+                saveActivePackages(prefs, loadActivePackages(prefs).intersect(protected))
             } else {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, context.getString(R.string.hail_fw_failed_to_disable_firewall), Toast.LENGTH_SHORT).show()

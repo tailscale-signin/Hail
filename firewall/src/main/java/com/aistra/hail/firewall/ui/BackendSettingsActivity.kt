@@ -92,7 +92,8 @@ class BackendSettingsActivity : BaseActivity() {
         val workingMode = WorkingMode.of(this)
         checkWorkingModeRadio(workingMode)
         val firewallOn = FirewallUtils.loadFirewallEnabled(sharedPreferences)
-        val locked = firewallOn || com.aistra.hail.firewall.firewall.PerUidFirewall.hasRecoveryState(this)
+        val locked = firewallOn || com.aistra.hail.firewall.utils.FreezeFirewall.owners(sharedPreferences).isNotEmpty() ||
+            com.aistra.hail.firewall.firewall.PerUidFirewall.hasRecoveryState(this)
         modeRadios.forEach { (_, id) -> findViewById<RadioButton>(id).isEnabled = !locked }
         radioGroupWorkingMode.alpha = if (locked) 0.5f else 1f
         findViewById<View>(R.id.hail_fw_tvWorkingModeLocked).isVisible = locked
@@ -118,6 +119,7 @@ class BackendSettingsActivity : BaseActivity() {
             val mode = modeRadios.entries.first { it.value == checkedId }.key
             if (mode == currentMode) return@setOnCheckedChangeListener
             if (FirewallUtils.loadFirewallEnabled(sharedPreferences) ||
+                com.aistra.hail.firewall.utils.FreezeFirewall.owners(sharedPreferences).isNotEmpty() ||
                 com.aistra.hail.firewall.firewall.PerUidFirewall.hasRecoveryState(this)) {
                 checkWorkingModeRadio(currentMode)
                 return@setOnCheckedChangeListener

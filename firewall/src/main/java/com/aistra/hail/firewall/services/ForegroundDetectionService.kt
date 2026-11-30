@@ -569,7 +569,7 @@ class ForegroundDetectionService : Service() {
                 val group = PerUidFirewall.foregroundGroup(this, packageName).ifEmpty { listOf(packageName) }
                 val mode = FirewallUtils.firewallMode(sharedPreferences)
                 val liveModes = FirewallTargets.parseAppModes(sharedPreferences.getString(MainActivity.KEY_APP_MODES, "{}"))
-                val block = group.any { key ->
+                val block = group.any { it in com.aistra.hail.firewall.utils.FreezeFirewall.owners(sharedPreferences) } || group.any { key ->
                     val policyKey = if (MultiUserApps.isEnabled(this)) key else AppKey.packageOf(key)
                     FirewallTargets.shouldBlockOnToggle(mode, isPackageSelected(key), liveModes[policyKey] ?: 0,
                         ScreenLockModeReceiver.isDeviceLocked(this))
@@ -622,7 +622,8 @@ class ForegroundDetectionService : Service() {
         val pkgs = selectedPackages.toList()
         val shouldEnableNetworking = isFocused
 
-        val targets = pkgs.filterNot { it == packageName || ShizukuPackageResolver.isShizukuPackage(this, it) }
+        val protected = com.aistra.hail.firewall.utils.FreezeFirewall.protectedKeys(this, sharedPreferences)
+        val targets = pkgs.filterNot { it == packageName || ShizukuPackageResolver.isShizukuPackage(this, it) || it in protected }
         val results: List<com.aistra.hail.firewall.shell.ShellResult>
         if (targets.isNotEmpty()) {
             results = if (shouldEnableNetworking) {
@@ -683,7 +684,8 @@ class ForegroundDetectionService : Service() {
         val blocked = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()) ?: emptySet()
         if (blocked.isEmpty()) return
 
-        val stale = blocked.filter { !selectedPackages.contains(it) }.toSet()
+        val protected = com.aistra.hail.firewall.utils.FreezeFirewall.protectedKeys(this, sharedPreferences)
+        val stale = blocked.filter { !selectedPackages.contains(it) && it !in protected }.toSet()
         if (stale.isEmpty()) return
 
         try {

@@ -19,7 +19,7 @@ import kotlinx.coroutines.Job
 data class HomeRow(val info: AppInfo, val application: ApplicationInfo?, val label: String,
                    val state: AppInfo.State, val pinned: Boolean, val whitelisted: Boolean,
                    val selected: Boolean, val grayscale: Boolean, val fontSize: Float,
-                   val risk: AppRisk = AppRisk())
+                   val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false)
 
 class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(object : DiffUtil.ItemCallback<HomeRow>() {
     override fun areItemsTheSame(oldItem: HomeRow, newItem: HomeRow) = oldItem.info == newItem.info
@@ -50,6 +50,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(object : Diff
                 appIcon.setImageDrawable(ctx.packageManager.defaultActivityIcon)
                 AppIconCache.applyFilter(appIcon, grayscale = row.grayscale && frozen, darken = frozen)
             }
+            appFirewallBadge.isVisible = row.firewallBlocked && !row.state.unavailable
             appName.text = buildString {
                 if (row.selected) append("✓ ")
                 if (!row.grayscale && dim) append("❄️")

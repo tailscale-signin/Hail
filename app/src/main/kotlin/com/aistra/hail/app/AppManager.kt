@@ -1,6 +1,9 @@
 package com.aistra.hail.app
 
 import android.content.Intent
+import android.os.Build
+import com.aistra.hail.firewall.utils.FreezeFirewall
+import kotlinx.coroutines.NonCancellable
 import android.content.ActivityNotFoundException
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -203,6 +206,16 @@ object AppManager {
                         unchanged = applied.unchanged - unconfirmed - repaired,
                         failed = applied.failed + unconfirmed
                     )
+                    // Only confirmed installed package transitions own a freeze firewall rule.
+                    // A failed firewall must not rewrite the independently verified Android result.
+                    val firewallFailures = if (mode.endsWith(HailData.DISABLE) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val confirmed = (if (frozen) result.changed else result.changed + result.unchanged) - retainedSettings
+                        withContext(NonCancellable) {
+                            FreezeFirewall.onTransition(app, confirmed, frozen)
+                        }.also { failures ->
+                            failures.forEach { (pkg, detail) -> trace?.event("freeze_firewall_failed", pkg, "detail" to detail) }
+                        }
+                    } else emptyMap()
                     if (applied.changed.isNotEmpty() || repaired.isNotEmpty() || unconfirmed.isNotEmpty()) {
                         changed.tryEmit(Unit)
                         app.setAutoFreezeService()
@@ -222,7 +235,7 @@ object AppManager {
                         "missing" to result.missing.size, "notInstalled" to result.notInstalled.size, "failed" to result.failed.size,
                         "retainedSettings" to checks.retained.size)
                     result.copy(singleLabel = label, failureMessage = failureMessage, failureReasons = failureReasons,
-                        retainedSettings = checks.retained)
+                        retainedSettings = checks.retained, firewallFailures = firewallFailures)
                 }
             }
         } catch (e: CancellationException) {
@@ -231,6 +244,24 @@ object AppManager {
         } catch (e: Exception) {
             trace?.error("operation_failed", null, e)
             throw e
+        }
+    }
+
+    /** Restore or release persisted automatic rules after a reconnect or external enable. */
+    suspend fun reconcileFreezeFirewall() = mutations.withLock {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withLock
+        withContext(Dispatchers.IO) {
+            val pending = FreezeFirewall.owners(app)
+            if (pending.isEmpty()) return@withContext
+            val frozen = linkedSetOf<String>()
+            val thawed = linkedSetOf<String>()
+            pending.forEach { pkg ->
+                // Automatic ownership applies only to the current Android profile.
+                val info = HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
+                    ?: return@forEach
+                if (info.enabled) thawed.add(pkg) else frozen.add(pkg)
+            }
+            FreezeFirewall.reconcile(app, frozen, thawed)
         }
     }
 

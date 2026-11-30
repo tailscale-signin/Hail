@@ -39,6 +39,7 @@ class HailApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+                scheduleFreezeFirewallReconcile()
                 val version = ShortcutPinStaging.recoveryVersion()
                 appScope.launch(shortcutDispatcher) {
                     try {
@@ -63,6 +64,9 @@ class HailApp : Application() {
             com.aistra.hail.firewall.ui.FirewallTheme.initialize(R.style.Theme_Hail)
             com.aistra.hail.firewall.FirewallRuntime.initialize(this)
         }
+        appScope.launch {
+            ShizukuConnection.state.collect { if (it.ready) scheduleFreezeFirewallReconcile() }
+        }
         // DirtyDataUpdater.update(app)
         setAppTheme(HailData.appTheme)
         val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)
@@ -84,6 +88,12 @@ class HailApp : Application() {
             addDataScheme("package")
         }
         ContextCompat.registerReceiver(this, HomeSurfaceReceiver(), packages, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val pkg = intent.data?.schemeSpecificPart ?: return
+                if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.owners(context)) scheduleFreezeFirewallReconcile()
+            }
+        }, packages, ContextCompat.RECEIVER_NOT_EXPORTED)
         appScope.launch(shortcutDispatcher) {
             runCatching { HShortcuts.refreshPinnedAppShortcuts(); AllAppsWidget.refresh(app) }.onFailure(HLog::e)
         }
@@ -97,8 +107,23 @@ class HailApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val shortcutDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var serviceUpdate: Job? = null
+    private var firewallReconcile: Job? = null
     private var shortcutIconRepair: Job? = null
     private var lastServiceState: Pair<Boolean, Boolean>? = null
+
+    private fun scheduleFreezeFirewallReconcile() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || firewallReconcile?.isActive == true) return
+        firewallReconcile = appScope.launch {
+            delay(250)
+            try {
+                AppManager.reconcileFreezeFirewall()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                HLog.e(e)
+            }
+        }
+    }
 
     fun exportDebugLog(uri: Uri) {
         appScope.launch {

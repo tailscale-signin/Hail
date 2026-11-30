@@ -20,15 +20,23 @@ fun View.showActionFeedback(message: CharSequence?) {
 }
 
 fun FreezeResult.failureDetails(frozen: Boolean): String? {
-    if (failed.isEmpty() && missing.isEmpty() && (frozen || notInstalled.isEmpty())) return null
+    val packageFailure = failed.isNotEmpty() || missing.isNotEmpty() || (!frozen && notInstalled.isNotEmpty())
+    if (!packageFailure && firewallFailures.isEmpty()) return null
     return buildString {
-        append(AppManager.resultMessage(this@failureDetails, frozen))
+        if (packageFailure) append(AppManager.resultMessage(this@failureDetails, frozen))
         for (pkg in failed) {
             append("\n\n").append(pkg)
             failureReasons[pkg]?.let { append('\n').append(it) }
         }
         for (pkg in missing + if (frozen) emptySet() else notInstalled) {
             append("\n\n").append(pkg)
+        }
+        if (firewallFailures.isNotEmpty()) {
+            if (isNotEmpty()) append("\n\n")
+            append(com.aistra.hail.HailApp.app.getString(R.string.freeze_firewall_unverified))
+            firewallFailures.forEach { (pkg, detail) ->
+                append("\n").append(pkg).append(": ").append(detail)
+            }
         }
     }
 }
