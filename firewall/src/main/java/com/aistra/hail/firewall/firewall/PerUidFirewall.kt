@@ -161,6 +161,7 @@ object PerUidFirewall {
         val modes = FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))
         val perCopy = MultiUserApps.isEnabled(context)
         val group = foregroundGroup(context, key)
+        if (group.any { it in com.aistra.hail.firewall.utils.FreezeFirewall.owners(prefs) }) return false
         val policies = group.map { if (perCopy) it else AppKey.packageOf(it) }.filter { it in selected }
         return FirewallTargets.allowsForegroundForUid(mode, policies.map { modes[it] ?: FirewallTargets.APP_MODE_INHERIT })
     }

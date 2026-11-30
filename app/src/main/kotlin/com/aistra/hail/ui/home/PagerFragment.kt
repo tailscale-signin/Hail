@@ -1,6 +1,9 @@
 package com.aistra.hail.ui.home
 
 import android.os.Bundle
+import android.os.Build
+import com.aistra.hail.firewall.utils.FreezeFirewall
+import com.aistra.hail.firewall.repo.FirewallStateRepository
 import android.provider.Settings
 import android.text.InputType
 import android.view.*
@@ -127,6 +130,18 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 AppManager.changes.collect { if (operations == 0) updateCurrentList() }
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    val repository = FirewallStateRepository(app)
+                    try {
+                        repository.state.collect { if (operations == 0 && _binding != null) updateCurrentList() }
+                    } finally {
+                        repository.close()
+                    }
+                }
+            }
+        }
         return binding.root
     }
 
@@ -171,6 +186,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 val collator = Collator.getInstance()
                 val lookup = PackageLookup(mode, trace)
                 val risks = AppRisks.snapshot()
+                val firewallBlocked = FreezeFirewall.enabledKeys(app)
                 val packages = if (snapshot.isEmpty()) emptyMap() else lookup.all()
                 snapshot.mapNotNull { row ->
                     ensureActive()
@@ -193,7 +209,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                                 AppInfo.State.UNFROZEN -> "Package is available under the selected mode"
                             })
                     }
-                    row.copy(application = application, label = label, state = state, risk = risks.classify(application))
+                    row.copy(application = application, label = label, state = state, risk = risks.classify(application),
+                        firewallBlocked = pkg in firewallBlocked)
                 }.sortedWith(compareByDescending<HomeRow> { it.pinned }.thenComparator { a, b -> collator.compare(a.label, b.label) })
             }
             lastLoggedView = loggingView
@@ -264,13 +281,18 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     R.string.action_unfreeze_remove_home
                 ) || frozen)
             }
-        val menu = if (showStatus) listOf(getString(R.string.package_status_controls)) + entries else entries
+        val extra = listOfNotNull(
+            if (showStatus) getString(R.string.package_status_controls) else null,
+            if (row.firewallBlocked) getString(R.string.action_disable_firewall) else null
+        )
+        val menu = extra + entries
         PrivateDialogBuilder(activity).setTitle(row.label).setItems(menu.toTypedArray()) { _, index ->
-            if (showStatus && index == 0) {
-                showPackageStatus(pkg)
+            if (index < extra.size) {
+                if (extra[index] == getString(R.string.action_disable_firewall)) disableFirewall(pkg)
+                else showPackageStatus(pkg)
                 return@setItems
             }
-            when (if (showStatus) index - 1 else index) {
+            when (index - extra.size) {
                 0 -> launchApp(pkg)
                 1 -> setListFrozen(!frozen, listOf(info))
                 2 -> {
@@ -332,6 +354,27 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             )
         }.setNegativeButton(android.R.string.cancel, null).show()
         return true
+    }
+
+    private fun disableFirewall(pkg: String) {
+        val origin = binding
+        operations++
+        activity.lifecycleScope.launch {
+            try {
+                val error = FreezeFirewall.disableExplicitly(app, pkg)
+                if (_binding === origin) {
+                    origin.root.showActionFeedback(error)
+                    if (error == null) Snackbar.make(origin.root, R.string.firewall_disabled_for_app, Snackbar.LENGTH_SHORT).show()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (_binding === origin) origin.root.showActionFeedback(e.message ?: getString(R.string.freeze_firewall_unverified))
+            } finally {
+                operations--
+                if (_binding === origin) updateCurrentList()
+            }
+        }
     }
 
     private fun showPackageStatus(pkg: String, message: String? = null) {
@@ -561,6 +604,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     }
                 }
                 if (_binding === origin) {
+                    // Freeze completion is count-only, even when automatic firewall readback fails.
+                    // The independent firewall failure remains in DecisionLog and package status controls.
                     origin.root.showActionFeedback(if (frozen) null else result.failureDetails(false))
                     if (frozen && isResumed) FreezeFeedback.show(result, origin.root)
                 }

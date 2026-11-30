@@ -1,6 +1,9 @@
 package com.aistra.hail.app
 
 import android.content.Intent
+import android.os.Build
+import com.aistra.hail.firewall.utils.FreezeFirewall
+import kotlinx.coroutines.NonCancellable
 import android.content.ActivityNotFoundException
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -203,6 +206,16 @@ object AppManager {
                         unchanged = applied.unchanged - unconfirmed - repaired,
                         failed = applied.failed + unconfirmed
                     )
+                    // Only confirmed installed package transitions own a freeze firewall rule.
+                    // A failed firewall must not rewrite the independently verified Android result.
+                    val firewallFailures = if (mode.endsWith(HailData.DISABLE) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val confirmed = (if (frozen) result.changed else result.changed + result.unchanged) - retainedSettings
+                        withContext(NonCancellable) {
+                            FreezeFirewall.onTransition(app, confirmed, frozen)
+                        }.also { failures ->
+                            failures.forEach { (pkg, detail) -> trace?.event("freeze_firewall_failed", pkg, "detail" to detail) }
+                        }
+                    } else emptyMap()
                     if (applied.changed.isNotEmpty() || repaired.isNotEmpty() || unconfirmed.isNotEmpty()) {
                         changed.tryEmit(Unit)
                         app.setAutoFreezeService()
@@ -222,7 +235,7 @@ object AppManager {
                         "missing" to result.missing.size, "notInstalled" to result.notInstalled.size, "failed" to result.failed.size,
                         "retainedSettings" to checks.retained.size)
                     result.copy(singleLabel = label, failureMessage = failureMessage, failureReasons = failureReasons,
-                        retainedSettings = checks.retained)
+                        retainedSettings = checks.retained, firewallFailures = firewallFailures)
                 }
             }
         } catch (e: CancellationException) {
@@ -231,6 +244,38 @@ object AppManager {
         } catch (e: Exception) {
             trace?.error("operation_failed", null, e)
             throw e
+        }
+    }
+
+    /** Restore or release persisted automatic rules after a reconnect or external enable. */
+    suspend fun reconcileFreezeFirewall() = mutations.withLock {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withLock
+        withContext(Dispatchers.IO) {
+            val pending = FreezeFirewall.tracked(app)
+            if (pending.isEmpty()) return@withContext
+            val frozen = linkedSetOf<String>()
+            val thawed = linkedSetOf<String>()
+            // Prefer the authoritative current-user enabled setting over cached ApplicationInfo
+            // flags, which may still reflect the previous state when a package broadcast arrives.
+            val privileged = if (HShizuku.isAuthorized()) runCatching { HShizuku.Packages() }.getOrNull() else null
+            pending.forEach { pkg ->
+                val setting = if (privileged != null) runCatching { privileged.setting(pkg) }.getOrNull()
+                    else HPackages.currentEnabledSetting(pkg)
+                when (setting) {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER -> frozen.add(pkg)
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> thawed.add(pkg)
+                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> {
+                        val info = if (privileged != null) runCatching { privileged.application(pkg) }.getOrNull()
+                            else HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
+                        if (info?.enabled == true) thawed.add(pkg)
+                        else if (info != null) frozen.add(pkg)
+                    }
+                    // Missing/uncertain observations do not relinquish a verified automatic rule.
+                    else -> Unit
+                }
+            }
+            FreezeFirewall.reconcile(app, frozen, thawed)
         }
     }
 

@@ -721,9 +721,15 @@ class FirewallFragment : FirewallFragmentHost() {
     private fun updateForegroundAccessShortcut() {
         val button = findViewById<MaterialButton>(R.id.hail_fw_foregroundAccessButton)
         val vpn = currentWorkingMode() == WorkingMode.VPN
-        button.setText(if (vpn) R.string.hail_fw_foreground_access_requires_backend else R.string.hail_fw_foreground_access_shortcut)
-        button.contentDescription = firewallContext.getString(if (vpn) R.string.hail_fw_foreground_access_requires_backend
-            else R.string.hail_fw_foreground_access_shortcut_description)
+        button.setText(when {
+            vpn -> R.string.hail_fw_foreground_access_requires_backend
+            firewallMode == FirewallMode.HYBRID -> R.string.hail_fw_per_app_rules_active
+            else -> R.string.hail_fw_per_app_rules_shortcut
+        })
+        button.contentDescription = firewallContext.getString(
+            if (vpn) R.string.hail_fw_foreground_access_requires_backend
+            else R.string.hail_fw_per_app_rules_shortcut_description
+        )
         button.setOnClickListener {
             val destination = if (vpn) BackendSettingsActivity::class.java else FirewallSettingsActivity::class.java
             settingsLauncher.launch(Intent(firewallContext, destination))

@@ -11,7 +11,8 @@ data class FreezeResult(
     val failureMessage: String? = null,
     val notInstalled: Set<String> = emptySet(),
     val failureReasons: Map<String, String> = emptyMap(),
-    val retainedSettings: Set<String> = emptySet()
+    val retainedSettings: Set<String> = emptySet(),
+    val firewallFailures: Map<String, String> = emptyMap()
 ) {
     /** Installed targets confirmed in the requested state, including targets already there. */
     val confirmedInstalledCount: Int

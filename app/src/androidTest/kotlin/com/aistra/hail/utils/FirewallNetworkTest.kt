@@ -17,6 +17,9 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.firewall.FirewallMode
+import com.aistra.hail.app.AppManager
+import com.aistra.hail.app.HailData
+import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.services.ForegroundDetectionService
@@ -115,6 +118,101 @@ class FirewallNetworkTest {
             val afterOff = count(target)
             waitFor("Turning the firewall off restores traffic") { count(target) >= afterOff + 3 }
             assertEquals(PackageManager.PERMISSION_GRANTED, pm.checkPermission(Manifest.permission.INTERNET, target))
+        }
+    }
+
+    @Test fun freezingOwnsOnlyTheAutomaticRuleAndThawPreservesManualRules() = runBlocking {
+        fixtureSession {
+            suspend fun change(pkg: String, freeze: Boolean) {
+                val result = AppManager.changeFrozen(listOf(pkg), freeze, mode = HailData.MODE_SHIZUKU_DISABLE)
+                assertTrue("Confirmed package transition: $result", result.reachedTarget(pkg, freeze))
+                assertTrue(result.firewallFailures.toString(), result.firewallFailures.isEmpty())
+            }
+            try {
+                // An inactive manual selection must not be activated globally by freezing another app.
+                prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(control)).commit()
+                change(target, true)
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+                assertTrue(target in FreezeFirewall.owners(context))
+                assertTrue(target in FreezeFirewall.enabledKeys(context))
+                assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+                assertEquals(setOf(control), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+                change(target, false)
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertFalse(target in FreezeFirewall.owners(context))
+                assertFalse(target in FreezeFirewall.enabledKeys(context))
+
+                // A rule that was manually enabled first remains active through disable and enable.
+                prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target)).commit()
+                assertTrue(FirewallUtils.operationErrors().toString(), FirewallUtils.toggle(context, prefs, true))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                change(target, true)
+                assertFalse("Manual rule must not become freeze-owned", target in FreezeFirewall.owners(context))
+                change(target, false)
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertTrue(target in FreezeFirewall.enabledKeys(context))
+                assertNull(FreezeFirewall.disableExplicitly(context, target))
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertFalse(target in FreezeFirewall.enabledKeys(context))
+                assertTrue("The individual action must not turn off the global firewall", FirewallUtils.loadFirewallEnabled(prefs))
+
+                // Explicit Home removal while frozen is not reacquired on reconciliation.
+                assertTrue(FirewallUtils.toggle(context, prefs, false))
+                change(target, true)
+                assertTrue(target in FreezeFirewall.owners(context))
+                assertNull(FreezeFirewall.disableExplicitly(context, target))
+                AppManager.reconcileFreezeFirewall()
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertFalse(target in FreezeFirewall.tracked(context))
+                change(target, false)
+
+                // A manual rule added after freezing survives thaw, while turning manual
+                // mode off must not remove a separately owned automatic rule.
+                change(target, true)
+                prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target, control)).commit()
+                assertTrue(FirewallUtils.operationErrors().toString(), FirewallUtils.toggle(context, prefs, true))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+                change(target, false)
+                assertFalse(target in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertTrue(FirewallUtils.toggle(context, prefs, false))
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+
+                change(target, true)
+                assertTrue("New freeze owns its deny after manual firewall off", target in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(control)).commit()
+                assertTrue(FirewallUtils.operationErrors().toString(), FirewallUtils.toggle(context, prefs, true))
+                assertTrue("Manual enable does not revoke freeze ownership", target in FreezeFirewall.owners(context))
+                assertTrue(FirewallUtils.toggle(context, prefs, false))
+                // A queued package event from the earlier enabled manual policy must be a no-op.
+                assertTrue(FirewallUtils.refreshEnabled(context, prefs, control))
+                assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+                assertTrue("Manual disable does not revoke freeze ownership", target in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+                assertTrue(target in FreezeFirewall.enabledKeys(context))
+                change(target, false)
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+
+                // A second automatic target must survive the first target's thaw.
+                change(target, true)
+                change(control, true)
+                change(target, false)
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+                assertTrue(control in FreezeFirewall.owners(context))
+                change(control, false)
+                assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+                assertTrue(FreezeFirewall.owners(context).isEmpty())
+            } finally {
+                AppManager.changeFrozen(listOf(target, control), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                FreezeFirewall.disableExplicitly(context, target)
+                FreezeFirewall.disableExplicitly(context, control)
+            }
         }
     }
 
