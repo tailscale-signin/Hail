@@ -522,7 +522,12 @@ class LargeShortcutBatchTest {
     }
 
     private fun settledWorkspacePage(phase: String, page: Int): NativeWorkspacePage {
-        val deadline = SystemClock.elapsedRealtime() + 5_000
+        // The native launcher can initially expose an empty workspace while binding hundreds
+        // of shortcuts. A CI failure recorded the first full page only 7.7 seconds after
+        // the initial empty sample. Allow a bounded load window without relaxing the
+        // requirement for two matching fresh native snapshots and 500 ms of stability.
+        val settleTimeoutMs = if (phase == "home") 30_000L else 15_000L
+        val deadline = SystemClock.elapsedRealtime() + settleTimeoutMs
         var previous: NativeWorkspacePage? = null
         var stableSince = SystemClock.elapsedRealtime()
         var firstScan = true
@@ -557,7 +562,8 @@ class LargeShortcutBatchTest {
         }
         recordWorkspaceScan(phase, page, "timeout", readWorkspacePage(), 0)
         persistWorkspaceScans()
-        fail("Native launcher page did not settle during $phase at scan position $page")
+        fail("Native launcher page did not settle during $phase at scan position $page " +
+            "within ${settleTimeoutMs}ms; last lookup: $workspaceLookupReason")
         error("unreachable")
     }
 
