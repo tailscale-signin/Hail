@@ -1,0 +1,1 @@
+Improve firewall activation diagnostics and safe rule recovery. Verify snapshots, preserve manual and freeze-linked rules, guard Shizuku helper migration and LADB lifecycle, and provide redacted error reports. Device-specific compatibility may vary.
