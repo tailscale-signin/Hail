@@ -539,24 +539,36 @@ public class SystemDaemon {
                     .redirectErrorStream(true).start();
             final Process child = process;
             final StringBuilder output = new StringBuilder();
-            final boolean[] truncated = { false };
+            final AtomicBoolean truncated = new AtomicBoolean();
+            final AtomicBoolean readFailed = new AtomicBoolean();
             Thread reader = new Thread(() -> {
                 try (BufferedReader input = new BufferedReader(new InputStreamReader(child.getInputStream()))) {
                     String line;
                     while ((line = input.readLine()) != null) {
-                        if (output.length() + line.length() > 1024 * 1024) { truncated[0] = true; break; }
+                        if (output.length() + line.length() + 1 > 1024 * 1024) {
+                            truncated.set(true);
+                            // Continue draining stdout so a large dump cannot deadlock the child.
+                            continue;
+                        }
+                        if (truncated.get()) continue;
                         output.append(line).append('\n');
                     }
-                } catch (Exception e) { truncated[0] = true; }
+                } catch (Exception e) { readFailed.set(true); }
             }, "hail-firewall-snapshot");
             reader.setDaemon(true);
             reader.start();
-            if (!process.waitFor(6, TimeUnit.SECONDS)) throw new IllegalStateException("Firewall snapshot timed out");
+            if (!process.waitFor(6, TimeUnit.SECONDS)) throw new IllegalStateException("Firewall snapshot timed out [SNAPSHOT_TIMEOUT]");
             reader.join(1000);
-            if (reader.isAlive() || truncated[0] || process.exitValue() != 0) {
-                throw new IllegalStateException("Incomplete firewall snapshot");
+            if (reader.isAlive() || readFailed.get()) {
+                return "Error: incomplete firewall snapshot [SNAPSHOT_READ_INCOMPLETE]";
             }
-            return normalizeTrafficSnapshot(output.toString(), android.os.Build.VERSION.SDK_INT);
+            // dumpsys can print permission/timeout diagnostics even when its exit code is zero.
+            String dump = output.toString();
+            String failure = snapshotTransportError(dump);
+            if (failure != null) return failure;
+            if (truncated.get()) return "Error: firewall snapshot exceeded output limit [SNAPSHOT_TOO_LARGE]";
+            if (process.exitValue() != 0) return "Error: firewall snapshot process failed [SNAPSHOT_PROCESS_EXIT]";
+            return normalizeTrafficSnapshot(dump, android.os.Build.VERSION.SDK_INT);
         } catch (Throwable t) {
             return "Error (code 1): " + t;
         } finally {
@@ -564,37 +576,123 @@ public class SystemDaemon {
         }
     }
 
+    // Never include raw dumps, UIDs, PIDs, package names or interface names in a diagnostic error.
+    private static String snapshotTransportError(String dump) {
+        for (String raw : dump.split("\\n")) {
+            String line = raw.trim().toLowerCase(Locale.ROOT);
+            if (line.startsWith("permission denial:") || line.startsWith("permission denied")
+                    || line.startsWith("securityexception:") || line.startsWith("java.lang.securityexception:")) {
+                return "Error: firewall snapshot permission denied [SNAPSHOT_PERMISSION]";
+            }
+            if (line.startsWith("*** service") && (line.contains("timed out") || line.contains("dump timeout"))
+                    || line.startsWith("dumpsys:") && line.contains("timed out")) {
+                return "Error: firewall snapshot timed out [SNAPSHOT_TIMEOUT]";
+            }
+            if (line.startsWith("can't find service:") || line.startsWith("cannot find service:")) {
+                return "Error: connectivity service unavailable [SNAPSHOT_SERVICE_MISSING]";
+            }
+        }
+        return null;
+    }
+
+    private static final Set<String> OWNER_MATCH_FLAGS = new HashSet<>(Arrays.asList(
+            "HAPPY_BOX_MATCH", "PENALTY_BOX_MATCH", "PENALTY_BOX_USER_MATCH", "PENALTY_BOX_ADMIN_MATCH",
+            "DOZABLE_MATCH", "STANDBY_MATCH", "POWERSAVE_MATCH", "RESTRICTED_MATCH",
+            "LOW_POWER_STANDBY_MATCH", "IIF_MATCH", "LOCKDOWN_VPN_MATCH", "OEM_DENY_1_MATCH",
+            "OEM_DENY_2_MATCH", "OEM_DENY_3_MATCH", "BACKGROUND_MATCH", "NO_MATCH"));
+
     /** Parse only complete AOSP native/Java owner-map dumps; unfamiliar OEM output fails closed. */
     public static String normalizeTrafficSnapshot(String dump, int sdk) {
+        String failure = snapshotTransportError(dump);
+        if (failure != null) return failure;
         Long configuration = null;
+        String ownerPrefix = null;
         boolean inMap = false;
         boolean complete = false;
+        Set<Integer> seenUids = new HashSet<>();
         Set<String> entries = new java.util.TreeSet<>();
         for (String raw : dump.split("\\n")) {
             String line = raw.trim();
-            if (line.startsWith("current ownerMatch configuration:")) {
-                String[] fields = line.substring(line.indexOf(':') + 1).trim().split("\\s+", 2);
-                try { configuration = Long.parseLong(fields[0]); }
-                catch (NumberFormatException e) { return "Error: unknown firewall configuration"; }
+            String lower = line.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("failed to read ownermatch configuration:")
+                    || lower.startsWith("mconfigurationmap read ownermatch configure failed")) {
+                return "Error: firewall configuration read failed [SNAPSHOT_CONFIG_READ]";
             }
-            if (line.equals("sUidOwnerMap:") || line.equals("mUidOwnerMap:")) { inMap = true; continue; }
+            if (line.startsWith("current ownerMatch configuration:")) {
+                if (configuration != null || ownerPrefix != null) {
+                    return "Error: ambiguous firewall configuration [SNAPSHOT_DUPLICATE_CONFIG]";
+                }
+                String[] fields = line.substring(line.indexOf(':') + 1).trim().split("\\s+", 2);
+                try {
+                    configuration = Long.parseLong(fields[0]);
+                    if (configuration < 0 || configuration > 0xffffffffL || lower.contains("unknown")) {
+                        return "Error: unknown firewall configuration [SNAPSHOT_CONFIG_FORMAT]";
+                    }
+                } catch (NumberFormatException e) {
+                    return "Error: unknown firewall configuration [SNAPSHOT_CONFIG_FORMAT]";
+                }
+            }
+            if (line.equals("sUidOwnerMap:") || line.equals("mUidOwnerMap:")) {
+                if (ownerPrefix != null || configuration == null) {
+                    return "Error: ambiguous firewall owner map [SNAPSHOT_DUPLICATE_OR_UNORDERED_MAP]";
+                }
+                ownerPrefix = line.substring(0, 1);
+                inMap = true;
+                continue;
+            }
             if (inMap && (line.equals("sUidPermissionMap:") || line.equals("mUidPermissionMap:"))) {
-                complete = true; inMap = false; continue;
+                if (!line.equals(ownerPrefix + "UidPermissionMap:")) {
+                    return "Error: mismatched owner-map terminator [SNAPSHOT_MAP_FORMAT]";
+                }
+                complete = true;
+                inMap = false;
+                continue;
             }
             if (!inMap || line.isEmpty()) continue;
-            String[] fields = line.split("\\s+", 2);
-            if (fields.length != 2 || !fields[0].matches("[0-9]+") || line.contains("UNKNOWN")) {
-                return "Error: incomplete or unknown UID owner map";
+            if (lower.contains("permission denied") || lower.contains("permission denial")) {
+                return "Error: firewall owner map permission denied [SNAPSHOT_PERMISSION]";
             }
-            try { Integer.parseInt(fields[0]); }
-            catch (NumberFormatException e) { return "Error: invalid UID in owner map"; }
-            if (fields[1].contains("OEM_DENY_3_MATCH")) entries.add("9:" + fields[0]);
+            if (lower.contains("entry is deleted while dumping")) {
+                return "Error: firewall owner map changed while reading [SNAPSHOT_MAP_CHANGED]";
+            }
+            if (lower.contains("end with error")) {
+                return "Error: firewall owner map read failed [SNAPSHOT_MAP_READ]";
+            }
+            String[] fields = line.split("\\s+");
+            if (fields.length < 2 || !fields[0].matches("[0-9]+") || lower.contains("unknown")) {
+                return "Error: incomplete or unknown UID owner map [SNAPSHOT_MAP_FORMAT]";
+            }
+            int uid;
+            try { uid = Integer.parseInt(fields[0]); }
+            catch (NumberFormatException e) { return "Error: invalid UID in owner map [SNAPSHOT_MAP_FORMAT]"; }
+            if (!seenUids.add(uid)) {
+                return "Error: repeated UID in owner map [SNAPSHOT_MAP_CHANGED]";
+            }
+
+            Set<String> flags = new HashSet<>();
+            for (int i = 1; i < fields.length; i++) {
+                // AOSP native dumps append an interface name/index, Java dumps an index,
+                // only when IIF_MATCH is set. An unfamiliar flag is not an empty rule.
+                String flag = fields[i];
+                if (flags.contains("IIF_MATCH") && i == fields.length - 1 && !OWNER_MATCH_FLAGS.contains(flag)
+                        && flag.matches("[a-zA-Z0-9_.:@-]+") && !flag.toUpperCase(Locale.ROOT).endsWith("_MATCH")) {
+                    break;
+                }
+                if (!OWNER_MATCH_FLAGS.contains(flag) || !flags.add(flag)) {
+                    return "Error: unknown UID owner map flags [SNAPSHOT_MAP_FORMAT]";
+                }
+            }
+            if (flags.contains("NO_MATCH") && flags.size() != 1) {
+                return "Error: contradictory UID owner map flags [SNAPSHOT_MAP_FORMAT]";
+            }
+            if (flags.contains("OEM_DENY_3_MATCH")) entries.add("9:" + uid);
             String metered = sdk >= 35 ? "PENALTY_BOX_ADMIN_MATCH" : "PENALTY_BOX_MATCH";
-            if (fields[1].contains(metered) || (sdk < 35 && fields[1].contains("PENALTY_BOX_USER_MATCH"))) {
-                entries.add("12:" + fields[0]);
+            if (flags.contains(metered) || (sdk < 35 && flags.contains("PENALTY_BOX_USER_MATCH"))) {
+                entries.add("12:" + uid);
             }
         }
-        if (configuration == null || !complete) return "Error: complete firewall owner map unavailable";
+        if (configuration == null) return "Error: firewall configuration unavailable [SNAPSHOT_CONFIG_MISSING]";
+        if (!complete) return "Error: complete firewall owner map unavailable [SNAPSHOT_MAP_MISSING]";
         return "OK " + ((configuration & (1L << 11)) != 0 ? "1" : "0")
                 + (entries.isEmpty() ? "" : ";" + String.join(";", entries));
     }

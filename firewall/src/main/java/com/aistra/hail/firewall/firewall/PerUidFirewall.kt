@@ -112,6 +112,11 @@ object PerUidFirewall {
                         if (!restored.success) return@withContext restored
                     }
                     val snapshot = snapshot(context)
+                    // Confirm the parsed bit using the privileged API before claiming ownership.
+                    val chainState = FirewallBackendReply.chainState(backendCommand(context, "fw-chain-get"))
+                    check(chainState == snapshot.enabled) {
+                        "Firewall snapshot and chain readback disagree; retry after the system is stable [SNAPSHOT_CHAIN_MISMATCH]"
+                    }
                     if (enabled) {
                         if (!snapshot.enabled) {
                             val foreign = snapshot.targets.filter { (uid, chain) ->

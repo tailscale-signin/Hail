@@ -123,6 +123,7 @@ object ShizukuUserServiceManager {
         val expectedGeneration = generation.get()
         var continuation: CancellableContinuation<IShizuWallUserService?>? = null
         var connectedService: IShizuWallUserService? = null
+        val bindFailure = java.util.concurrent.atomic.AtomicReference<Exception?>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 if (generation.get() != expectedGeneration || continuation?.isActive != true || !authorized()) return
@@ -134,7 +135,8 @@ object ShizukuUserServiceManager {
                         bound.asBinder().linkToDeath({
                             if (service?.asBinder() == bound.asBinder()) invalidate()
                         }, 0)
-                    } catch (_: Exception) {
+                    } catch (failure: Exception) {
+                        bindFailure.set(failure)
                         continuation?.takeIf { it.isActive }?.resume(null)
                         return
                     }
@@ -154,8 +156,11 @@ object ShizukuUserServiceManager {
                 continuation = pending
                 try {
                     Shizuku.bindUserService(args, connection)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "bindUserService failed", t)
+                } catch (cancelled: java.util.concurrent.CancellationException) {
+                    pending.cancel(cancelled)
+                } catch (failure: Exception) {
+                    bindFailure.set(failure)
+                    Log.w(TAG, "bindUserService failed", failure)
                     if (pending.isActive) pending.resume(null)
                 }
             }
@@ -164,7 +169,16 @@ object ShizukuUserServiceManager {
 
         if (bound == null) {
             runCatching { Shizuku.unbindUserService(args, connection, false) }
+            bindFailure.get()?.let { failure ->
+                _availability.value = false
+                throw IllegalStateException("Shizuku user service bind failed [SHIZUKU_BIND_EXCEPTION]: ${failure.javaClass.simpleName}", failure)
+            }
+            _availability.value = false
+            if (generation.get() != expectedGeneration) {
+                error("Shizuku server changed during helper binding [SHIZUKU_BIND_INVALIDATED]")
+            }
             Log.w(TAG, "user service did not bind within ${BIND_TIMEOUT_MS}ms")
+            error("Shizuku user service unavailable within ${BIND_TIMEOUT_MS}ms [SHIZUKU_BIND_TIMEOUT]")
         }
         return bound
     }
