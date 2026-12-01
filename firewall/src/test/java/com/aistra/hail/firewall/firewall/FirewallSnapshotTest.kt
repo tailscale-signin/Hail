@@ -74,6 +74,60 @@ class FirewallSnapshotTest {
         }
     }
 
+    @Test fun documentedJavaResidualBitsDoNotHideKnownDenies() {
+        val snapshot = dump("10001 OEM_DENY_3_MATCH UNKNOWN_MATCH(16384)\n10002 UNKNOWN_MATCH(32768)\n10003 PENALTY_BOX_ADMIN_MATCH UNKNOWN_MATCH(65536)")
+            .replace("2048 OEM_DENY_3_MATCH", "18432 OEM_DENY_3_MATCH UNKNOWN_MATCH(16384)")
+        assertEquals(setOf("OK 1", "9:10001", "12:10003"),
+            SystemDaemon.normalizeTrafficSnapshot(snapshot, 36).split(';').toSet())
+        for (token in listOf("UNKNOWN_MATCH(0)", "UNKNOWN_MATCH(2048)", "UNKNOWN_MATCH(8192)",
+            "UNKNOWN_MATCH(4294967296)", "UNKNOWN_MATCH(16384) UNKNOWN_MATCH(32768)",
+            "NO_MATCH UNKNOWN_MATCH(16384)")) {
+            assertTrue(token, SystemDaemon.normalizeTrafficSnapshot(dump("10001 $token"), 36).startsWith("Error"))
+        }
+    }
+
+    @Test fun unfamiliarNamedOemFlagRequiresReadbackAndPreservesForeignRules() {
+        val snapshot = dump("10001 OEM_VENDOR_MATCH\n10002 OEM_DENY_3_MATCH OEM_VENDOR_MATCH\n10003 DOZABLE_MATCH")
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 36).contains("[SNAPSHOT_MAP_FLAGS]"))
+        val calls = mutableListOf<Pair<Int, Int>>()
+        val result = SystemDaemon.normalizeTrafficSnapshot(snapshot, 36) { chain, uid ->
+            calls.add(chain to uid)
+            if (chain == 9 || uid == 10001) 2 else 0
+        }
+        assertEquals(setOf("OK 1", "9:10001", "9:10002", "12:10001"), result.split(';').toSet())
+        assertEquals(listOf(9 to 10001, 12 to 10001, 9 to 10002, 12 to 10002), calls)
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 36) { _, _ -> 0 }.contains("[SNAPSHOT_MAP_READBACK]"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 36) { _, _ -> throw SecurityException("private-data") }
+            .let { it.contains("[SNAPSHOT_MAP_READBACK]") && !it.contains("private-data") })
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 34) { _, _ -> error("must not query") }.startsWith("Error"))
+    }
+
+    @Test fun nativeUnknownSummaryCannotBeTreatedAsEmpty() {
+        val snapshot = dump("10001 Unknown match: 16384\n10002", native = true)
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 36).startsWith("Error"))
+        assertEquals("OK 1;9:10001", SystemDaemon.normalizeTrafficSnapshot(snapshot, 36) { chain, uid ->
+            if (chain == 9 && uid == 10001) 2 else 0
+        })
+    }
+
+    @Test fun malformedOrIncompleteMapNeverInvokesReadback() {
+        val valid = dump("10001 OEM_VENDOR_MATCH")
+        val malformed = listOf(
+            valid.replace("sUidPermissionMap:", "mUidPermissionMap:"),
+            valid.substringBefore("sUidPermissionMap:"),
+            dump("10001 OEM_VENDOR_MATCH\n10001 DOZABLE_MATCH"),
+            dump("not-a-uid OEM_VENDOR_MATCH"),
+            dump("10001 IIF_MATCH OEM_DENY_3_MATCH_FAKE"),
+            dump("10001 OEM_VENDOR_MATCH\nMap dump end with error: interrupted")
+        )
+        for (input in malformed) {
+            var calls = 0
+            val result = SystemDaemon.normalizeTrafficSnapshot(input, 36) { _, _ -> calls++; 0 }
+            assertTrue(result, result.startsWith("Error"))
+            assertEquals("Incomplete input must be refused before querying UIDs", 0, calls)
+        }
+    }
+
     @Test fun mapReadFailureIsDifferentFromMissingMap() {
         assertTrue(SystemDaemon.normalizeTrafficSnapshot(
             dump("Map dump end with error: permission denied"), 36).contains("[SNAPSHOT_PERMISSION]"))
