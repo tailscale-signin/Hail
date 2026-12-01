@@ -137,7 +137,8 @@ object ShizukuUserServiceManager {
         if (context == null) return true
         return runCatching {
             val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-            FirewallUtils.loadFirewallEnabled(prefs) || FreezeFirewall.tracked(context).isNotEmpty() ||
+            FirewallUtils.loadFirewallEnabled(prefs) || prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) ||
+                FreezeFirewall.tracked(context).isNotEmpty() ||
                 PerUidFirewall.hasRecoveryState(context) || ForegroundTaskWatcher.isActive
         }.getOrDefault(true)
     }

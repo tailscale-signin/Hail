@@ -91,7 +91,8 @@ class PersistentDaemonManager(private val context: Context) {
                 lifecycleMutex.withLock {
                     val recoveryPending = runCatching {
                         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-                        FirewallUtils.loadFirewallEnabled(prefs) || FreezeFirewall.tracked(context).isNotEmpty() ||
+                        FirewallUtils.loadFirewallEnabled(prefs) || prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) ||
+                            FreezeFirewall.tracked(context).isNotEmpty() ||
                             PerUidFirewall.hasRecoveryState(context) || ForegroundTaskWatcher.isActive
                     }.getOrDefault(true)
                     when {

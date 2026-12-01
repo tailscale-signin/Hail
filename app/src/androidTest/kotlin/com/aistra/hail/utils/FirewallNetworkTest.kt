@@ -216,6 +216,48 @@ class FirewallNetworkTest {
         }
     }
 
+    @Test fun failedActivationRestoresOnlyJournalOwnedRules() = runBlocking {
+        fixtureSession {
+            assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+            assertFalse("Fixture begins with no outstanding journal", PerUidFirewall.hasRecoveryState(context))
+            assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+            assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+            // Model a successfully applied kernel mutation followed by failure before
+            // the manual UI enable flag was committed. Use real ownership writes.
+            assertTrue(PerUidFirewall.lastError, PerUidFirewall.setChainEnabled(context, true))
+            assertRuleResults(PerUidFirewall.setRules(context, listOf(target to PerUidFirewall.RULE_DENY)))
+            assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+            assertTrue(PerUidFirewall.hasRecoveryState(context))
+            shell("cmd connectivity set-package-networking-enabled false $control")
+            waitFor("Foreign fixture deny exists") { PerUidFirewall.readRule(context, controlUid, 9) == 2 }
+
+            val changedBackend = FirewallUtils.recoverResult(context, prefs, WorkingMode.LADB.name)
+            assertFalse(changedBackend.success)
+            assertTrue(changedBackend.errors.values.any { it.contains("[RECOVERY_REFUSED]") })
+            assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+
+            // Even saved intent without a valid elapsed-time marker forbids recovery.
+            assertTrue(prefs.edit().putBoolean(FirewallSettings.KEY_FIREWALL_ENABLED, true)
+                .remove(FirewallSettings.KEY_FIREWALL_SAVED_ELAPSED).commit())
+            try {
+                val pendingIntent = FirewallUtils.recoverResult(context, prefs, WorkingMode.SHIZUKU.name)
+                assertFalse(pendingIntent.success)
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+            } finally {
+                assertTrue(prefs.edit().remove(FirewallSettings.KEY_FIREWALL_ENABLED).commit())
+            }
+
+            val recovered = FirewallUtils.recoverResult(context, prefs, WorkingMode.SHIZUKU.name)
+            assertTrue(recovered.errors.toString(), recovered.success)
+            assertFalse(recovered.recoveryRecords)
+            assertFalse(PerUidFirewall.hasRecoveryState(context))
+            assertEquals("Own UID restored", 0, PerUidFirewall.readRule(context, targetUid, 9))
+            assertEquals("Foreign UID remains blocked", 2, PerUidFirewall.readRule(context, controlUid, 9))
+            assertEquals("Foreign chain remains enabled", true, PerUidFirewall.chainEnabled(context))
+        }
+    }
+
     private suspend fun fixtureSession(block: suspend () -> Unit) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
         val original = prefs.all.toMap()
