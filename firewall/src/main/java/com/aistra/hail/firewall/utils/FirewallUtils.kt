@@ -280,8 +280,10 @@ object FirewallUtils {
             val stuck = mutableListOf<String>()
             val protected = FreezeFirewall.protectedKeys(context, prefs)
             val protectedActive = FreezeFirewall.verifiedKeys(context, prefs).intersect(protected)
-            val chainOk = executor.exec(FirewallCommands.CHAIN3_ENABLE).isEffectivelySuccess
-            if (!chainOk) lastOperationErrors["_chain3"] = PerUidFirewall.lastError.ifBlank { "Firewall chain enable could not be verified" }
+            val chainResult = executor.exec(FirewallCommands.CHAIN3_ENABLE)
+            val chainOk = chainResult.isEffectivelySuccess
+            if (!chainOk) lastOperationErrors["_chain3"] =
+                chainResult.stderr.ifBlank { chainResult.stdout }.ifBlank { "Firewall chain enable could not be verified (exit=${chainResult.exitCode})" }
             if (chainOk) {
                 val toBlock = modeAdapted(context, prefs, targets.block).distinct().filterNot {
                     isSelfOrBackend(context, it) || it in protectedActive

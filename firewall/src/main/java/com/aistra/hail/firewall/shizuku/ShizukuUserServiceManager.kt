@@ -63,14 +63,31 @@ object ShizukuUserServiceManager {
             .version(SERVICE_VERSION)
     }
 
-    suspend fun obtain(): IShizuWallUserService? {
-        if (!authorized()) { _availability.value = false; return null }
+    suspend fun obtain(): IShizuWallUserService? = try {
+        obtainForFirewall()
+    } catch (cancelled: java.util.concurrent.CancellationException) {
+        throw cancelled
+    } catch (_: IllegalStateException) {
+        null
+    }
+
+    /** Return the reason to this caller without bypassing pending helper lease restoration. */
+    internal suspend fun obtainForFirewall(): IShizuWallUserService {
+        if (!authorized()) {
+            _availability.value = false
+            error("Shizuku binder or permission is unavailable")
+        }
         if (previousServices.isEmpty()) alive()?.let { _availability.value = true; return it }
         return lock.withLock {
-            val bound = alive() ?: bind()?.also { service = it } ?: return@withLock null
+            val bound = alive() ?: bind()?.also { service = it }
+            if (bound == null) {
+                _availability.value = false
+                error("Shizuku user service could not bind or was invalidated")
+            }
             val ready = retirePreviousLeases(bound)
             _availability.value = ready
-            if (ready) bound else null
+            check(ready) { "Previous helper foreground restoration is pending; new writes are paused" }
+            bound
         }
     }
 

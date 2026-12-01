@@ -95,13 +95,23 @@ object PerUidFirewall {
         }
     }
 
-    suspend fun setChainEnabled(context: Context, enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+    // Compatibility wrapper only. Mutation callers use the outcome returned by their own operation.
+    suspend fun setChainEnabled(context: Context, enabled: Boolean): Boolean {
+        val result = setChainEnabledOutcome(context, enabled)
+        lastError = result.error
+        return result.success
+    }
+
+    internal suspend fun setChainEnabledOutcome(context: Context, enabled: Boolean): RuleOutcome = withContext(Dispatchers.IO) {
         mutationLock.withLock {
             withContext(NonCancellable) {
                 try {
                     val journal = FirewallJournal(context)
-                    if (!enabled && !restoreOwned(context, journal)) return@withContext false
-                    val snapshot = snapshot(context) ?: error(lastError)
+                    if (!enabled) {
+                        val restored = restoreOwned(context, journal)
+                        if (!restored.success) return@withContext restored
+                    }
+                    val snapshot = snapshot(context)
                     if (enabled) {
                         if (!snapshot.enabled) {
                             val foreign = snapshot.targets.filter { (uid, chain) ->
@@ -110,34 +120,38 @@ object PerUidFirewall {
                             check(foreign.isEmpty()) { "OEM firewall chain contains rules owned by another firewall; activation was refused" }
                             journal.chainOwned = true
                             journal.save()
-                            check(backendCommand(context, "$DAEMON_CHAIN_COMMAND 1")?.trim() == "OK") { "Firewall chain enable/readback failed" }
+                            FirewallBackendReply.acknowledgement(
+                                backendCommand(context, "$DAEMON_CHAIN_COMMAND 1"), "Firewall chain enable/readback"
+                            )
                         }
                     } else {
                         // Never disable a chain with another writer's remaining rules.
                         if (journal.chainOwned && snapshot.enabled && snapshot.targets.none { it.second == CHAIN_OEM_DENY_3 }) {
-                            check(backendCommand(context, "$DAEMON_CHAIN_COMMAND 0")?.trim() == "OK") { "Firewall chain restore/readback failed" }
+                            FirewallBackendReply.acknowledgement(
+                                backendCommand(context, "$DAEMON_CHAIN_COMMAND 0"), "Firewall chain restore/readback"
+                            )
                         }
                         journal.chainOwned = false
                         journal.save()
                     }
-                    lastError = ""
-                    true
+                    OK
+                } catch (cancelled: java.util.concurrent.CancellationException) {
+                    throw cancelled
                 } catch (failure: Exception) {
-                    lastError = failureText(failure)
                     Log.w(TAG, "Firewall chain change refused", failure)
-                    false
+                    RuleOutcome(false, FirewallBackendReply.detail(failure))
                 }
             }
         }
     }
 
+    internal suspend fun chainEnabledResult(context: Context): Result<Boolean> =
+        FirewallBackendReply.capture { FirewallBackendReply.chainState(backendCommand(context, "fw-chain-get")) }
+
     suspend fun chainEnabled(context: Context): Boolean? {
-        val raw = backendCommand(context, "fw-chain-get")?.trim()
-        return when (raw) {
-            "true" -> true
-            "false" -> false
-            else -> { lastError = raw ?: "Firewall chain readback unavailable"; null }
-        }
+        val result = chainEnabledResult(context)
+        lastError = result.exceptionOrNull()?.let(FirewallBackendReply::detail).orEmpty()
+        return result.getOrNull()
     }
 
     fun hasRecoveryState(context: Context): Boolean = runCatching {
@@ -166,56 +180,52 @@ object PerUidFirewall {
         return FirewallTargets.allowsForegroundForUid(mode, policies.map { modes[it] ?: FirewallTargets.APP_MODE_INHERIT })
     }
 
+    private suspend fun readRuleResult(context: Context, uid: Int, chain: Int): Result<Int> =
+        FirewallBackendReply.capture { FirewallBackendReply.rule(backendCommand(context, "fw-uid-get $chain:$uid")) }
+
     suspend fun readRule(context: Context, uid: Int, chain: Int = CHAIN_OEM_DENY_3): Int? {
-        val raw = backendCommand(context, "fw-uid-get $chain:$uid")?.trim()
-        return raw?.toIntOrNull()?.takeIf { it == RULE_DEFAULT || it == RULE_DENY }.also {
-            if (it == null) lastError = raw ?: "Firewall readback unavailable"
-        }
+        val result = readRuleResult(context, uid, chain)
+        lastError = result.exceptionOrNull()?.let(FirewallBackendReply::detail).orEmpty()
+        return result.getOrNull()
     }
 
-    private data class Snapshot(val enabled: Boolean, val targets: Set<Pair<Int, Int>>)
+    private suspend fun snapshot(context: Context): FirewallBackendReply.Snapshot =
+        FirewallBackendReply.snapshot(backendCommand(context, "fw-snapshot"))
 
-    private suspend fun snapshot(context: Context): Snapshot? {
-        val raw = backendCommand(context, "fw-snapshot")?.trim()
-        val fields = raw?.split(';').orEmpty()
-        if (fields.firstOrNull() !in setOf("OK 0", "OK 1")) {
-            lastError = raw ?: "Complete firewall snapshot unavailable"
-            return null
-        }
-        val entries = fields.drop(1).map { field ->
-            val pair = field.split(':')
-            if (pair.size != 2) return null
-            val chain = pair[0].toIntOrNull()?.takeIf { it == 9 || it == 12 } ?: return null
-            val uid = pair[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
-            uid to chain
-        }.toSet()
-        return Snapshot(fields[0] == "OK 1", entries)
-    }
-
-    private suspend fun backendCommand(context: Context, command: String): String? = try {
-        when (WorkingMode.of(context)) {
-            WorkingMode.SHIZUKU -> {
-                val service = ShizukuUserServiceManager.obtain()
-                when {
-                    command == "fw-snapshot" -> service?.firewallSnapshot
-                    command == "fw-chain-get" -> service?.firewallChainState
-                    command.startsWith("fw-uid-get ") -> command.substringAfter(' ').split(':').let {
-                        service?.getUidFirewallRule(it[0].toInt(), it[1].toInt())
+    private suspend fun backendCommand(context: Context, command: String): String {
+        val mode = WorkingMode.of(context)
+        val stage = "${mode.name} ${command.substringBefore(' ')}"
+        val response = try {
+            when (mode) {
+                WorkingMode.SHIZUKU -> {
+                    check(Shizuku.pingBinder()) { "Shizuku is not running" }
+                    check(Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        "Shizuku permission is not granted"
                     }
-                    command.startsWith("fw-package-uid ") -> command.substringAfter(' ').let {
-                        service?.resolvePackageUid(it.substringBefore(':').toInt(), it.substringAfter(':'))
+                    val service = ShizukuUserServiceManager.obtainForFirewall()
+                    when {
+                        command == "fw-snapshot" -> service.firewallSnapshot
+                        command == "fw-chain-get" -> service.firewallChainState
+                        command.startsWith("fw-uid-get ") -> command.substringAfter(' ').split(':').let {
+                            service.getUidFirewallRule(it[0].toInt(), it[1].toInt())
+                        }
+                        command.startsWith("fw-package-uid ") -> command.substringAfter(' ').let {
+                            service.resolvePackageUid(it.substringBefore(':').toInt(), it.substringAfter(':'))
+                        }
+                        command.startsWith("$DAEMON_CHAIN_COMMAND ") -> service.setFirewallChainEnabled(command.endsWith(" 1"))
+                        else -> error("Unsupported firewall helper command")
                     }
-                    command.startsWith("$DAEMON_CHAIN_COMMAND ") -> service?.setFirewallChainEnabled(command.endsWith(" 1"))
-                    else -> null
                 }
+                WorkingMode.LADB -> PersistentDaemonManager(context).executeCommand(command)
+                WorkingMode.ROOT -> RootUidFirewallSession.execute(extractHelperDex(context).absolutePath, command)
+                WorkingMode.VPN -> error("VPN does not use the privileged UID firewall")
             }
-            WorkingMode.LADB -> PersistentDaemonManager(context).executeCommand(command)
-            WorkingMode.ROOT -> RootUidFirewallSession.execute(extractHelperDex(context).absolutePath, command)
-            WorkingMode.VPN -> null
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            throw IllegalStateException("$stage: ${failure.javaClass.simpleName}: ${FirewallBackendReply.detail(failure)}", failure)
         }
-    } catch (failure: Exception) {
-        lastError = failureText(failure)
-        null
+        return FirewallBackendReply.requireText(response, stage)
     }
 
     private suspend fun applyOwned(
@@ -228,8 +238,12 @@ object PerUidFirewall {
             val pending = mutableListOf<UidRule>()
             for (rule in batch) {
                 val target = rule.uid to rule.chain
-                val observed = readRule(context, rule.uid, rule.chain)
-                if (observed == null) { outcomes[target] = RuleOutcome(false, lastError); continue }
+                val read = readRuleResult(context, rule.uid, rule.chain)
+                val observed = read.getOrNull()
+                if (observed == null) {
+                    outcomes[target] = RuleOutcome(false, FirewallBackendReply.detail(checkNotNull(read.exceptionOrNull())))
+                    continue
+                }
                 val record = journal.records[target]
                 val error = FirewallOwnership.error(record, observed, rule.rule)
                 if (error != null) { outcomes[target] = RuleOutcome(false, error); continue }
@@ -254,13 +268,15 @@ object PerUidFirewall {
         }
     }
 
-    private suspend fun restoreOwned(context: Context, journal: FirewallJournal): Boolean {
-        var success = true
+    private suspend fun restoreOwned(context: Context, journal: FirewallJournal): RuleOutcome {
+        var firstFailure: RuleOutcome? = null
         for ((target, record) in journal.records.toMap()) {
-            val observed = readRule(context, target.first, target.second)
-            if (observed == null || FirewallOwnership.error(record, observed, record.baseline) != null) {
-                success = false
-                lastError = "Could not safely restore UID ${target.first}; its recovery record was retained"
+            val read = readRuleResult(context, target.first, target.second)
+            val observed = read.getOrNull()
+            val conflict = if (observed == null) FirewallBackendReply.detail(checkNotNull(read.exceptionOrNull()))
+                else FirewallOwnership.error(record, observed, record.baseline)
+            if (conflict != null) {
+                if (firstFailure == null) firstFailure = RuleOutcome(false, "Could not safely restore UID; recovery record retained: $conflict")
                 continue
             }
             journal.records[target] = record.copy(pending = record.baseline)
@@ -268,10 +284,10 @@ object PerUidFirewall {
             // Dispatch even if already default, to cancel a helper-side foreground lease.
             val result = dispatch(context, listOf(UidRule(target.first, record.baseline, target.second))).singleOrNull()
             if (result?.success == true) journal.records.remove(target)
-            else { success = false; lastError = result?.error ?: NO_RESULT_ERROR }
+            else if (firstFailure == null) firstFailure = RuleOutcome(false, result?.error ?: NO_RESULT_ERROR)
             journal.save()
         }
-        return success
+        return firstFailure ?: OK
     }
 
     fun requiresUidPath(context: Context, key: String): Boolean {
@@ -348,7 +364,9 @@ object PerUidFirewall {
     suspend fun resolveUidChecked(context: Context, key: String): Int? {
         if (!AppKey.isSecondary(key)) return uidOf(context, key)
         val user = AppKey.userIdOf(key)
-        val value = backendCommand(context, "fw-package-uid $user:${AppKey.packageOf(key)}")?.trim()?.toIntOrNull()
+        val value = FirewallBackendReply.capture {
+            backendCommand(context, "fw-package-uid $user:${AppKey.packageOf(key)}").toIntOrNull()
+        }.getOrNull()
         return value?.takeIf { it >= 0 && it / AppIds.PER_USER_RANGE == user }
     }
 
