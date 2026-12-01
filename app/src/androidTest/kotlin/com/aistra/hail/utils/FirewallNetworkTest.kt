@@ -22,6 +22,11 @@ import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.daemon.SystemDaemon
+import com.aistra.hail.firewall.shizuku.IShizuWallUserService
+import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
+import com.aistra.hail.firewall.shizuku.ShizukuSnapshotRuleReader
+import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import com.aistra.hail.firewall.services.ForegroundDetectionService
 import com.aistra.hail.firewall.ui.MainActivity as FirewallSettings
 import com.aistra.hail.firewall.utils.FirewallUtils
@@ -255,6 +260,53 @@ class FirewallNetworkTest {
             assertEquals("Own UID restored", 0, PerUidFirewall.readRule(context, targetUid, 9))
             assertEquals("Foreign UID remains blocked", 2, PerUidFirewall.readRule(context, controlUid, 9))
             assertEquals("Foreign chain remains enabled", true, PerUidFirewall.chainEnabled(context))
+        }
+    }
+
+    @Test fun retainedHelperSnapshotFallbackReadsLiveRulesWithoutMutatingOwnership() = runBlocking {
+        fixtureSession {
+            assertTrue(PerUidFirewall.lastError, PerUidFirewall.setChainEnabled(context, true))
+            assertRuleResults(PerUidFirewall.setRules(context, listOf(target to PerUidFirewall.RULE_DENY)))
+            shell("cmd connectivity set-package-networking-enabled false $control")
+            waitFor("Foreign fixture deny exists") { PerUidFirewall.readRule(context, controlUid, 9) == 2 }
+            val live = requireNotNull(ShizukuUserServiceManager.obtain(context))
+            val originalBinder = live.asBinder()
+            val journal = context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap()
+            val protection = FreezeFirewall.tracked(context)
+            val legacy = object : IShizuWallUserService by live {
+                override fun getFirewallSnapshot(): String = "Error: legacy format refusal [SNAPSHOT_MAP_FORMAT]"
+            }
+            // Simulate only the old helper response, not the capture or Android API.
+            // This must exercise the real authorized Shizuku subprocess.
+            val result = ShizukuShellExecutor().readFirewallSnapshot(legacy)
+            assertTrue("Read-only compatibility capture failed: " + result.substringBefore(';'), result.startsWith("OK 1"))
+            val fields = result.split(';').toSet()
+            assertTrue("Hail-owned deny remains visible", "9:$targetUid" in fields)
+            assertTrue("Foreign deny remains visible", "9:$controlUid" in fields)
+            assertEquals(originalBinder, ShizukuUserServiceManager.peek()?.asBinder())
+            assertTrue(originalBinder.pingBinder())
+            assertEquals(journal, context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap())
+            assertEquals(protection, FreezeFirewall.tracked(context))
+            assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+            assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+
+            // Ambiguous OEM rows use real authorized connectivity getters,
+            // including a system UID that the legacy helper cannot read.
+            val reader = ShizukuSnapshotRuleReader()
+            val core9 = reader.read(9, 1000)
+            val core12 = reader.read(12, 1000)
+            assertEquals(2, reader.read(9, controlUid))
+            val synthetic = "current ownerMatch configuration: 2048 OEM_DENY_3_MATCH\n" +
+                "sUidOwnerMap:\n1000 OEM_VENDOR_MATCH\n$controlUid OEM_VENDOR_MATCH\nsUidPermissionMap:\n"
+            val verified = SystemDaemon.normalizeTrafficSnapshot(synthetic, 36, reader)
+            assertTrue(verified.startsWith("OK 1"))
+            val expected = mutableSetOf("OK 1", "9:$controlUid")
+            if (core9 == 2) expected.add("9:1000")
+            if (core12 == 2) expected.add("12:1000")
+            if (reader.read(12, controlUid) == 2) expected.add("12:$controlUid")
+            assertEquals(expected, verified.split(';').toSet())
+            assertEquals(journal, context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap())
+            assertEquals(originalBinder, ShizukuUserServiceManager.peek()?.asBinder())
         }
     }
 

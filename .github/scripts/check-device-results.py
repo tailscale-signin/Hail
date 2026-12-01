@@ -15,6 +15,7 @@ expected = {
     ("FirewallNetworkTest", "foregroundAccessFollowsTheVisibleAppAndReblocksOnLock"),
     ("FirewallNetworkTest", "freezingOwnsOnlyTheAutomaticRuleAndThawPreservesManualRules"),
     ("FirewallNetworkTest", "failedActivationRestoresOnlyJournalOwnedRules"),
+    ("FirewallNetworkTest", "retainedHelperSnapshotFallbackReadsLiveRulesWithoutMutatingOwnership"),
     ("FirewallWidgetEntryTest", "widgetConfigurationIsExportedOnlyThroughHostAuthentication"),
     ("FirewallWidgetEntryTest", "unboundWidgetIdsCannotReachConfiguration"),
     ("FirewallWidgetEntryTest", "validWidgetStillRequiresHostAuthentication"),

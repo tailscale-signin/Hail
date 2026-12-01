@@ -211,15 +211,7 @@ object PerUidFirewall {
                     }
                     val service = ShizukuUserServiceManager.obtainForFirewall(context)
                     when {
-                        command == "fw-snapshot" -> {
-                            val original = service.firewallSnapshot
-                            if (original.startsWith("Error") &&
-                                ("[SNAPSHOT_MAP_FORMAT]" in original || "[SNAPSHOT_CONFIG_FORMAT]" in original)) {
-                                // Upgrade the read-only parser even if the existing daemon must
-                                // stay alive to preserve automatic protection/recovery.
-                                ShizukuShellExecutor().compatibilitySnapshot(service)
-                            } else original
-                        }
+                        command == "fw-snapshot" -> ShizukuShellExecutor().readFirewallSnapshot(service)
                         command == "fw-chain-get" -> service.firewallChainState
                         command.startsWith("fw-uid-get ") -> command.substringAfter(' ').split(':').let {
                             service.getUidFirewallRule(it[0].toInt(), it[1].toInt())

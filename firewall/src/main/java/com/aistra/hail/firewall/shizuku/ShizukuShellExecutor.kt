@@ -7,6 +7,8 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.runInterruptible
 import com.aistra.hail.firewall.shell.ShellResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,6 +17,10 @@ import rikka.shizuku.ShizukuRemoteProcess
 
 class ShizukuShellExecutor : ShellExecutor {
     companion object {
+        // A timed-out read-only Binder call may not be interruptible. Do not
+        // admit another fallback until the actual previous worker has exited.
+        private val compatibilityWorkerActive = AtomicBoolean(false)
+
         private val SHIZUKU_NEW_PROCESS_METHOD by lazy {
             Shizuku::class.java.getDeclaredMethod(
                 "newProcess",
@@ -26,45 +32,77 @@ class ShizukuShellExecutor : ShellExecutor {
     }
 
     /**
-     * A daemon may survive an app update with the old parser, especially when
-     * automatic freeze protection is pending. Re-read only the fixed Android
-     * dump through authorized Shizuku; use the new local parser with the same
-     * live helper's read-only getters. Never stop/rebind the helper to parse.
-     * Raw dump text is kept in memory and is never returned to the UI or logs.
+     * Use the retained helper for normal reads, then the fixed read-only
+     * compatibility path only for a typed format refusal. No new helper is bound.
      */
-    internal suspend fun compatibilitySnapshot(service: IShizuWallUserService): String =
+    suspend fun readFirewallSnapshot(service: IShizuWallUserService): String = withContext(Dispatchers.IO) {
+        val original = FirewallBackendReply.requireText(service.firewallSnapshot, "Shizuku firewall snapshot")
+        if (original.startsWith("Error") &&
+            ("[SNAPSHOT_MAP_FORMAT]" in original || "[SNAPSHOT_CONFIG_FORMAT]" in original)) {
+            compatibilitySnapshot(service)
+        } else original
+    }
+
+    private suspend fun compatibilitySnapshot(service: IShizuWallUserService): String =
         withContext(Dispatchers.IO) {
-            var child: ShizukuRemoteProcess? = null
-            var worker: FutureTask<Pair<Int, String>>? = null
+            if (!compatibilityWorkerActive.compareAndSet(false, true)) {
+                return@withContext "Error: previous read-only snapshot worker still active [SNAPSHOT_COMPAT_BUSY]"
+            }
+            var worker: FutureTask<String>? = null
+            var started = false
             try {
-                val process = SHIZUKU_NEW_PROCESS_METHOD.invoke(null,
-                    arrayOf("/system/bin/sh", "-c", "exec /system/bin/dumpsys -t 5 connectivity trafficcontroller 2>&1"),
-                    null, null) as? ShizukuRemoteProcess
-                    ?: return@withContext "Error: read-only snapshot process unavailable [SNAPSHOT_COMPAT_CAPTURE]"
-                child = process
-                val task = FutureTask {
-                    val dump = StringBuilder()
-                    val buffer = CharArray(8192)
-                    process.inputStream.bufferedReader().use { reader ->
-                        while (true) {
-                            val count = reader.read(buffer)
-                            if (count < 0) break
-                            check(dump.length + count <= 1024 * 1024) { "Snapshot output limit" }
-                            dump.append(buffer, 0, count)
+                val server = checkNotNull(Shizuku.getBinder())
+                val reader = ShizukuSnapshotRuleReader(server)
+                val helper = service.asBinder()
+                val task = FutureTask<String> {
+                    var child: ShizukuRemoteProcess? = null
+                    try {
+                        reader.checkAuthorization()
+                        check(helper.pingBinder()) { "Retained helper disconnected" }
+                        val process = SHIZUKU_NEW_PROCESS_METHOD.invoke(null,
+                            arrayOf("/system/bin/sh", "-c", "exec /system/bin/dumpsys -t 5 connectivity trafficcontroller 2>&1"),
+                            null, null) as? ShizukuRemoteProcess
+                            ?: return@FutureTask "Error: read-only snapshot process unavailable [SNAPSHOT_COMPAT_CAPTURE]"
+                        child = process
+                        val dump = StringBuilder()
+                        val buffer = CharArray(8192)
+                        process.inputStream.bufferedReader().use { input ->
+                            while (true) {
+                                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                if (dump.length + count > 1024 * 1024) {
+                                    return@FutureTask "Error: read-only snapshot exceeded output limit [SNAPSHOT_TOO_LARGE]"
+                                }
+                                dump.append(buffer, 0, count)
+                            }
                         }
+                        val code = process.waitFor()
+                        // Never query individual UIDs from a failed/truncated capture.
+                        if (code != 0) {
+                            val failed = SystemDaemon.normalizeTrafficSnapshot(dump.toString(), android.os.Build.VERSION.SDK_INT)
+                            return@FutureTask if (failed.contains("[SNAPSHOT_PERMISSION]") ||
+                                failed.contains("[SNAPSHOT_TIMEOUT]") || failed.contains("[SNAPSHOT_SERVICE_MISSING]")) failed
+                                else "Error: read-only snapshot process failed [SNAPSHOT_PROCESS_EXIT]"
+                        }
+                        // Include all parsing and privileged readback in the same bounded attempt.
+                        // The direct reader is independent of the retained helper's old mutation-oriented UID guard.
+                        val normalized = SystemDaemon.normalizeTrafficSnapshot(dump.toString(),
+                            android.os.Build.VERSION.SDK_INT, reader)
+                        reader.checkAuthorization()
+                        check(helper.pingBinder()) { "Retained helper disconnected" }
+                        normalized
+                    } finally {
+                        // Only the read-only subprocess created by this attempt is destroyed.
+                        runCatching { child?.destroy() }
                     }
-                    process.waitFor() to dump.toString()
                 }
                 worker = task
-                Thread(task, "hail-shizuku-snapshot-read").apply { isDaemon = true; start() }
-                val (code, dump) = task.get(9, TimeUnit.SECONDS)
-                // Parse textual transport failures even if dumpsys exits zero.
-                val normalized = SystemDaemon.normalizeTrafficSnapshot(dump, android.os.Build.VERSION.SDK_INT) { chain, uid ->
-                    FirewallBackendReply.rule(service.getUidFirewallRule(chain, uid))
-                }
-                if (code != 0 && normalized.startsWith("OK ")) {
-                    "Error: read-only snapshot process failed [SNAPSHOT_PROCESS_EXIT]"
-                } else normalized
+                Thread({
+                    try { task.run() } finally { compatibilityWorkerActive.set(false) }
+                }, "hail-shizuku-snapshot-read").apply { isDaemon = true; start() }
+                started = true
+                runInterruptible { task.get(9, TimeUnit.SECONDS) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: InterruptedException) {
@@ -76,8 +114,7 @@ class ShizukuShellExecutor : ShellExecutor {
                 "Error: read-only snapshot capture failed [SNAPSHOT_COMPAT_CAPTURE]"
             } finally {
                 worker?.cancel(true)
-                // This is only the newly created read-only dumpsys subprocess.
-                runCatching { child?.destroy() }
+                if (!started) compatibilityWorkerActive.set(false)
             }
         }
 

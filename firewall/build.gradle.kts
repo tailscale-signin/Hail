@@ -42,6 +42,9 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.shizuku.api)
+    // Already used by the host's Shizuku package manager. Only fixed read-only
+    // connectivity getters are invoked by the firewall compatibility reader.
+    implementation(libs.hiddenapibypass)
     implementation(libs.shizuku.provider)
     testImplementation(libs.junit)
     testImplementation(libs.json)
