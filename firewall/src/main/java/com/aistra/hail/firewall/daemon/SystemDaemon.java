@@ -72,6 +72,8 @@ public class SystemDaemon {
     private static final Semaphore commandSemaphore = new Semaphore(MAX_CONCURRENT_COMMANDS);
     private static final AtomicInteger activeConnections = new AtomicInteger(0);
     private static volatile boolean running = true;
+    private static final Object LIFECYCLE_LOCK = new Object();
+    private static volatile ServerSocket listeningSocket;
 
     // A foreground exemption is a short lease, not a permanent allow rule. This
     // executor lives in the privileged helper, independently of the Hail UI.
@@ -154,10 +156,13 @@ public class SystemDaemon {
             startSocketServer();
             logD("TCP server started on port " + PORT);
             
-            while(running) {
-                Thread.sleep(30000);
-                logD("Heartbeat - Active connections: " + activeConnections.get());
+            synchronized (LIFECYCLE_LOCK) {
+                while (running) {
+                    LIFECYCLE_LOCK.wait(30000);
+                    if (running) logD("Heartbeat - Active connections: " + activeConnections.get());
+                }
             }
+            executor.shutdown();
         } catch (Exception e) {
             System.err.println("SystemDaemon: Fatal error in main");
             e.printStackTrace();
@@ -165,17 +170,24 @@ public class SystemDaemon {
     }
     
     private static void startSocketServer() throws Exception {
+        final ServerSocket server = new ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"));
+        server.setReuseAddress(true);
+        listeningSocket = server;
         new Thread(() -> {
             try {
-                ServerSocket server = new ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"));
-                server.setReuseAddress(true);
                 System.out.println("SystemDaemon: Listening on 127.0.0.1:" + PORT);
                 
                 while (running) {
                     try {
                         Socket client = server.accept();
                         client.setSoTimeout(10000);
-                        activeConnections.incrementAndGet();
+                        synchronized (LIFECYCLE_LOCK) {
+                            if (!running) {
+                                client.close();
+                                continue;
+                            }
+                            activeConnections.incrementAndGet();
+                        }
                         
                         try {
                             executor.execute(() -> {
@@ -206,6 +218,28 @@ public class SystemDaemon {
                 e.printStackTrace();
             }
         }, "SocketServer").start();
+    }
+
+    /** Called only by the authenticated socket command handler. */
+    private static String requestIdleStop() {
+        synchronized (LIFECYCLE_LOCK) {
+            synchronized (RULE_LOCK) {
+                if (!running || !canStopIdle(activeConnections.get(), foregroundLeases.size())) {
+                    return "Error: daemon busy or foreground recovery pending [LADB_STOP_BUSY]";
+                }
+                // Stop new admissions while checking that no other connection or lease exists.
+                running = false;
+                try {
+                    if (listeningSocket != null) listeningSocket.close();
+                } catch (Exception ignored) {}
+                LIFECYCLE_LOCK.notifyAll();
+                return "OK STOPPING";
+            }
+        }
+    }
+
+    public static boolean canStopIdle(int connections, int leases) {
+        return connections == 1 && leases == 0;
     }
 
     private static boolean safeEquals(String a, String b) {
@@ -247,17 +281,21 @@ public class SystemDaemon {
             String lowerCmd = command.toLowerCase();
             for (String blocked : BLOCKED_PATTERNS) {
                 if (lowerCmd.contains(blocked.toLowerCase())) {
-                    logW("Blocked dangerous command: " + command);
+                    logW("Blocked dangerous command");
                     writer.println("Error: Command blocked for safety");
                     return;
                 }
             }
             
-            logD("Received command: [" + command + "]");
+            logD("Received command (" + command.length() + " characters)");
 
             String result;
             if (command.trim().equalsIgnoreCase("ping")) {
                 result = "pong";
+            } else if (command.trim().equals("fw-daemon-info")) {
+                result = "OK HAIL-FIREWALL 2";
+            } else if (command.trim().equals("fw-stop-idle")) {
+                result = requestIdleStop();
             } else if (command.trim().startsWith(FW_UID_RULES_COMMAND + " ")) {
                 result = setUidFirewallRules(
                         command.trim().substring(FW_UID_RULES_COMMAND.length() + 1)
@@ -305,15 +343,15 @@ public class SystemDaemon {
                 result = "(No output from command)";
             }
 
-            logD("Sending result: " + result.substring(0, Math.min(100, result.length())));
+            logD("Sending result (" + result.length() + " characters)");
             
             writer.print(result);
             writer.flush();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logW("Command interrupted: " + command);
+            logW("Command interrupted");
         } catch (Exception e) {
-            logE("Client handler error for command: " + command, e);
+            logW("Client handler failure: " + e.getClass().getSimpleName());
         } finally {
             try {
                 socket.close();
@@ -997,7 +1035,7 @@ public class SystemDaemon {
     }
 
     private static String executeCommand(String cmd) {
-        System.out.println("SystemDaemon: Executing: " + cmd);
+        logD("Executing shell command (" + cmd.length() + " characters)");
         System.out.flush();
         
         Process p = null;

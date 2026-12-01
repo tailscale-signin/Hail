@@ -27,4 +27,10 @@ class DaemonProtocolTest {
         assertFalse(DaemonProtocol.stopAccepted("OK"))
         assertTrue(DaemonProtocol.isUncertain("Error: missing reply [LADB_REPLY_UNCERTAIN]"))
     }
+
+    @Test fun idleStopRequiresExactlyOneConnectionAndNoLeases() {
+        for (connections in 0..5) for (leases in 0..3) {
+            assertEquals(connections == 1 && leases == 0, SystemDaemon.canStopIdle(connections, leases))
+        }
+    }
 }

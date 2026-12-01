@@ -542,15 +542,10 @@ class LadbSetupActivity : BaseActivity(), AdbPortListener {
         }
 
         btnKillDaemon.setOnClickListener {
-            appendLog(getString(R.string.hail_fw_log_killing_daemon))
-            lifecycleScope.launch {
-                val cmd = "kill \$(cat /data/local/tmp/daemon.pid 2>/dev/null) 2>/dev/null; pkill -f 'com.aistra.hail.firewall.daemon.[S]ystemDaemon'"
-                isDaemonRunning = withContext(Dispatchers.IO) {
-                    if (ladbManager.isConnected()) ladbManager.execShell(cmd) else daemonManager.executeCommand(cmd)
-                    delay(300)
-                    daemonManager.isDaemonRunning()
-                }
-                appendLog(if (isDaemonRunning) getString(R.string.hail_fw_log_kill_failed, "") else getString(R.string.hail_fw_log_kill_success))
+            runSetup {
+                val refusal = daemonManager.stopDaemon()
+                isDaemonRunning = withContext(Dispatchers.IO) { daemonManager.isDaemonRunning() }
+                appendLog(refusal ?: "Authenticated daemon accepted idle shutdown")
                 updateStatus()
             }
         }

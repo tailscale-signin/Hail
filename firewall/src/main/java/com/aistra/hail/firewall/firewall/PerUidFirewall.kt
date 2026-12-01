@@ -47,6 +47,7 @@ object PerUidFirewall {
     private val OK = RuleOutcome(true, "")
     private val UNRESOLVED = RuleOutcome(false, UNRESOLVED_UID_ERROR)
     private val mutationLock = Mutex()
+    internal suspend fun <T> withMutationLock(block: suspend () -> T): T = mutationLock.withLock { block() }
     @Volatile var lastError: String = ""
         private set
 

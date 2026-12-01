@@ -3,13 +3,16 @@ package com.aistra.hail.firewall.daemon
 import android.content.Context
 import android.util.Log
 import com.aistra.hail.firewall.ladb.LadbManager
+import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
+import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.FreezeFirewall
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.CancellationException
@@ -21,6 +24,7 @@ class PersistentDaemonManager(private val context: Context) {
         private const val CONNECT_TIMEOUT_MS = 2000
         
         private val connectionMutex = Mutex()
+        private val lifecycleMutex = Mutex()
     }
     
     private val identity = DaemonIdentity(context)
@@ -28,78 +32,78 @@ class PersistentDaemonManager(private val context: Context) {
     fun regenerateToken(): String = identity.rotateToken()
 
     suspend fun installDaemon(onProgress: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
-        try {
-            onProgress("Checking assets...")
-            val assets = context.assets.list("") ?: emptyArray()
-            Log.d(TAG, "Available assets: ${assets.joinToString()}")
-            
-            onProgress("Copying assets...")
-            val scriptPath = copyAssetToCache("daemon.sh")
-            val dexPath = copyAssetToCache("daemon.bin", "daemon.dex")
-
-            onProgress("Connecting to LADB...")
-            val ladb = LadbManager.getInstance(context)
-            if (!ladb.connect()) {
-                onProgress("LADB not connected. Please pair first.")
-                return@withContext false
-            }
-
-            val tokenFile = File(context.externalCacheDir ?: context.cacheDir, "${identity.stem}.token")
-            FileOutputStream(tokenFile).use { it.write(regenerateToken().toByteArray()) }
-
-            onProgress("Stopping existing daemon...")
-            ladb.execShell("pkill -f -x '${identity.stem.replace(".", "\\.")}' 2>/dev/null || true")
-            delay(500)
-
-            onProgress("Moving files to /data/local/tmp/...")
-            val steps = listOf(
-                "cat ${DaemonIdentity.quote(dexPath)} > ${identity.remoteBase}.dex",
-                "cat ${DaemonIdentity.quote(scriptPath)} > ${identity.remoteBase}.sh",
-                "cat ${DaemonIdentity.quote(tokenFile.absolutePath)} > ${identity.remoteBase}.token",
-                "chmod 700 ${identity.remoteBase}.sh ${identity.remoteBase}.dex",
-                "chmod 600 ${identity.remoteBase}.token"
-            )
-            val failed = steps.firstNotNullOfOrNull { cmd -> ladb.execShell(cmd).takeIf { it.exitCode != 0 }?.let { "$cmd: ${it.stderr}" } }
-            tokenFile.delete()
-            if (failed != null) {
-                onProgress("Failed: $failed")
-                return@withContext false
-            }
-
-            onProgress("Starting daemon...")
-            val result = ladb.execShell("HAIL_FIREWALL_BASE=${DaemonIdentity.quote(identity.remoteBase)} HAIL_FIREWALL_PORT=${identity.port} /system/bin/sh ${identity.remoteBase}.sh 2>&1")
-            val scriptOutput = result.stdout
-            Log.d(TAG, "Daemon script output:\n$scriptOutput")
-            
-            if (scriptOutput.isNotEmpty()) {
-                onProgress("Script Output:\n$scriptOutput")
-            }
-
-            onProgress("Waiting for daemon to initialize...")
-            delay(2000)
-
-            val running = isDaemonRunning()
-            if (running) {
-                onProgress("Daemon is running!")
-                val pingResult = executeCommand("ping")
-                if (pingResult.trim() == "pong") {
-                    onProgress("Daemon verified and responding!")
-                } else {
-                    onProgress("Warning: Daemon running but ping failed: $pingResult")
+        lifecycleMutex.withLock {
+            try {
+                if (isDaemonRunning()) {
+                    onProgress("Existing authenticated daemon retained")
+                    return@withLock true
                 }
-            } else {
-                onProgress("Daemon failed to start.")
-                val logs = ladb.execShell("tail -20 ${identity.remoteBase}.log 2>/dev/null").stdout
-                if (logs.isNotEmpty()) {
-                    onProgress("Daemon logs:\n$logs")
+                if (endpointOccupied()) {
+                    onProgress("Unverified listening daemon retained [LADB_ENDPOINT_OCCUPIED]")
+                    return@withLock false
+                }
+                val ladb = LadbManager.getInstance(context)
+                if (!ladb.connect()) {
+                    onProgress("LADB not connected. Please pair first.")
+                    return@withLock false
+                }
+                // Start-only script; no credential rotation, forced stop, or live DEX overwrite.
+                val staged = AdbDaemonBootstrap(context).stageScript()
+                val result = ladb.execShell("sh ${DaemonIdentity.quote(staged)}")
+                // ADB shell's local exit status is not proof of remote startup.
+                var running = isDaemonRunning()
+                repeat(2) {
+                    if (!running) {
+                        delay(500)
+                        running = isDaemonRunning()
+                    }
+                }
+                onProgress(when {
+                    running -> "Daemon authenticated and responding"
+                    result.stdout.contains("HAIL_DAEMON_PRESENT") -> "Existing daemon retained; authentication could not be confirmed"
+                    result.stdout.contains("HAIL_DAEMON_LOCKED") -> "Daemon setup is already running or requires review"
+                    else -> "Daemon start not verified; existing state was not forcibly replaced"
+                })
+                running
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w(TAG, "Daemon start failed: ${failure.javaClass.simpleName}")
+                onProgress("Daemon setup failed [LADB_SETUP_FAILED]")
+                false
+            }
+        }
+    }
+
+    private fun endpointOccupied(): Boolean = try {
+        Socket().use { it.connect(InetSocketAddress("127.0.0.1", identity.port), 400) }
+        true
+    } catch (_: java.net.ConnectException) {
+        false
+    } catch (_: Exception) {
+        true // An uncertain endpoint must not be replaced.
+    }
+
+    /** Only an authenticated, lifecycle-aware daemon can accept idle shutdown. */
+    suspend fun stopDaemon(): String? = withContext(Dispatchers.IO) {
+        FirewallUtils.stateLock.withLock {
+            PerUidFirewall.withMutationLock {
+                lifecycleMutex.withLock {
+                    val recoveryPending = runCatching {
+                        val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+                        FirewallUtils.loadFirewallEnabled(prefs) || FreezeFirewall.tracked(context).isNotEmpty() ||
+                            PerUidFirewall.hasRecoveryState(context) || ForegroundTaskWatcher.isActive
+                    }.getOrDefault(true)
+                    when {
+                        recoveryPending -> "Firewall protection or recovery is pending; daemon retained [LADB_STOP_RECOVERY]"
+                        !DaemonProtocol.isCurrent(executeCommand(DaemonProtocol.INFO_COMMAND)) ->
+                            "Daemon lifecycle capability not verified; existing helper retained [LADB_STOP_LEGACY]"
+                        !DaemonProtocol.stopAccepted(executeCommand(DaemonProtocol.STOP_COMMAND)) ->
+                            "Daemon did not confirm idle shutdown; existing state retained [LADB_STOP_UNCONFIRMED]"
+                        else -> null
+                    }
                 }
             }
-            return@withContext running
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Installation failed", e)
-            onProgress("Error: ${e.message}")
-            return@withContext false
         }
     }
 
@@ -210,16 +214,4 @@ class PersistentDaemonManager(private val context: Context) {
         return@withContext logs.ifBlank { null }
     }
 
-    private fun copyAssetToCache(assetName: String, targetName: String = assetName): String {
-        val cacheDir = context.externalCacheDir ?: context.cacheDir
-        val outFile = File(cacheDir, "${identity.stem}-$targetName")
-        context.assets.open(assetName).use { input ->
-            FileOutputStream(outFile).use { output ->
-                input.copyTo(output)
-            }
-        }
-        outFile.setReadable(true, false)
-        outFile.setExecutable(true, false)
-        return outFile.absolutePath
-    }
 }
