@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hail_fw_operation_report_title">Firewall operation details</string>
+    <string name="hail_fw_copy_redacted_report">Copy redacted report</string>
+    <string name="hail_fw_operation_report_copied">Redacted firewall report copied</string>
+    <string name="hail_fw_operation_recovery_hint">Ownership records are present or could not be read. Do not force-stop or replace the helper to clear these records.</string>
+    <string name="hail_fw_restore_owned_rules">Restore Hail-owned rules</string>
+    <string name="hail_fw_restore_owned_rules_confirm">Restore only rules recorded as owned by Hail? The operation will be refused if manual or automatic protection, the backend, or foreground recovery state has changed.</string>
+    <string name="hail_fw_owned_restore_verified">Hail-owned firewall restoration verified</string>
+    <string name="hail_fw_operation_backend_setup">Backend setup</string>
+</resources>
