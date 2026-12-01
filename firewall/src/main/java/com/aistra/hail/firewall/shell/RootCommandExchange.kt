@@ -22,9 +22,14 @@ internal class RootCommandExchange(
             transportPoisoned = true
             return "Error: root helper command delivery is uncertain [ROOT_WRITE_UNCERTAIN]"
         }
-        val response = receive()
-        if (response != null) return response
+        // Set this before blocking: an interrupted/failed receive must leave the
+        // request outstanding, just like a timeout.
         awaitingLateReply = true
+        val response = receive()
+        if (response != null) {
+            awaitingLateReply = false
+            return response
+        }
         return "Error: root helper reply timed out; verify current state before retrying [ROOT_REPLY_PENDING]"
     }
 
