@@ -7,6 +7,7 @@ import android.util.Log
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.daemon.PersistentDaemonManager
+import com.aistra.hail.firewall.daemon.DaemonProtocol
 import com.aistra.hail.firewall.shell.RootUidFirewallSession
 import com.aistra.hail.firewall.shell.RootCommandExchange
 import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
@@ -450,10 +451,11 @@ object PerUidFirewall {
             val command = if (lease != null) "fw-uid-lease ${lease.task}|${lease.expiresAt}|${encode(chunk)}"
                 else "$DAEMON_BATCH_COMMAND ${encode(chunk)}"
             val response = send(command)
-            if (backend == "Root" && RootCommandExchange.isUncertain(response)) {
+            if ((backend == "Root" && RootCommandExchange.isUncertain(response)) ||
+                (backend == "Daemon" && DaemonProtocol.isUncertain(response))) {
                 // All records were journaled before dispatch; do not issue remaining writes
                 // while an earlier operation has an unknown outcome.
-                val detail = response ?: "Root helper outcome unavailable"
+                val detail = response ?: "$backend helper outcome unavailable"
                 repeat(rules.size - results.size) { results += RuleOutcome(false, detail) }
                 break
             }
