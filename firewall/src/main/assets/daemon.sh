@@ -23,13 +23,21 @@ if [ ! -f "$TOKEN_FILE" ]; then
     exit 1
 fi
 
-# The shell owns this daemon; only stop our exact process name, never a reused PID.
+# Start only: never kill an existing or unverified daemon.
 NAME="${BASE##*/}"
 PATTERN=$(printf '%s' "$NAME" | sed 's/\./\\./g')
-pkill -f -x "$PATTERN" 2>/dev/null || true
-sleep 1
-
-: > "$LOG_FILE"
+LOCK_DIR="$BASE.setup-lock"
+umask 077
+[ "$(id -u)" = "2000" ] || exit 1
+mkdir "$LOCK_DIR" 2>/dev/null || { echo HAIL_DAEMON_LOCKED; exit 1; }
+trap 'rmdir "$LOCK_DIR" 2>/dev/null' EXIT
+pgrep -f -x "$PATTERN" >/dev/null 2>&1
+case "$?" in
+    0) echo HAIL_DAEMON_PRESENT; exit 0 ;;
+    1) ;;
+    *) echo HAIL_DAEMON_PROCESS_UNKNOWN; exit 1 ;;
+esac
+touch "$LOG_FILE" || exit 1
 
 echo "Starting app_process..."
 nohup env CLASSPATH="$DEX_PATH" /system/bin/app_process /system/bin --nice-name="${BASE##*/}" \
@@ -44,12 +52,10 @@ sleep 2
 
 if [ -d "/proc/$PID" ]; then
     echo "SUCCESS: Daemon process is running"
-    echo "=== Initial log output ==="
-    head -10 "$LOG_FILE"
+    echo HAIL_DAEMON_START_ACCEPTED
     exit 0
 else
     echo "FAILED: Daemon process died"
-    echo "=== Error log ==="
-    cat "$LOG_FILE"
+    echo HAIL_DAEMON_START_FAILED
     exit 1
 fi

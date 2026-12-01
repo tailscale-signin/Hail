@@ -25,24 +25,20 @@ object RootUidFirewallSession {
 
     suspend fun execute(dexPath: String, command: String): String? = withContext(Dispatchers.IO) {
         lock.withLock {
-            val active = session?.takeIf { it.isAlive } ?: open(dexPath)?.also { session = it }
-            if (active == null) return@withLock null
-
-            val response = active.execute(command)
-            if (response != null) return@withLock response
-
-            active.close()
-            session = null
-            val replacement = open(dexPath) ?: return@withLock null
-            session = replacement
-            replacement.execute(command)
+            val existing = session?.takeIf { it.isAlive }
+            // Do not terminate an old live helper solely because a new asset is available.
+            if (existing != null && existing.dexPath != dexPath) {
+                return@withLock "Error: live root helper differs from bundled asset; finish recovery first [ROOT_HELPER_VERSION]"
+            }
+            val active = existing ?: Session.open(dexPath)?.also { session = it }
+            if (active == null) {
+                Log.w(TAG, "root uid helper did not report READY within ${OPEN_TIMEOUT_MS}ms")
+                return@withLock "Error: root helper failed to start [ROOT_HELPER_START]"
+            }
+            // One dispatch only. The ownership journal and next fresh read govern recovery.
+            active.execute(command)
         }
     }
-
-    private fun open(dexPath: String): Session? =
-        Session.open(dexPath) ?: Session.open(dexPath).also {
-            if (it == null) Log.w(TAG, "root uid helper did not report READY within ${OPEN_TIMEOUT_MS}ms")
-        }
 
     fun shutdown() {
         session?.close()
@@ -50,23 +46,23 @@ object RootUidFirewallSession {
     }
 
     private class Session(
+        val dexPath: String,
         private val process: Process,
         private val stdin: BufferedWriter,
         private val output: LinkedBlockingQueue<String>
     ) {
         val isAlive: Boolean get() = process.isAlive
 
-        fun execute(command: String): String? {
-            output.clear()
-            try {
+        private val exchange = RootCommandExchange(
+            send = { command ->
                 stdin.write(command)
                 stdin.write('\n'.code)
                 stdin.flush()
-            } catch (_: Exception) {
-                return null
-            }
-            return poll()
-        }
+            },
+            receive = { poll() }
+        )
+
+        fun execute(command: String): String = exchange.execute(command)
 
         fun close() {
             try {
@@ -79,11 +75,11 @@ object RootUidFirewallSession {
         }
 
         private fun poll(timeoutMs: Long = COMMAND_TIMEOUT_MS): String? {
-            val deadline = System.currentTimeMillis() + timeoutMs
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             while (true) {
-                val remaining = deadline - System.currentTimeMillis()
+                val remaining = deadline - System.nanoTime()
                 if (remaining <= 0) return null
-                output.poll(remaining.coerceAtMost(500L), TimeUnit.MILLISECONDS)?.let { return it }
+                output.poll(remaining.coerceAtMost(TimeUnit.MILLISECONDS.toNanos(500L)), TimeUnit.NANOSECONDS)?.let { return it }
                 if (!process.isAlive) return null
             }
         }
@@ -93,10 +89,11 @@ object RootUidFirewallSession {
                 return try {
                     val process = ProcessBuilder("su").start()
                     val output = LinkedBlockingQueue<String>()
-                    val errors = LinkedBlockingQueue<String>()
                     pump(process.inputStream.bufferedReader(), output)
-                    pump(process.errorStream.bufferedReader(), errors)
+                    // Drain stderr without retaining unbounded, potentially sensitive text.
+                    pump(process.errorStream.bufferedReader(), null)
                     val session = Session(
+                        dexPath,
                         process,
                         BufferedWriter(OutputStreamWriter(process.outputStream)),
                         output
@@ -117,10 +114,10 @@ object RootUidFirewallSession {
                 }
             }
 
-            private fun pump(reader: BufferedReader, output: LinkedBlockingQueue<String>) {
+            private fun pump(reader: BufferedReader, output: LinkedBlockingQueue<String>?) {
                 Thread {
                     try {
-                        reader.forEachLine { output.put(it) }
+                        reader.forEachLine { output?.put(it) }
                     } catch (_: Exception) {
                     }
                 }.apply {

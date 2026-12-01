@@ -42,4 +42,46 @@ class FirewallSnapshotTest {
     @Test fun emptyCompleteMapIsDifferentFromMissingMap() {
         assertEquals("OK 0", SystemDaemon.normalizeTrafficSnapshot(dump("", configuration = 0), 35))
     }
+
+    @Test fun textualPermissionAndTimeoutNeverLookLikeEmptyMap() {
+        val denied = SystemDaemon.normalizeTrafficSnapshot(
+            "Permission Denial: can't dump ConnectivityService from uid=12345", 36)
+        assertTrue(denied.contains("[SNAPSHOT_PERMISSION]"))
+        assertFalse(denied.contains("12345"))
+        val timeout = SystemDaemon.normalizeTrafficSnapshot(
+            dump("", configuration = 0) + "\n*** SERVICE 'connectivity' DUMP TIMEOUT (5s) ***", 36)
+        // Different dumpsys versions spell the timeout marker differently.
+        assertTrue(timeout.contains("[SNAPSHOT_TIMEOUT]"))
+    }
+
+    @Test fun ambiguousAndMixedMapSectionsAreRefused() {
+        val complete = dump("10001 OEM_DENY_3_MATCH")
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(complete + "\n" + complete, 36).startsWith("Error"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(
+            complete.replace("sUidPermissionMap:", "mUidPermissionMap:"), 36).startsWith("Error"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(
+            dump("10001 DOZABLE_MATCH\n10001 OEM_DENY_3_MATCH"), 36).contains("[SNAPSHOT_MAP_CHANGED]"))
+    }
+
+    @Test fun exactFlagsAndInterfaceSuffixesAreHandled() {
+        val valid = dump("10001 IIF_MATCH OEM_DENY_3_MATCH 7\n10002 NO_MATCH")
+        assertEquals("OK 1;9:10001", SystemDaemon.normalizeTrafficSnapshot(valid, 36))
+        assertEquals("OK 1;9:10001", SystemDaemon.normalizeTrafficSnapshot(
+            dump("10001 IIF_MATCH OEM_DENY_3_MATCH wlan0", native = true), 33))
+        for (row in listOf("10001 Unknown match: 32768", "10001 OEM_DENY_3_MATCH_FAKE",
+            "10001 UNRECOGNIZED_MATCH", "10001 NO_MATCH OEM_DENY_3_MATCH")) {
+            assertTrue(row, SystemDaemon.normalizeTrafficSnapshot(dump(row), 36).startsWith("Error"))
+        }
+    }
+
+    @Test fun mapReadFailureIsDifferentFromMissingMap() {
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(
+            dump("Map dump end with error: permission denied"), 36).contains("[SNAPSHOT_PERMISSION]"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(
+            dump("Entry is deleted while dumping, iterating from first entry"), 36).contains("[SNAPSHOT_MAP_CHANGED]"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(
+            "current ownerMatch configuration: 0\nsUidOwnerMap:", 36).contains("[SNAPSHOT_MAP_MISSING]"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(
+            "Failed to read ownerMatch configuration: denied", 36).contains("[SNAPSHOT_CONFIG_READ]"))
+    }
 }

@@ -12,10 +12,12 @@ class DaemonIdentity(context: Context) {
     val port = 20_000 + app.applicationInfo.uid % 30_000
     private val credential = File(app.noBackupFilesDir, "hail-firewall-daemon-token")
 
-    fun token(): String = synchronized(lock) {
+    private fun readToken(): String? =
         credential.takeIf(File::isFile)?.readText()?.trim()?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
-            ?: newToken()
-    }
+
+    fun existingToken(): String? = synchronized(lock) { readToken() }
+
+    fun token(): String = synchronized(lock) { readToken() ?: newToken() }
 
     fun rotateToken(): String = synchronized(lock) { newToken() }
 

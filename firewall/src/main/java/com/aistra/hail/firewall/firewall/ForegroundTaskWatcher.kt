@@ -40,7 +40,7 @@ object ForegroundTaskWatcher {
         val working = WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))
         val started = try {
             when (working) {
-                WorkingMode.SHIZUKU, WorkingMode.VPN -> startShizuku(currentTask)
+                WorkingMode.SHIZUKU, WorkingMode.VPN -> startShizuku(context, currentTask)
                 WorkingMode.LADB -> startDaemon(context, currentTask)
                 WorkingMode.ROOT -> RootForegroundWatchSession.start(
                     PerUidFirewall.extractHelperDex(context).absolutePath
@@ -81,9 +81,9 @@ object ForegroundTaskWatcher {
         }
     }
 
-    private suspend fun startShizuku(onTask: (String) -> Unit): Boolean {
+    private suspend fun startShizuku(context: Context, onTask: (String) -> Unit): Boolean {
         if (!Shizuku.pingBinder()) return false
-        val service = ShizukuUserServiceManager.obtain() ?: return false
+        val service = ShizukuUserServiceManager.obtain(context) ?: return false
         val listener = object : IShizuWallForegroundListener.Stub() {
             override fun onForegroundTask(task: String?) {
                 dispatch(task, onTask)

@@ -13,6 +13,8 @@ expected = {
     ("FirewallTabTest", "notificationEntryOpensTheFirewallTabAndAddsNoSecondLauncher"),
     ("FirewallNetworkTest", "firewallBlocksTrafficWithoutFreezingAndExpiresTemporaryAccess"),
     ("FirewallNetworkTest", "foregroundAccessFollowsTheVisibleAppAndReblocksOnLock"),
+    ("FirewallNetworkTest", "freezingOwnsOnlyTheAutomaticRuleAndThawPreservesManualRules"),
+    ("FirewallNetworkTest", "failedActivationRestoresOnlyJournalOwnedRules"),
     ("FirewallWidgetEntryTest", "widgetConfigurationIsExportedOnlyThroughHostAuthentication"),
     ("FirewallWidgetEntryTest", "unboundWidgetIdsCannotReachConfiguration"),
     ("FirewallWidgetEntryTest", "validWidgetStillRequiresHostAuthentication"),

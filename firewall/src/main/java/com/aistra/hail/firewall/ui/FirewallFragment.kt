@@ -126,6 +126,7 @@ import com.aistra.hail.firewall.repo.FirewallStateRepository
 import com.aistra.hail.firewall.daemon.PersistentDaemonManager
 import com.aistra.hail.firewall.BuildConfig
 import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.FirewallOperationReceipt
 import com.aistra.hail.firewall.utils.UpdateChecker
 import com.aistra.hail.firewall.utils.WhitelistFilter
 import kotlinx.coroutines.Dispatchers
@@ -302,7 +303,6 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private var suppressToggleListener = false
     private val activeFirewallPackages = mutableSetOf<String>()
-    private val lastOperationErrorDetails = mutableMapOf<String, String>()
     private enum class Category { NONE, FAVORITES, SYSTEM, SELECTED, UNSELECTED, USER, PROFILE }
     private var currentCategory: Category = Category.NONE
     private var currentProfileUserId: Int = -1
@@ -2258,22 +2258,66 @@ class FirewallFragment : FirewallFragmentHost() {
         }
     }
 
-    private suspend fun showOperationResult(result: FirewallOperations.Result) {
+    private suspend fun showOperationResult(result: FirewallOperationReceipt) {
         val owner = viewLifecycleOwnerLiveData.value ?: return
         if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return
-        lastOperationErrorDetails.clear()
-        lastOperationErrorDetails.putAll(result.errors)
-        if (!result.success && lastOperationErrorDetails.isEmpty()) {
-            lastOperationErrorDetails["_firewall"] = firewallContext.getString(R.string.hail_fw_firewall_rule_change_failed)
+        if (result.success && result.errors.isEmpty()) return
+        if (sharedPreferences.getBoolean(KEY_SKIP_ERROR_DIALOG, false) && !result.canRecover) {
+            val categories = com.aistra.hail.firewall.utils.FirewallFailureCategories.of(result.errors.values)
+            Toast.makeText(firewallContext, categories.joinToString(", ").take(180), Toast.LENGTH_LONG).show()
+            return
         }
-        if (lastOperationErrorDetails.isNotEmpty() &&
-            !sharedPreferences.getBoolean(KEY_SKIP_ERROR_DIALOG, false)) {
-            val keys = lastOperationErrorDetails.keys.toList()
-            if (!maybeShowLadbDaemonRecoveryDialog(keys, lastOperationErrorDetails)) {
-                if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return
-                showOperationErrorsDialog(keys, lastOperationErrorDetails)
+        val failedApps = appList.filter { it.key in result.errors.keys }
+        if (result.canRecover || failedApps.isEmpty() || result.errors.keys.any { it.startsWith("_") }) {
+            showOperationReport(result)
+        } else {
+            showOperationErrorsDialog(result)
+        }
+    }
+
+    private fun copyOperationReport(result: FirewallOperationReceipt) {
+        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Hail firewall diagnostic", result.diagnosticSummary()))
+        Toast.makeText(firewallContext, R.string.hail_fw_operation_report_copied, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showOperationReport(result: FirewallOperationReceipt) {
+        val message = buildString {
+            append(result.diagnosticSummary())
+            // Keep actual backend errors visible locally; exported text is strictly allowlisted.
+            val detail = result.errors.values.filter { it.isNotBlank() }.distinct().joinToString("\n\n")
+            if (detail.isNotEmpty()) append("\n\n").append(detail.take(1800))
+            if (result.recoveryRecords) append("\n\n").append(getString(R.string.hail_fw_operation_recovery_hint))
+        }
+        val builder = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
+            .setTitle(R.string.hail_fw_operation_report_title)
+            .setMessage(message)
+            .setNeutralButton(R.string.hail_fw_copy_redacted_report) { _, _ -> copyOperationReport(result) }
+            .setNegativeButton(android.R.string.ok, null)
+        if (result.canRecover) {
+            builder.setPositiveButton(R.string.hail_fw_restore_owned_rules) { _, _ ->
+                FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
+                    .setTitle(R.string.hail_fw_restore_owned_rules)
+                    .setMessage(R.string.hail_fw_restore_owned_rules_confirm)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        val operation = FirewallOperations.recover(requireContext(), result.backend)
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            val restored = operation.await()
+                            isFirewallEnabled = loadFirewallEnabled()
+                            activeFirewallPackages.clear()
+                            activeFirewallPackages.addAll(loadActivePackages())
+                            setToggleChecked(isFirewallEnabled)
+                            if (restored.success && restored.errors.isEmpty()) {
+                                Toast.makeText(firewallContext, R.string.hail_fw_owned_restore_verified, Toast.LENGTH_SHORT).show()
+                            } else showOperationResult(restored)
+                        }
+                    }.show()
             }
+        } else if (result.errors.containsKey("_backend")) {
+            builder.setPositiveButton(R.string.hail_fw_operation_backend_setup) { _, _ -> openBackendSetup() }
         }
+        builder.show()
     }
 
     private suspend fun warnIfForegroundDetectionUnavailable() {
@@ -2486,10 +2530,12 @@ class FirewallFragment : FirewallFragmentHost() {
         }
     }
 
-    private fun showOperationErrorsDialog(failedPackages: List<String>, errorDetails: Map<String, String> = emptyMap()) {
+    private fun showOperationErrorsDialog(result: FirewallOperationReceipt) {
+        val errorDetails = result.errors
+        val failedPackages = errorDetails.keys.toList()
         val failedApps = appList.filter { it.key in failedPackages }
         if (failedApps.isEmpty()) {
-            showGeneralOperationError(errorDetails)
+            showOperationReport(result)
             return
         }
 
@@ -2498,7 +2544,7 @@ class FirewallFragment : FirewallFragmentHost() {
                 .setTitle(R.string.hail_fw_device_unsupported_title)
                 .setMessage(R.string.hail_fw_device_unsupported_message)
                 .setPositiveButton(R.string.hail_fw_ok, null)
-                .setNeutralButton(R.string.hail_fw_details) { _, _ -> showErrorDetailsDialog(failedPackages, errorDetails) }
+                .setNeutralButton(R.string.hail_fw_details) { _, _ -> showErrorDetailsDialog(result) }
                 .show()
             return
         }
@@ -2519,7 +2565,7 @@ class FirewallFragment : FirewallFragmentHost() {
             errorDetails.containsKey("_daemon_log")
         if (hasDetails) {
             builder.setNeutralButton(firewallContext.getString(R.string.hail_fw_details)) { _, _ ->
-                showErrorDetailsDialog(failedPackages, errorDetails)
+                showErrorDetailsDialog(result)
             }
         }
         val dialog = builder.create()
@@ -2541,142 +2587,11 @@ class FirewallFragment : FirewallFragmentHost() {
         dialog.show()
     }
 
-    private fun showGeneralOperationError(errorDetails: Map<String, String>) {
-        val message = buildString {
-            append(firewallContext.getString(R.string.hail_fw_firewall_rule_change_failed))
-            val details = errorDetails.values.filter { it.isNotBlank() }.distinct().joinToString("\n\n")
-            if (details.isNotEmpty()) append("\n\n").append(details.take(4000))
-        }
-        FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
-            .setTitle(R.string.hail_fw_details)
-            .setMessage(message)
-            .setPositiveButton(android.R.string.ok, null)
-            .show()
-    }
-
-    private suspend fun maybeShowLadbDaemonRecoveryDialog(
-        failedPackages: List<String>,
-        errorDetails: MutableMap<String, String>
-    ): Boolean {
-        val owner = viewLifecycleOwnerLiveData.value ?: return false
-        if (sharedPreferences.getString(KEY_WORKING_MODE, null) != WorkingMode.LADB.name) return false
-        val daemonLogs = loadRecentDaemonLogsForDiagnostics()
-        if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return false
-        if (!daemonLogs.isNullOrBlank()) {
-            errorDetails["_daemon_log"] = daemonLogs
-        }
-
-        if (!hasLadbDaemonRecoveryError(errorDetails, daemonLogs)) {
-            return false
-        }
-
-        val diagnosis = buildLadbDaemonRecoveryMessage(errorDetails, daemonLogs)
-
-        val builder = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
-            .setTitle(R.string.hail_fw_ladb_daemon_restart_required_title)
-            .setMessage(diagnosis)
-            .setPositiveButton(R.string.hail_fw_open_ladb_setup) { _, _ ->
-                try {
-                    startActivity(Intent(firewallContext, com.aistra.hail.firewall.LadbSetupActivity::class.java))
-                } catch (_: Exception) {
-                }
-            }
-            .setNegativeButton(R.string.hail_fw_cancel, null)
-
-        if (failedPackages.isNotEmpty()) {
-            builder.setNeutralButton(R.string.hail_fw_details) { _, _ ->
-                showErrorDetailsDialog(failedPackages, errorDetails)
-            }
-        }
-
-        builder.show()
-        return true
-    }
-
-    private fun hasLadbDaemonRecoveryError(errorDetails: Map<String, String>, daemonLogs: String?): Boolean {
-        val combined = buildList {
-            addAll(errorDetails.values)
-            if (!daemonLogs.isNullOrBlank()) add(daemonLogs)
-        }
-
-        return combined.any { error ->
-            val normalizedError = error.lowercase()
-            normalizedError.contains("unauthorized") ||
-                normalizedError.contains("failed to authorizate daemon") ||
-                normalizedError.contains("daemon not responding") ||
-                normalizedError.contains("daemon not responing") ||
-                normalizedError.contains("token file") ||
-                normalizedError.contains("token")
-        }
-    }
-
-    private suspend fun loadRecentDaemonLogsForDiagnostics(): String? {
-        return try {
-            com.aistra.hail.firewall.daemon.PersistentDaemonManager(firewallContext).readRecentDaemonLogs(20)
-                ?.lineSequence()
-                ?.filter { it.isNotBlank() }
-                ?.toList()
-                ?.takeLast(2)
-                ?.joinToString("\n")
-                ?.trim()
-                ?.ifBlank { null }
-        } catch (canceled: CancellationException) {
-            throw canceled
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun buildLadbDaemonRecoveryMessage(errorDetails: Map<String, String>, daemonLogs: String?): String {
-        val reasons = linkedSetOf<String>()
-        val combined = buildList {
-            addAll(errorDetails.values)
-            if (!daemonLogs.isNullOrBlank()) add(daemonLogs)
-        }
-
-        combined.forEach { error ->
-            val normalizedError = error.lowercase()
-            when {
-                normalizedError.contains("unauthorized") ||
-                    normalizedError.contains("failed to authorizate daemon") -> {
-                    reasons.add(firewallContext.getString(R.string.hail_fw_ladb_daemon_restart_reason_auth))
-                }
-
-                normalizedError.contains("daemon not responding") ||
-                    normalizedError.contains("daemon not responing") ||
-                    normalizedError.contains("timeout") ||
-                    normalizedError.contains("connection refused") -> {
-                    reasons.add(firewallContext.getString(R.string.hail_fw_ladb_daemon_restart_reason_unresponsive))
-                }
-
-                normalizedError.contains("token file") || normalizedError.contains("token") -> {
-                    reasons.add(firewallContext.getString(R.string.hail_fw_ladb_daemon_restart_reason_token))
-                }
-            }
-        }
-
-        val builder = StringBuilder(firewallContext.getString(R.string.hail_fw_ladb_daemon_restart_required_message))
-        if (reasons.isNotEmpty()) {
-            builder.append("\n\n")
-            builder.append(firewallContext.getString(R.string.hail_fw_ladb_daemon_restart_reason_prefix))
-            builder.append("\n")
-            builder.append(reasons.joinToString("\n") { "- $it" })
-        }
-
-        if (!daemonLogs.isNullOrBlank()) {
-            builder.append("\n\n")
-            builder.append(firewallContext.getString(R.string.hail_fw_ladb_daemon_restart_log_prefix))
-            builder.append("\n")
-            builder.append(daemonLogs)
-        }
-
-        return builder.toString()
-    }
-
-    private fun showErrorDetailsDialog(failedPackages: List<String>, errorDetails: Map<String, String> = emptyMap()) {
-        val failedApps = appList.filter { it.key in failedPackages }
+    private fun showErrorDetailsDialog(result: FirewallOperationReceipt) {
+        val errorDetails = result.errors
+        val failedApps = appList.filter { it.key in errorDetails.keys }
         if (failedApps.isEmpty()) {
-            showGeneralOperationError(errorDetails)
+            showOperationReport(result)
             return
         }
 
@@ -2709,21 +2624,8 @@ class FirewallFragment : FirewallFragmentHost() {
         recyclerView.layoutManager = LinearLayoutManager(firewallContext)
         recyclerView.adapter = ErrorDetailsAdapter(list)
 
-        btnCopy.setOnClickListener {
-            val sb = StringBuilder()
-            for (entry in list) {
-                sb.append(entry.appName)
-                sb.append(" (")
-                sb.append(entry.packageName)
-                sb.append("):\n")
-                sb.append(entry.errorText)
-                sb.append("\n\n")
-            }
-            val cm = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            val clip = android.content.ClipData.newPlainText("error_details", sb.toString())
-            cm.setPrimaryClip(clip)
-            Toast.makeText(firewallContext, firewallContext.getString(R.string.hail_fw_copy) + "!", Toast.LENGTH_SHORT).show()
-        }
+        btnCopy.setText(R.string.hail_fw_copy_redacted_report)
+        btnCopy.setOnClickListener { copyOperationReport(result) }
 
         btnClose.setOnClickListener { dialog.dismiss() }
 
