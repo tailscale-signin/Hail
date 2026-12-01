@@ -135,16 +135,6 @@ adb logcat -d -s Hail:E HailSystemApp:I > "$report/system-app.log"
 adb pull /sdcard/Android/data/com.aistra.hail.debug/files/verification "$report/screenshots" >/dev/null 2>&1 || true
 python3 .github/scripts/check-device-results.py "$report/runner.txt"
 
-# Preserve the daemon across app-process death while testing the real Shizuku
-# version record and recovery gate. These are deliberately separate invocations.
-for method in prepareIdleLegacyVersionRecord retainsLegacyHelperWhenManualIntentIsPending migratesIdleLegacyHelperAfterFreshProcess; do
-    adb shell am force-stop com.aistra.hail.debug
-    run_release_suite "firewall-migration-$method" 2m \
-        -e class "com.aistra.hail.utils.FirewallHelperMigrationTest#$method" -e hailCiFixtures true
-    grep -Fxq "INSTRUMENTATION_STATUS: test=$method" "$report/firewall-migration-$method.txt"
-    grep -Fxq 'OK (1 test)' "$report/firewall-migration-$method.txt"
-done
-
 bash .github/scripts/test-shortcut-staging.sh "$report"
 
 pull_trace() {

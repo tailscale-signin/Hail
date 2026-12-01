@@ -6,8 +6,16 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import com.aistra.hail.ui.main.MainActivity
+import java.util.regex.Pattern
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.shizuku.IShizuWallUserService
@@ -42,12 +50,25 @@ class FirewallHelperMigrationTest {
         instrumentation.uiAutomation.executeShellCommand(command)
     ).bufferedReader().use { it.readText().trim() }
 
-    private suspend fun requireDisposableIdleFixture() {
+    private suspend fun requireDisposableIdleFixture(allowInitialConsent: Boolean = false) {
         check(InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
         check(context.packageName == "com.aistra.hail.debug")
         check(shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
         withTimeout(15_000) {
             while (!Shizuku.pingBinder()) delay(100)
+        }
+        // A clean migration emulator has not yet run the system-app consent tests.
+        // Grant only through the ordinary Shizuku UI, and only in the seed scenario.
+        if (allowInitialConsent && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                Shizuku.requestPermission(9148)
+                val device = UiDevice.getInstance(instrumentation)
+                requireNotNull(device.wait(Until.findObject(By.pkg("moe.shizuku.privileged.api")
+                    .text(Pattern.compile("Allow all the time", Pattern.CASE_INSENSITIVE))), 12_000)).click()
+                withTimeout(12_000) {
+                    while (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) delay(100)
+                }
+            }
         }
         assertEquals(PackageManager.PERMISSION_GRANTED, Shizuku.checkSelfPermission())
         assertEquals(2000, Shizuku.getUid())
@@ -77,20 +98,23 @@ class FirewallHelperMigrationTest {
             override fun onServiceDisconnected(name: ComponentName?) = Unit
         }
         try {
-            val observed = if (create) {
-                Shizuku.bindUserService(args, connection)
-                version
-            } else Shizuku.peekUserService(args, connection)
+            // Shizuku dispatches connection callbacks on the main looper.
+            val observed = withContext(Dispatchers.Main) {
+                if (create) {
+                    Shizuku.bindUserService(args, connection)
+                    version
+                } else Shizuku.peekUserService(args, connection)
+            }
             if (observed == -1) return null
             assertTrue("Unexpected helper version response", observed >= 0)
             return Observed(observed, withTimeout(15_000) { ready.await() })
         } finally {
-            Shizuku.unbindUserService(args, connection, false)
+            withContext(Dispatchers.Main) { Shizuku.unbindUserService(args, connection, false) }
         }
     }
 
     @Test fun prepareIdleLegacyVersionRecord() = runBlocking {
-        requireDisposableIdleFixture()
+        requireDisposableIdleFixture(allowInitialConsent = true)
         // This is only the fixture helper. Never replace unknown revisions or a
         // helper with a live journal, manual intent, automatic owners or leases.
         val previous = connect(currentVersion, create = false)
