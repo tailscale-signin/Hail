@@ -1,36 +1,40 @@
 package com.aistra.hail.firewall.shizuku
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.ServiceConnection
-import android.os.IBinder
 import android.content.pm.PackageManager
+import android.os.IBinder
 import android.util.Log
 import com.aistra.hail.firewall.BuildConfig
-import kotlin.coroutines.resume
-import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.suspendCancellableCoroutine
+import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
+import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.FreezeFirewall
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.CopyOnWriteArrayList
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 
 object ShizukuUserServiceManager {
-
     private const val TAG = "ShizukuUserService"
     private const val BIND_TIMEOUT_MS = 10_000L
-
-    private const val SERVICE_REVISION = 7
-    private val SERVICE_VERSION = BuildConfig.VERSION_CODE * 100 + SERVICE_REVISION
 
     private val lock = Mutex()
 
     @Volatile
     private var service: IShizuWallUserService? = null
+
+    @Volatile
+    private var everExposed = false
 
     private val generation = AtomicLong()
     private val previousServices = CopyOnWriteArrayList<IShizuWallUserService>()
@@ -38,13 +42,12 @@ object ShizukuUserServiceManager {
     val availability: StateFlow<Boolean> = _availability
 
     init {
-        // No service is cached on first access. A sticky callback can be posted to main
-        // after an off-main obtain() has already started binding, invalidating that bind
-        // even though the Shizuku server has not changed. Only later arrivals invalidate.
+        // Non-sticky: the initial registration must not invalidate an ongoing bind.
         Shizuku.addBinderReceivedListener { invalidate() }
         Shizuku.addBinderDeadListener { invalidate() }
     }
 
+    @Synchronized
     private fun invalidate() {
         service?.let { previousServices.addIfAbsent(it) }
         service = null
@@ -53,49 +56,113 @@ object ShizukuUserServiceManager {
         generation.incrementAndGet()
     }
 
-    private val args by lazy {
-        Shizuku.UserServiceArgs(
-            ComponentName(BuildConfig.APPLICATION_ID, ShizuWallUserService::class.java.name)
-        )
-            .daemon(true)
-            .processNameSuffix("uidfw")
-            .debuggable(BuildConfig.DEBUG)
-            .version(SERVICE_VERSION)
-    }
+    private fun args(version: Int) = Shizuku.UserServiceArgs(
+        ComponentName(BuildConfig.APPLICATION_ID, ShizuWallUserService::class.java.name)
+    ).daemon(true).processNameSuffix("uidfw").debuggable(BuildConfig.DEBUG).version(version)
 
-    suspend fun obtain(): IShizuWallUserService? = try {
-        obtainForFirewall()
-    } catch (cancelled: java.util.concurrent.CancellationException) {
+    private data class Bound(
+        val helper: IShizuWallUserService,
+        val version: Int,
+        val args: Shizuku.UserServiceArgs,
+        val connection: ServiceConnection
+    )
+
+    suspend fun obtain(context: Context? = null): IShizuWallUserService? = try {
+        obtainForFirewall(context)
+    } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: IllegalStateException) {
+    } catch (_: Exception) {
         null
     }
 
-    /** Return the reason to this caller without bypassing pending helper lease restoration. */
-    internal suspend fun obtainForFirewall(): IShizuWallUserService {
+    /** The old service is probed without creating or replacing it. */
+    internal suspend fun obtainForFirewall(context: Context? = null): IShizuWallUserService = lock.withLock {
         if (!authorized()) {
             _availability.value = false
             error("Shizuku binder or permission is unavailable")
         }
-        if (previousServices.isEmpty()) alive()?.let { _availability.value = true; return it }
-        return lock.withLock {
-            val bound = alive() ?: bind()?.also { service = it }
-            if (bound == null) {
-                _availability.value = false
-                error("Shizuku user service could not bind or was invalidated")
+        try {
+            val expected = generation.get()
+            val cached = alive()
+            if (cached != null) {
+                check(retirePreviousLeases(cached)) { "Previous helper foreground restoration is pending; new writes are paused" }
+                return@withLock publish(cached, expected)
             }
-            val ready = retirePreviousLeases(bound)
-            _availability.value = ready
-            check(ready) { "Previous helper foreground restoration is pending; new writes are paused" }
-            bound
+
+            // Version replacement in bindUserService can destroy the old service.
+            // Before API 12 there is no non-creating probe; refuse rather than guess.
+            check(Shizuku.getVersion() >= 12) { "Shizuku 12 or newer is required for safe helper discovery [SHIZUKU_SERVER_TOO_OLD]" }
+            val observed = connect(expected, peekOnly = true)
+            check(retirePreviousLeases(observed?.helper)) {
+                "Previous helper foreground restoration is pending; new writes are paused"
+            }
+            val selected = if (observed == null) {
+                checkGeneration(expected)
+                checkNotNull(connect(expected, peekOnly = false))
+            } else if (HelperMigrationPolicy.mayReplace(observed.version, recoveryPending(context), everExposed)) {
+                // No helper has yet been exposed to callers in this app process.
+                // Confirm old foreground leases and watcher shutdown, then recheck
+                // durable state before requesting a version change.
+                check(observed.helper.finishForegroundLeases() == "OK") {
+                    "Legacy Shizuku helper restoration is pending [SHIZUKU_MIGRATION_RECOVERY]"
+                }
+                observed.helper.stopForegroundWatch()
+                checkGeneration(expected)
+                if (recoveryPending(context)) {
+                    Log.w(TAG, "Legacy Shizuku helper retained for recovery [SHIZUKU_MIGRATION_DEFERRED]")
+                    observed
+                } else {
+                    // false detaches the callback; it does not kill the remote helper.
+                    Shizuku.unbindUserService(observed.args, observed.connection, false)
+                    checkGeneration(expected)
+                    checkNotNull(connect(expected, peekOnly = false))
+                }
+            } else {
+                if (observed.version != HelperMigrationPolicy.CURRENT_VERSION) {
+                    Log.w(TAG, "Existing Shizuku helper retained without replacement [SHIZUKU_MIGRATION_DEFERRED]")
+                }
+                observed
+            }
+            publish(selected.helper, expected)
+        } catch (cancelled: CancellationException) {
+            _availability.value = false
+            throw cancelled
+        } catch (failure: Exception) {
+            _availability.value = false
+            throw failure
         }
     }
 
+    private fun recoveryPending(context: Context?): Boolean {
+        if (context == null) return true
+        return runCatching {
+            val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+            FirewallUtils.loadFirewallEnabled(prefs) || FreezeFirewall.tracked(context).isNotEmpty() ||
+                PerUidFirewall.hasRecoveryState(context) || ForegroundTaskWatcher.isActive
+        }.getOrDefault(true)
+    }
+
+    private fun checkGeneration(expected: Long) {
+        check(generation.get() == expected && authorized()) {
+            "Shizuku server changed during helper binding [SHIZUKU_BIND_INVALIDATED]"
+        }
+    }
+
+    @Synchronized
+    private fun publish(helper: IShizuWallUserService, expected: Long): IShizuWallUserService {
+        checkGeneration(expected)
+        check(helper.asBinder().pingBinder()) { "Shizuku helper disconnected [SHIZUKU_BIND_INVALIDATED]" }
+        service = helper
+        everExposed = true
+        _availability.value = true
+        return helper
+    }
+
     /** A replacement Shizuku server must not strand a still-live older helper lease. */
-    private fun retirePreviousLeases(current: IShizuWallUserService): Boolean {
+    private fun retirePreviousLeases(current: IShizuWallUserService?): Boolean {
         for (previous in previousServices.toList()) {
             val binder = previous.asBinder()
-            if (binder == current.asBinder() || !runCatching { binder.pingBinder() }.getOrDefault(false)) {
+            if (binder == current?.asBinder() || !runCatching { binder.pingBinder() }.getOrDefault(false)) {
                 previousServices.remove(previous)
                 continue
             }
@@ -119,67 +186,56 @@ object ShizukuUserServiceManager {
         Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     }.getOrDefault(false)
 
-    private suspend fun bind(): IShizuWallUserService? {
-        val expectedGeneration = generation.get()
-        var continuation: CancellableContinuation<IShizuWallUserService?>? = null
-        var connectedService: IShizuWallUserService? = null
-        val bindFailure = java.util.concurrent.atomic.AtomicReference<Exception?>()
+    private suspend fun connect(expected: Long, peekOnly: Boolean): Bound? {
+        checkGeneration(expected)
+        val args = args(HelperMigrationPolicy.CURRENT_VERSION)
+        val deferred = CompletableDeferred<IShizuWallUserService?>()
+        val connected = AtomicReference<IShizuWallUserService?>()
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                if (generation.get() != expectedGeneration || continuation?.isActive != true || !authorized()) return
-                val bound = binder
-                    ?.takeIf { runCatching { it.pingBinder() }.getOrDefault(false) }
+                if (generation.get() != expected || !deferred.isActive || !authorized()) return
+                val helper = binder?.takeIf { runCatching { it.pingBinder() }.getOrDefault(false) }
                     ?.let { IShizuWallUserService.Stub.asInterface(it) }
-                if (bound != null) {
-                    try {
-                        bound.asBinder().linkToDeath({
-                            if (service?.asBinder() == bound.asBinder()) invalidate()
-                        }, 0)
-                    } catch (failure: Exception) {
-                        bindFailure.set(failure)
-                        continuation?.takeIf { it.isActive }?.resume(null)
-                        return
-                    }
-                }
-                service = bound
-                connectedService = bound
-                continuation?.takeIf { it.isActive }?.resume(bound)
+                connected.set(helper)
+                deferred.complete(helper)
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                if (service === connectedService && connectedService != null) invalidate()
+                val helper = connected.getAndSet(null)
+                if (helper != null && service?.asBinder() == helper.asBinder()) invalidate()
+                deferred.complete(null)
             }
         }
-
-        val bound = withTimeoutOrNull(BIND_TIMEOUT_MS) {
-            suspendCancellableCoroutine { pending ->
-                continuation = pending
-                try {
+        var keep = false
+        try {
+            val version = try {
+                if (peekOnly) Shizuku.peekUserService(args, connection)
+                else {
                     Shizuku.bindUserService(args, connection)
-                } catch (cancelled: java.util.concurrent.CancellationException) {
-                    pending.cancel(cancelled)
-                } catch (failure: Exception) {
-                    bindFailure.set(failure)
-                    Log.w(TAG, "bindUserService failed", failure)
-                    if (pending.isActive) pending.resume(null)
+                    HelperMigrationPolicy.CURRENT_VERSION
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                throw IllegalStateException("Shizuku user service discovery/bind failed [SHIZUKU_BIND_EXCEPTION]: ${failure.javaClass.simpleName}", failure)
+            }
+            checkGeneration(expected)
+            if (peekOnly && version == -1) return null
+            check(version >= 0) { "Unknown Shizuku helper version response [SHIZUKU_BIND_EXCEPTION]" }
+            val helper = withTimeoutOrNull(BIND_TIMEOUT_MS) { deferred.await() }
+            checkGeneration(expected)
+            checkNotNull(helper) { "Shizuku user service unavailable within ${BIND_TIMEOUT_MS}ms [SHIZUKU_BIND_TIMEOUT]" }
+            check(helper.asBinder().pingBinder()) { "Shizuku helper disconnected [SHIZUKU_BIND_INVALIDATED]" }
+            helper.asBinder().linkToDeath({
+                if (service?.asBinder() == helper.asBinder()) invalidate()
+            }, 0)
+            keep = true
+            return Bound(helper, version, args, connection)
+        } finally {
+            if (!keep) {
+                deferred.cancel()
+                runCatching { Shizuku.unbindUserService(args, connection, false) }
             }
         }
-        continuation = null
-
-        if (bound == null) {
-            runCatching { Shizuku.unbindUserService(args, connection, false) }
-            bindFailure.get()?.let { failure ->
-                _availability.value = false
-                throw IllegalStateException("Shizuku user service bind failed [SHIZUKU_BIND_EXCEPTION]: ${failure.javaClass.simpleName}", failure)
-            }
-            _availability.value = false
-            if (generation.get() != expectedGeneration) {
-                error("Shizuku server changed during helper binding [SHIZUKU_BIND_INVALIDATED]")
-            }
-            Log.w(TAG, "user service did not bind within ${BIND_TIMEOUT_MS}ms")
-            error("Shizuku user service unavailable within ${BIND_TIMEOUT_MS}ms [SHIZUKU_BIND_TIMEOUT]")
-        }
-        return bound
     }
 }

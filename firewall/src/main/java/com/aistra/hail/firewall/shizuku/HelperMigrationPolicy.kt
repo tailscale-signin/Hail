@@ -1,0 +1,12 @@
+package com.aistra.hail.firewall.shizuku
+
+/** The service identity is a protocol revision, not an app release number. */
+internal object HelperMigrationPolicy {
+    const val LEGACY_VERSION = 4607
+    const val CURRENT_VERSION = 4708
+
+    // API 12 only reports zero for a live service. Unknown/newer versions must
+    // never be removed by guessing their version or ownership.
+    fun mayReplace(observedVersion: Int, recoveryPending: Boolean, previouslyExposed: Boolean): Boolean =
+        observedVersion == LEGACY_VERSION && !recoveryPending && !previouslyExposed
+}

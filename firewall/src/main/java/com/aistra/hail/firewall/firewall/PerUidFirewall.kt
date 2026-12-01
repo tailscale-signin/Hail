@@ -206,7 +206,7 @@ object PerUidFirewall {
                     check(Shizuku.checkSelfPermission() == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         "Shizuku permission is not granted"
                     }
-                    val service = ShizukuUserServiceManager.obtainForFirewall()
+                    val service = ShizukuUserServiceManager.obtainForFirewall(context)
                     when {
                         command == "fw-snapshot" -> service.firewallSnapshot
                         command == "fw-chain-get" -> service.firewallChainState
@@ -351,7 +351,7 @@ object PerUidFirewall {
         val lease = expectedTask?.let { ForegroundLease(it, SystemClock.elapsedRealtime() + 10_000L) }
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         return when (WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))) {
-            WorkingMode.SHIZUKU -> applyViaShizuku(batch, lease)
+            WorkingMode.SHIZUKU -> applyViaShizuku(context, batch, lease)
             WorkingMode.LADB -> applyViaDaemon(context, batch, lease)
             WorkingMode.ROOT -> applyViaRoot(context, batch, lease)
             WorkingMode.VPN -> batch.map { RuleOutcome(false, "VPN rules must use the VPN backend") }
@@ -389,11 +389,10 @@ object PerUidFirewall {
             .getOrDefault(false)
     }
 
-    private suspend fun applyViaShizuku(rules: List<UidRule>, lease: ForegroundLease?): List<RuleOutcome> {
+    private suspend fun applyViaShizuku(context: Context, rules: List<UidRule>, lease: ForegroundLease?): List<RuleOutcome> {
         return try {
             if (!Shizuku.pingBinder()) return rules.map { RuleOutcome(false, "Shizuku is not running") }
-            val service = ShizukuUserServiceManager.obtain()
-                ?: return rules.map { RuleOutcome(false, "Shizuku user service is unavailable") }
+            val service = ShizukuUserServiceManager.obtainForFirewall(context)
             val outcomes = HashMap<UidRule, RuleOutcome>(rules.size)
             rules.groupBy { it.chain }.forEach { (chain, group) ->
                 val uids = IntArray(group.size) { group[it].uid }

@@ -32,7 +32,7 @@ object ForegroundTaskProbe {
             when (WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))) {
                 WorkingMode.SHIZUKU, WorkingMode.VPN ->
                     if (!Shizuku.pingBinder()) null
-                    else ShizukuUserServiceManager.obtain()?.foregroundTask
+                    else ShizukuUserServiceManager.obtain(context)?.foregroundTask
                 WorkingMode.LADB -> PersistentDaemonManager(context).executeCommand(COMMAND)
                 WorkingMode.ROOT -> RootUidFirewallSession.execute(
                     PerUidFirewall.extractHelperDex(context).absolutePath,
