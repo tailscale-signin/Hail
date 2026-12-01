@@ -4,11 +4,11 @@ import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
-import com.aistra.hail.firewall.BuildConfig
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.daemon.PersistentDaemonManager
 import com.aistra.hail.firewall.shell.RootUidFirewallSession
+import com.aistra.hail.firewall.shell.RootCommandExchange
 import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.AppIds
@@ -35,8 +35,7 @@ object PerUidFirewall {
     // Keep in sync with SystemDaemon.MAX_COMMAND_LENGTH.
     private const val MAX_BATCH_COMMAND_LENGTH = 4096
     private const val DAEMON_ASSET_NAME = "daemon.bin"
-    private const val DAEMON_DEX_NAME = "daemon.dex"
-    private const val DAEMON_STAMP_NAME = "daemon.dex.version"
+    // Cache identity follows the bundled DEX content, not library version metadata.
 
     const val UNRESOLVED_UID_ERROR = "unresolved-uid"
     private const val NO_RESULT_ERROR = "helper returned no result"
@@ -438,20 +437,8 @@ object PerUidFirewall {
 
     private fun failureText(t: Throwable): String = t.message?.takeIf { it.isNotBlank() } ?: t.toString()
 
-    fun extractHelperDex(context: Context): File {
-        val dex = File(context.filesDir, DAEMON_DEX_NAME)
-        val stamp = File(context.filesDir, DAEMON_STAMP_NAME)
-        val version = BuildConfig.VERSION_CODE.toString()
-        if (dex.length() > 0 && runCatching { stamp.readText() }.getOrNull() == version) return dex
-
-        stamp.delete()
-        context.assets.open(DAEMON_ASSET_NAME).use { input ->
-            dex.outputStream().use { output -> input.copyTo(output) }
-        }
-        stamp.writeText(version)
-        File(context.cacheDir, DAEMON_DEX_NAME).delete()
-        return dex
-    }
+    fun extractHelperDex(context: Context): File =
+        HelperDexCache.install(context.filesDir, context.assets.open(DAEMON_ASSET_NAME).use { it.readBytes() })
 
     private suspend fun applyBatched(
         rules: List<UidRule>,
@@ -464,6 +451,13 @@ object PerUidFirewall {
             val command = if (lease != null) "fw-uid-lease ${lease.task}|${lease.expiresAt}|${encode(chunk)}"
                 else "$DAEMON_BATCH_COMMAND ${encode(chunk)}"
             val response = send(command)
+            if (backend == "Root" && RootCommandExchange.isUncertain(response)) {
+                // All records were journaled before dispatch; do not issue remaining writes
+                // while an earlier operation has an unknown outcome.
+                val detail = response ?: "Root helper outcome unavailable"
+                repeat(rules.size - results.size) { results += RuleOutcome(false, detail) }
+                break
+            }
             results += parseBatchResponse(response, chunk, backend)
         }
         return results
@@ -512,7 +506,7 @@ object PerUidFirewall {
             }
         }
         if (results.any { !it.success }) {
-            Log.w(TAG, "$backend rejected per-uid rules: ${response ?: "helper unavailable"}")
+            Log.w(TAG, "$backend rejected ${results.count { !it.success }} per-uid rules")
         }
         return results
     }
