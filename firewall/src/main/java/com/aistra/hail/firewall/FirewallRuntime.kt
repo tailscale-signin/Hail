@@ -6,7 +6,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -18,10 +17,11 @@ import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.vpn.FirewallVpnService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import rikka.shizuku.Shizuku
+import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 
 /** Hosts the firewall without replacing Hail's Application, theme, or freeze lifecycle. */
 object FirewallRuntime {
@@ -63,21 +63,19 @@ object FirewallRuntime {
             addAction(Intent.ACTION_PACKAGE_CHANGED)
             addDataScheme("package")
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
-        runCatching {
-            Shizuku.addBinderReceivedListenerSticky {
-                scope.launch {
-                    runCatching { enableIfRequested(app) }
-                        .onFailure { Log.w("HailFirewall", "Shizuku restart check failed", it) }
-                }
+        scope.launch {
+            FirewallShizukuConnection.states().collect { state ->
+                if (state.ready) runCatching { enableIfRequested(app) }
+                    .onFailure { Log.w("HailFirewall", "Shizuku restart check failed", it) }
             }
-        }.onFailure { Log.w("HailFirewall", "Could not observe Shizuku", it) }
+        }
     }
 
     private suspend fun enableIfRequested(context: Context) {
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         if (WorkingMode.of(context) != WorkingMode.SHIZUKU ||
             !prefs.getBoolean(MainActivity.KEY_AUTO_ENABLE_ON_SHIZUKU_START, false) ||
-            Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return
+            !FirewallShizukuConnection.refresh().ready) return
         val pid = ShizukuShellExecutor().exec("echo \$PPID").stdout.trim()
         if (pid.isEmpty()) return
         val serverId = "${Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)}:$pid"

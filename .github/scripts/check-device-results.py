@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 
 expected = {
     ("FirewallTabTest", "appearanceOverridesOnlyRebuildTheFirewallView"),
+    ("FirewallTabTest", "sharedShizukuConnectionIsVisibleWhenBackendIsLocked"),
     ("FirewallTabTest", "firewallTabShowsInstalledAppsInsideHailAndSurvivesRecreation"),
     ("FirewallTabTest", "foregroundOptionAndAdvancedSettingsAreReachableWithoutLeavingHail"),
     ("FirewallTabTest", "vpnModeExplainsWhyForegroundTrackingNeedsAnotherBackend"),

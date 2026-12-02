@@ -3,7 +3,6 @@ package com.aistra.hail.firewall.utils
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.widget.Toast
 import com.aistra.hail.firewall.FirewallMode
@@ -30,7 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import rikka.shizuku.Shizuku
+import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import java.util.concurrent.CancellationException
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 
@@ -441,7 +440,23 @@ object FirewallUtils {
         prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, next).putInt(MainActivity.KEY_SELECTED_COUNT, next.size).apply()
     }
 
-    fun setWorkingMode(prefs: SharedPreferences, mode: WorkingMode) {
+    /** Changing an active backend is not a reconnect. Keep its ownership intact. */
+    fun backendChangeLocked(context: Context, prefs: SharedPreferences): Boolean = runCatching {
+        prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) ||
+            loadFirewallEnabled(prefs) || FreezeFirewall.owners(prefs).isNotEmpty() ||
+            PerUidFirewall.hasRecoveryState(context) || ForegroundTaskWatcher.isActive
+    }.getOrDefault(true)
+
+    suspend fun changeWorkingMode(context: Context, mode: WorkingMode): Boolean = withContext(Dispatchers.IO) {
+        stateLock.withLock {
+            val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+            if (WorkingMode.of(context) == mode) return@withLock true
+            if (backendChangeLocked(context, prefs)) return@withLock false
+            setWorkingMode(prefs, mode)
+        }
+    }
+
+    fun setWorkingMode(prefs: SharedPreferences, mode: WorkingMode): Boolean {
         val vpn = mode == WorkingMode.VPN
         val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty()
         val parked = prefs.getStringSet(MainActivity.KEY_VPN_PARKED_APPS, emptySet()).orEmpty()
@@ -456,7 +471,7 @@ object FirewallUtils {
             edit.putString(MainActivity.KEY_FIREWALL_MODE, FirewallMode.ADAPTIVE.name)
                 .putBoolean(MainActivity.KEY_SKIP_ENABLE_CONFIRM, true)
         }
-        edit.apply()
+        return edit.commit()
     }
 
     private fun backendReadyError(context: Context): Int {
@@ -466,9 +481,10 @@ object FirewallUtils {
             "ROOT" -> if (RootShellExecutor.hasRootAccess()) 0 else R.string.hail_fw_root_not_found_message
             "LADB" -> if (PersistentDaemonManager(context).isDaemonRunning()) 0 else R.string.hail_fw_daemon_not_running
             "VPN" -> 0
-            else -> when {
-                !runCatching { Shizuku.pingBinder() }.getOrDefault(false) -> R.string.hail_fw_shizuku_not_running
-                runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false) -> 0
+            else -> when (FirewallShizukuConnection.refresh().status) {
+                FirewallShizukuConnection.Status.READY -> 0
+                FirewallShizukuConnection.Status.STOPPED -> R.string.hail_fw_shizuku_not_running
+                FirewallShizukuConnection.Status.UNSUPPORTED -> R.string.hail_fw_shizuku_version_too_old
                 else -> R.string.hail_fw_shizuku_permission_required
             }
         }

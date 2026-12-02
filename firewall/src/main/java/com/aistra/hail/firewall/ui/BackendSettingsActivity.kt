@@ -22,6 +22,18 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
+import com.aistra.hail.firewall.utils.ShizukuPackageResolver
+import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.shell.RootShellExecutor
@@ -49,6 +61,11 @@ class BackendSettingsActivity : BaseActivity() {
     private var autoEnablePreviousState: Boolean = false
     private var rootReapplyPreviousState: Boolean = false
     private var suppressWorkingModeListener = false
+    private var connectionState = FirewallShizukuConnection.State()
+    private var connectJob: Job? = null
+    private var modeChangeJob: Job? = null
+    private lateinit var sharedShizukuStatus: TextView
+    private lateinit var sharedShizukuConnect: MaterialButton
 
     private val modeRadios = mapOf(
         WorkingMode.SHIZUKU to R.id.hail_fw_radioShizukuMode,
@@ -80,9 +97,76 @@ class BackendSettingsActivity : BaseActivity() {
         switchApplyRootRulesAfterReboot = findViewById(R.id.hail_fw_switchApplyRootRulesAfterReboot)
         cardApplyRootRulesAfterReboot = findViewById(R.id.hail_fw_cardApplyRootRulesAfterReboot)
 
+        sharedShizukuStatus = findViewById(R.id.hail_fw_sharedShizukuStatus)
+        sharedShizukuConnect = findViewById(R.id.hail_fw_sharedShizukuConnect)
+        sharedShizukuConnect.setOnClickListener { connectSharedShizuku() }
         loadSettings()
         setupModeIcons()
         setupListeners()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                FirewallShizukuConnection.states().collect { state ->
+                    connectionState = state
+                    renderSharedShizuku()
+                    refreshModeLock()
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch {
+            connectionState = withContext(Dispatchers.IO) { FirewallShizukuConnection.refresh() }
+            renderSharedShizuku()
+            refreshModeLock()
+        }
+    }
+
+    private fun renderSharedShizuku() {
+        val usesShizuku = WorkingMode.of(this) == WorkingMode.SHIZUKU
+        sharedShizukuStatus.isVisible = usesShizuku
+        sharedShizukuStatus.setText(when (connectionState.status) {
+            FirewallShizukuConnection.Status.READY -> R.string.hail_fw_shared_shizuku_connected
+            FirewallShizukuConnection.Status.STOPPED -> R.string.hail_fw_shared_shizuku_stopped
+            FirewallShizukuConnection.Status.UNSUPPORTED -> R.string.hail_fw_shizuku_version_too_old
+            FirewallShizukuConnection.Status.DENIED -> R.string.hail_fw_grant_shizuku_permission_settings
+            FirewallShizukuConnection.Status.PERMISSION_REQUIRED -> R.string.hail_fw_shared_shizuku_permission
+        })
+        // Reconnecting the SAME backend must remain available even when
+        // switching to a different backend is locked by existing protection.
+        sharedShizukuConnect.isVisible = usesShizuku && !connectionState.ready
+        sharedShizukuConnect.isEnabled = connectJob?.isActive != true
+    }
+
+    private fun connectSharedShizuku() {
+        if (connectJob?.isActive == true || WorkingMode.of(this) != WorkingMode.SHIZUKU) return
+        connectJob = lifecycleScope.launch {
+            sharedShizukuConnect.isEnabled = false
+            try {
+                val fresh = withContext(Dispatchers.IO) { FirewallShizukuConnection.refresh() }
+                when (fresh.status) {
+                    FirewallShizukuConnection.Status.READY -> Unit
+                    FirewallShizukuConnection.Status.PERMISSION_REQUIRED -> FirewallShizukuConnection.requestPermission()
+                    else -> ShizukuPackageResolver.launch(this@BackendSettingsActivity)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(this@BackendSettingsActivity, R.string.hail_fw_shizuku_permission_required, Toast.LENGTH_LONG).show()
+            } finally {
+                connectJob = null
+                connectionState = withContext(Dispatchers.IO) { FirewallShizukuConnection.refresh() }
+                renderSharedShizuku()
+            }
+        }
+    }
+
+    private fun refreshModeLock() {
+        val locked = FirewallUtils.backendChangeLocked(this, sharedPreferences) || modeChangeJob?.isActive == true
+        modeRadios.forEach { (_, id) -> findViewById<RadioButton>(id).isEnabled = !locked }
+        radioGroupWorkingMode.alpha = if (locked) 0.5f else 1f
+        findViewById<View>(R.id.hail_fw_tvWorkingModeLocked).isVisible = locked
     }
 
     private fun loadSettings() {
@@ -91,13 +175,8 @@ class BackendSettingsActivity : BaseActivity() {
 
         val workingMode = WorkingMode.of(this)
         checkWorkingModeRadio(workingMode)
-        val firewallOn = FirewallUtils.loadFirewallEnabled(sharedPreferences)
-        val locked = firewallOn || com.aistra.hail.firewall.utils.FreezeFirewall.owners(sharedPreferences).isNotEmpty() ||
-            com.aistra.hail.firewall.firewall.PerUidFirewall.hasRecoveryState(this)
-        modeRadios.forEach { (_, id) -> findViewById<RadioButton>(id).isEnabled = !locked }
-        radioGroupWorkingMode.alpha = if (locked) 0.5f else 1f
-        findViewById<View>(R.id.hail_fw_tvWorkingModeLocked).isVisible = locked
-
+        refreshModeLock()
+        renderSharedShizuku()
         updateWorkingModeDependentUi(workingMode, restoreAutoEnable = false)
     }
 
@@ -116,11 +195,9 @@ class BackendSettingsActivity : BaseActivity() {
             if (suppressWorkingModeListener) return@setOnCheckedChangeListener
 
             val currentMode = WorkingMode.of(this)
-            val mode = modeRadios.entries.first { it.value == checkedId }.key
+            val mode = modeRadios.entries.firstOrNull { it.value == checkedId }?.key ?: return@setOnCheckedChangeListener
             if (mode == currentMode) return@setOnCheckedChangeListener
-            if (FirewallUtils.loadFirewallEnabled(sharedPreferences) ||
-                com.aistra.hail.firewall.utils.FreezeFirewall.owners(sharedPreferences).isNotEmpty() ||
-                com.aistra.hail.firewall.firewall.PerUidFirewall.hasRecoveryState(this)) {
+            if (modeChangeJob?.isActive == true || FirewallUtils.backendChangeLocked(this, sharedPreferences)) {
                 checkWorkingModeRadio(currentMode)
                 return@setOnCheckedChangeListener
             }
@@ -131,7 +208,21 @@ class BackendSettingsActivity : BaseActivity() {
                 return@setOnCheckedChangeListener
             }
 
-            commitWorkingMode(mode)
+            modeChangeJob = lifecycleScope.launch {
+                try {
+                    if (FirewallUtils.changeWorkingMode(this@BackendSettingsActivity, mode)) {
+                        commitWorkingMode(mode)
+                    } else {
+                        Toast.makeText(this@BackendSettingsActivity, R.string.hail_fw_shared_backend_locked, Toast.LENGTH_LONG).show()
+                    }
+                } finally {
+                    modeChangeJob = null
+                    checkWorkingModeRadio(WorkingMode.of(this@BackendSettingsActivity))
+                    refreshModeLock()
+                    renderSharedShizuku()
+                }
+            }
+            refreshModeLock()
         }
 
         layoutSetLadb.setOnClickListener {
@@ -188,7 +279,6 @@ class BackendSettingsActivity : BaseActivity() {
     }
 
     private fun commitWorkingMode(mode: WorkingMode) {
-        FirewallUtils.setWorkingMode(sharedPreferences, mode)
         if (mode != WorkingMode.ROOT) RootShellExecutor.shutdown()
         if (mode == WorkingMode.VPN && !sharedPreferences.getBoolean(MainActivity.KEY_SKIP_VPN_INFO, false)) {
             val view = layoutInflater.inflate(R.layout.hail_fw_dialog_shizuku_prompt, null)
