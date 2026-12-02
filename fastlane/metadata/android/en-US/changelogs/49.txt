@@ -1,0 +1,1 @@
+Fix OEM firewall snapshot compatibility with strict residual bitmap parsing and bounded Shizuku read-only rule verification. Preserve existing protection and ownership records. Add regression coverage for legacy-helper snapshot failures.
