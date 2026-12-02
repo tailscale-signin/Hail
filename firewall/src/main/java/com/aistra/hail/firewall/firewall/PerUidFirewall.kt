@@ -11,6 +11,7 @@ import com.aistra.hail.firewall.daemon.DaemonProtocol
 import com.aistra.hail.firewall.shell.RootUidFirewallSession
 import com.aistra.hail.firewall.shell.RootCommandExchange
 import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
+import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.AppIds
 import com.aistra.hail.firewall.utils.AppKey
@@ -210,7 +211,7 @@ object PerUidFirewall {
                     }
                     val service = ShizukuUserServiceManager.obtainForFirewall(context)
                     when {
-                        command == "fw-snapshot" -> service.firewallSnapshot
+                        command == "fw-snapshot" -> ShizukuShellExecutor().readFirewallSnapshot(service)
                         command == "fw-chain-get" -> service.firewallChainState
                         command.startsWith("fw-uid-get ") -> command.substringAfter(' ').split(':').let {
                             service.getUidFirewallRule(it[0].toInt(), it[1].toInt())

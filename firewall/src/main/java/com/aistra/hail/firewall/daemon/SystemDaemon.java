@@ -606,7 +606,8 @@ public class SystemDaemon {
             if (failure != null) return failure;
             if (truncated.get()) return "Error: firewall snapshot exceeded output limit [SNAPSHOT_TOO_LARGE]";
             if (process.exitValue() != 0) return "Error: firewall snapshot process failed [SNAPSHOT_PROCESS_EXIT]";
-            return normalizeTrafficSnapshot(dump, android.os.Build.VERSION.SDK_INT);
+            return normalizeTrafficSnapshot(dump, android.os.Build.VERSION.SDK_INT,
+                    SystemDaemon::readSnapshotUidRule);
         } catch (Throwable t) {
             return "Error (code 1): " + t;
         } finally {
@@ -639,8 +640,76 @@ public class SystemDaemon {
             "LOW_POWER_STANDBY_MATCH", "IIF_MATCH", "LOCKDOWN_VPN_MATCH", "OEM_DENY_1_MATCH",
             "OEM_DENY_2_MATCH", "OEM_DENY_3_MATCH", "BACKGROUND_MATCH", "NO_MATCH"));
 
-    /** Parse only complete AOSP native/Java owner-map dumps; unfamiliar OEM output fails closed. */
+    // The Java AOSP formatter emits the remaining bitmap as UNKNOWN_MATCH(n)
+    // after subtracting all recognized match bits. Bits 0..13 are allocated
+    // by AOSP through Android 15/16 (including both chains Hail uses).
+    private static final long KNOWN_MATCH_MASK = 0x3fffL;
+    private static final java.util.regex.Pattern RESIDUAL_MATCH =
+            java.util.regex.Pattern.compile("UNKNOWN_MATCH\\(([0-9]{1,10})\\)");
+    private static final java.util.regex.Pattern NATIVE_UNKNOWN =
+            java.util.regex.Pattern.compile("Unknown match: ([0-9]{1,10})(?: [a-zA-Z0-9_.:@-]+)?");
+    private static final java.util.regex.Pattern NAMED_MATCH =
+            java.util.regex.Pattern.compile("[A-Z][A-Z0-9_]{0,63}_MATCH");
+
+    /** Read-only callback: 0 = default/allow, 2 = deny. Never writes a rule. */
+    public interface SnapshotRuleReader {
+        int read(int chain, int uid) throws Exception;
+    }
+
+    private static long residualBits(String token) {
+        java.util.regex.Matcher matcher = RESIDUAL_MATCH.matcher(token);
+        if (!matcher.matches()) return -1;
+        long bits = Long.parseLong(matcher.group(1));
+        return bits > 0 && bits <= 0xffffffffL && (bits & KNOWN_MATCH_MASK) == 0 ? bits : -1;
+    }
+
+    private static boolean configurationDescriptionValid(String description) {
+        if (description.isEmpty()) return true;
+        java.util.regex.Matcher nativeUnknown = NATIVE_UNKNOWN.matcher(description);
+        if (nativeUnknown.matches()) {
+            long bits = Long.parseLong(nativeUnknown.group(1));
+            return bits > 0 && bits <= 0xffffffffL;
+        }
+        for (String token : description.split("\\s+")) {
+            if (!OWNER_MATCH_FLAGS.contains(token) && residualBits(token) < 0
+                    && !NAMED_MATCH.matcher(token).matches()) return false;
+        }
+        return true;
+    }
+
+    private static String formatFailure(String detail) {
+        return "Error: " + detail + " [SNAPSHOT_MAP_FORMAT]";
+    }
+
+    /** Unlike mutation validation, a read-only inventory must include core/foreign UIDs. */
+    private static int readSnapshotUidRule(int chain, int uid) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 35 || uid < 0
+                || (chain != FIREWALL_CHAIN_OEM_DENY_3 && chain != FIREWALL_CHAIN_METERED_DENY_ADMIN)) {
+            throw new IllegalArgumentException("Unsupported snapshot readback");
+        }
+        Object service = connectivityService();
+        if (service == null) throw new IllegalStateException("Connectivity service unavailable");
+        int result = ((Number) Class.forName("android.net.IConnectivityManager")
+                .getMethod("getUidFirewallRule", int.class, int.class)
+                .invoke(service, chain, uid)).intValue();
+        if (result == 0 || result == 1) return 0;
+        if (result == FIREWALL_RULE_DENY) return result;
+        throw new IllegalStateException("Unexpected firewall rule");
+    }
+
+    /** Strict parsing without a privileged readback callback, also used by host unit tests. */
     public static String normalizeTrafficSnapshot(String dump, int sdk) {
+        return normalizeTrafficSnapshot(dump, sdk, null);
+    }
+
+    /**
+     * A complete, well-framed owner map is mandatory. Unknown OEM match names
+     * and native unknown summaries are never treated as absent denies: on
+     * Android 15+ verify both target chains for each ambiguous UID using the
+     * privileged getter. Pre-35 metered readback depends on this snapshot, so
+     * no recursive fallback is allowed there.
+     */
+    public static String normalizeTrafficSnapshot(String dump, int sdk, SnapshotRuleReader reader) {
         String failure = snapshotTransportError(dump);
         if (failure != null) return failure;
         Long configuration = null;
@@ -649,6 +718,7 @@ public class SystemDaemon {
         boolean complete = false;
         Set<Integer> seenUids = new HashSet<>();
         Set<String> entries = new java.util.TreeSet<>();
+        Map<Integer, Set<String>> ambiguous = new LinkedHashMap<>();
         for (String raw : dump.split("\\n")) {
             String line = raw.trim();
             String lower = line.toLowerCase(Locale.ROOT);
@@ -663,7 +733,8 @@ public class SystemDaemon {
                 String[] fields = line.substring(line.indexOf(':') + 1).trim().split("\\s+", 2);
                 try {
                     configuration = Long.parseLong(fields[0]);
-                    if (configuration < 0 || configuration > 0xffffffffL || lower.contains("unknown")) {
+                    if (!fields[0].matches("[0-9]{1,10}") || configuration < 0 || configuration > 0xffffffffL
+                            || (fields.length == 2 && !configurationDescriptionValid(fields[1]))) {
                         return "Error: unknown firewall configuration [SNAPSHOT_CONFIG_FORMAT]";
                     }
                 } catch (NumberFormatException e) {
@@ -678,13 +749,16 @@ public class SystemDaemon {
                 inMap = true;
                 continue;
             }
-            if (inMap && (line.equals("sUidPermissionMap:") || line.equals("mUidPermissionMap:"))) {
-                if (!line.equals(ownerPrefix + "UidPermissionMap:")) {
-                    return "Error: mismatched owner-map terminator [SNAPSHOT_MAP_FORMAT]";
+            if (line.equals("sUidPermissionMap:") || line.equals("mUidPermissionMap:")) {
+                if (inMap) {
+                    if (!line.equals(ownerPrefix + "UidPermissionMap:")) {
+                        return formatFailure("Mismatched owner-map terminator [SNAPSHOT_MAP_TERMINATOR]");
+                    }
+                    complete = true;
+                    inMap = false;
+                    continue;
                 }
-                complete = true;
-                inMap = false;
-                continue;
+                if (complete) return formatFailure("Repeated owner-map terminator [SNAPSHOT_MAP_TERMINATOR]");
             }
             if (!inMap || line.isEmpty()) continue;
             if (lower.contains("permission denied") || lower.contains("permission denial")) {
@@ -696,41 +770,104 @@ public class SystemDaemon {
             if (lower.contains("end with error")) {
                 return "Error: firewall owner map read failed [SNAPSHOT_MAP_READ]";
             }
-            String[] fields = line.split("\\s+");
-            if (fields.length < 2 || !fields[0].matches("[0-9]+") || lower.contains("unknown")) {
-                return "Error: incomplete or unknown UID owner map [SNAPSHOT_MAP_FORMAT]";
+            String[] row = line.split("\\s+", 2);
+            if (!row[0].matches("[0-9]{1,10}")) {
+                return formatFailure("Unrecognized owner-map row [SNAPSHOT_MAP_ROW]");
             }
             int uid;
-            try { uid = Integer.parseInt(fields[0]); }
-            catch (NumberFormatException e) { return "Error: invalid UID in owner map [SNAPSHOT_MAP_FORMAT]"; }
+            try { uid = Integer.parseInt(row[0]); }
+            catch (NumberFormatException e) { return formatFailure("Invalid UID in owner map [SNAPSHOT_MAP_UID]"); }
             if (!seenUids.add(uid)) {
                 return "Error: repeated UID in owner map [SNAPSHOT_MAP_CHANGED]";
             }
 
+            String payload = row.length == 2 ? row[1] : "";
             Set<String> flags = new HashSet<>();
-            for (int i = 1; i < fields.length; i++) {
-                // AOSP native dumps append an interface name/index, Java dumps an index,
-                // only when IIF_MATCH is set. An unfamiliar flag is not an empty rule.
-                String flag = fields[i];
-                if (flags.contains("IIF_MATCH") && i == fields.length - 1 && !OWNER_MATCH_FLAGS.contains(flag)
-                        && flag.matches("[a-zA-Z0-9_.:@-]+") && !flag.toUpperCase(Locale.ROOT).endsWith("_MATCH")) {
-                    break;
-                }
-                if (!OWNER_MATCH_FLAGS.contains(flag) || !flags.add(flag)) {
-                    return "Error: unknown UID owner map flags [SNAPSHOT_MAP_FORMAT]";
+            boolean needsReadback = false;
+            if (payload.isEmpty()) {
+                // Native AOSP emits a blank match string for a zero bitmap.
+                // Require readback even there; do not infer a missing deny.
+                if (!"m".equals(ownerPrefix)) return formatFailure("Missing owner-map flags [SNAPSHOT_MAP_ROW]");
+                needsReadback = true;
+            } else {
+                java.util.regex.Matcher nativeUnknown = NATIVE_UNKNOWN.matcher(payload);
+                if ("m".equals(ownerPrefix) && nativeUnknown.matches()) {
+                    long mask = Long.parseLong(nativeUnknown.group(1));
+                    if (mask <= 0 || mask > 0xffffffffL) return formatFailure("Invalid native match bitmap [SNAPSHOT_MAP_FLAGS]");
+                    // Native unknown summaries may discard recognized names.
+                    needsReadback = true;
+                } else {
+                    String[] fields = payload.split("\\s+");
+                    boolean residualSeen = false;
+                    for (int i = 0; i < fields.length; i++) {
+                        String flag = fields[i];
+                        if (RESIDUAL_MATCH.matcher(flag).matches()) {
+                            if (residualSeen || residualBits(flag) < 0) {
+                                return formatFailure("Invalid or overlapping residual bitmap [SNAPSHOT_MAP_FLAGS]");
+                            }
+                            residualSeen = true;
+                            continue;
+                        }
+                        if (OWNER_MATCH_FLAGS.contains(flag)) {
+                            if (!flags.add(flag)) return formatFailure("Repeated owner-map flag [SNAPSHOT_MAP_FLAGS]");
+                            continue;
+                        }
+                        if (NAMED_MATCH.matcher(flag).matches()) {
+                            if (!flags.add(flag)) return formatFailure("Repeated OEM match flag [SNAPSHOT_MAP_FLAGS]");
+                            needsReadback = true;
+                            continue;
+                        }
+                        // Interface suffixes are not match flags. Do not swallow lookalike
+                        // flag names such as OEM_DENY_3_MATCH_FAKE as an interface.
+                        if (flags.contains("IIF_MATCH") && i == fields.length - 1
+                                && flag.matches("[a-zA-Z0-9_.:@-]+")
+                                && !flag.toUpperCase(Locale.ROOT).contains("_MATCH")) continue;
+                        return formatFailure("Unrecognized owner-map flags [SNAPSHOT_MAP_FLAGS]");
+                    }
+                    if (flags.contains("NO_MATCH") && (flags.size() != 1 || residualSeen || needsReadback)) {
+                        return formatFailure("Contradictory owner-map flags [SNAPSHOT_MAP_FLAGS]");
+                    }
                 }
             }
-            if (flags.contains("NO_MATCH") && flags.size() != 1) {
-                return "Error: contradictory UID owner map flags [SNAPSHOT_MAP_FORMAT]";
-            }
-            if (flags.contains("OEM_DENY_3_MATCH")) entries.add("9:" + uid);
-            String metered = sdk >= 35 ? "PENALTY_BOX_ADMIN_MATCH" : "PENALTY_BOX_MATCH";
-            if (flags.contains(metered) || (sdk < 35 && flags.contains("PENALTY_BOX_USER_MATCH"))) {
-                entries.add("12:" + uid);
+            if (needsReadback) {
+                if (sdk < 35 || reader == null) {
+                    return formatFailure("OEM owner-map flags require privileged readback [SNAPSHOT_MAP_FLAGS]");
+                }
+                if (ambiguous.size() >= 2048) {
+                    return formatFailure("Too many ambiguous owner-map rows [SNAPSHOT_MAP_READBACK]");
+                }
+                ambiguous.put(uid, flags);
+            } else {
+                if (flags.contains("OEM_DENY_3_MATCH")) entries.add("9:" + uid);
+                String metered = sdk >= 35 ? "PENALTY_BOX_ADMIN_MATCH" : "PENALTY_BOX_MATCH";
+                if (flags.contains(metered) || (sdk < 35 && flags.contains("PENALTY_BOX_USER_MATCH"))) {
+                    entries.add("12:" + uid);
+                }
             }
         }
         if (configuration == null) return "Error: firewall configuration unavailable [SNAPSHOT_CONFIG_MISSING]";
         if (!complete) return "Error: complete firewall owner map unavailable [SNAPSHOT_MAP_MISSING]";
+
+        // No callback is invoked until the entire snapshot has been parsed. A
+        // failed or contradictory getter never becomes an empty owner map.
+        for (Map.Entry<Integer, Set<String>> row : ambiguous.entrySet()) {
+            try {
+                int uid = row.getKey();
+                int chain9 = reader.read(FIREWALL_CHAIN_OEM_DENY_3, uid);
+                int chain12 = reader.read(FIREWALL_CHAIN_METERED_DENY_ADMIN, uid);
+                if ((chain9 != 0 && chain9 != 2) || (chain12 != 0 && chain12 != 2)
+                        || (row.getValue().contains("OEM_DENY_3_MATCH") && chain9 != 2)
+                        || (row.getValue().contains("PENALTY_BOX_ADMIN_MATCH") && chain12 != 2)) {
+                    return "Error: owner-map rule readback disagrees [SNAPSHOT_MAP_READBACK]";
+                }
+                if (chain9 == 2) entries.add("9:" + uid);
+                if (chain12 == 2) entries.add("12:" + uid);
+            } catch (java.util.concurrent.CancellationException cancelled) {
+                throw cancelled;
+            } catch (Exception e) {
+                return "Error: OEM owner-map rule readback unavailable [SNAPSHOT_MAP_READBACK]";
+            }
+        }
         return "OK " + ((configuration & (1L << 11)) != 0 ? "1" : "0")
                 + (entries.isEmpty() ? "" : ";" + String.join(";", entries));
     }
