@@ -280,6 +280,8 @@ class FirewallSnapshotTest {
             start + "  mIngressDiscardMap:\n",
             start + "  sVendorUidOwnerMap:\n  sUidPermissionMap:\n",
             start + peer + "  unexpected flat row\n  sUidPermissionMap:\n",
+            start + peer + "   10002 OEM_DENY_3_MATCH\n  sUidPermissionMap:\n",
+            start + "  sIngressDiscardMap:\n  10002 OEM_DENY_3_MATCH\n",
             start + peer + "  sUidOwnerMap:\n  sUidPermissionMap:\n",
             start + peer + "   Map dump end with error: interrupted\n  sUidPermissionMap:\n"
         )

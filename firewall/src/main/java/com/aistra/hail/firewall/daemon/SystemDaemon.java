@@ -918,8 +918,20 @@ public class SystemDaemon {
                         return formatFailure("Possible additional owner-rule map [SNAPSHOT_MAP_PEER_UNKNOWN]");
                     }
                     if (known) provisionalPeer = false;
-                } else if (provisionalPeer && (indent < 0 || indent <= ownerIndent)) {
-                    return formatFailure("Uncorroborated peer-map framing [SNAPSHOT_MAP_PEER_UNFRAMED]");
+                } else {
+                    if (provisionalPeer && (indent < 0 || indent <= ownerIndent)) {
+                        return formatFailure("Uncorroborated peer-map framing [SNAPSHOT_MAP_PEER_UNFRAMED]");
+                    }
+                    // An unknown sibling is not permission to ignore owner-rule
+                    // records. A dedented numeric record also breaks framing.
+                    boolean ownerLike = line.matches(".*\\b[A-Z][A-Z0-9_]*_MATCH\\b.*")
+                            || lower.matches(".*\\b(?:rule|matches?|flags)\\s*[:=].*");
+                    boolean dedentedUid = (indent < 0 || indent <= ownerIndent)
+                            && (lower.matches("^(?:[0-9]|0x|uid\\b|key\\b).*")
+                                || line.startsWith("[") || line.startsWith("{"));
+                    if ((provisionalPeer && ownerLike) || dedentedUid) {
+                        return formatFailure("Owner-like record outside verified inventory [SNAPSHOT_MAP_PEER_UNFRAMED]");
+                    }
                 }
                 continue;
             }

@@ -28,6 +28,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.utils.ShizukuPackageResolver
 import com.google.android.material.button.MaterialButton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -148,6 +150,10 @@ class BackendSettingsActivity : BaseActivity() {
                     FirewallShizukuConnection.Status.PERMISSION_REQUIRED -> FirewallShizukuConnection.requestPermission()
                     else -> ShizukuPackageResolver.launch(this@BackendSettingsActivity)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(this@BackendSettingsActivity, R.string.hail_fw_shizuku_permission_required, Toast.LENGTH_LONG).show()
             } finally {
                 connectJob = null
                 connectionState = withContext(Dispatchers.IO) { FirewallShizukuConnection.refresh() }

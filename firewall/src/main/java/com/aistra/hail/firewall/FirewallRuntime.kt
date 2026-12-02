@@ -17,6 +17,7 @@ import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.vpn.FirewallVpnService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch

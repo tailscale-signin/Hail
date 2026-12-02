@@ -23,6 +23,7 @@ import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.daemon.SystemDaemon
+import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.shizuku.IShizuWallUserService
 import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.shizuku.ShizukuSnapshotRuleReader
@@ -273,6 +274,14 @@ class FirewallNetworkTest {
             val originalBinder = live.asBinder()
             val journal = context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap()
             val protection = FreezeFirewall.tracked(context)
+            val hostConnection = ShizukuConnection.refresh()
+            assertTrue("Hail is already authorized", hostConnection.ready)
+            assertTrue(FirewallShizukuConnection.refresh().ready)
+            assertEquals(hostConnection.generation, FirewallShizukuConnection.refresh().generation)
+            assertTrue("Existing grant is reused without a new dialog", FirewallShizukuConnection.requestPermission())
+            assertEquals(hostConnection.generation, FirewallShizukuConnection.refresh().generation)
+            assertEquals(originalBinder, ShizukuUserServiceManager.peek()?.asBinder())
+            assertEquals(journal, context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap())
             val legacy = object : IShizuWallUserService by live {
                 override fun getFirewallSnapshot(): String = "Error: legacy format refusal [SNAPSHOT_MAP_FORMAT]"
             }

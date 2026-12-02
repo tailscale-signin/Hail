@@ -329,6 +329,24 @@ class FirewallTabTest {
         }
     }
 
+    @Test fun sharedShizukuConnectionIsVisibleWhenBackendIsLocked() = withSettings(WorkingMode.SHIZUKU) {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        // A persisted manual enable intent alone must prevent changing backend,
+        // even when runtime activation or the saved elapsed timestamp is absent.
+        preferences.edit().putBoolean(FirewallEntry.KEY_FIREWALL_ENABLED, true)
+            .remove(FirewallEntry.KEY_FIREWALL_SAVED_ELAPSED).commit()
+        ActivityScenario.launch(BackendSettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue(activity.findViewById<View>(FirewallR.id.hail_fw_tvWorkingModeLocked).visibility == View.VISIBLE)
+                assertTrue(activity.findViewById<TextView>(FirewallR.id.hail_fw_sharedShizukuStatus).visibility == View.VISIBLE)
+                val reconnect = activity.findViewById<MaterialButton>(FirewallR.id.hail_fw_sharedShizukuConnect)
+                assertTrue("Protection lock must not disable reconnect", reconnect.isEnabled)
+                assertEquals(WorkingMode.SHIZUKU, WorkingMode.of(activity))
+                assertTrue(com.aistra.hail.firewall.utils.FirewallUtils.backendChangeLocked(activity, preferences))
+            }
+        }
+    }
+
     private fun withSettings(mode: WorkingMode = WorkingMode.LADB, action: () -> Unit) {
         assumeTrue("Firewall UI tests only change disposable CI settings",
             InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")

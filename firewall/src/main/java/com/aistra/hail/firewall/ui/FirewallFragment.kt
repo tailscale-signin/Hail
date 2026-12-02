@@ -129,6 +129,7 @@ import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FirewallOperationReceipt
 import com.aistra.hail.firewall.utils.UpdateChecker
 import com.aistra.hail.firewall.utils.WhitelistFilter
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
