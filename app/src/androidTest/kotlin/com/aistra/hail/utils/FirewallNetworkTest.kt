@@ -305,6 +305,13 @@ class FirewallNetworkTest {
             if (core12 == 2) expected.add("12:1000")
             if (reader.read(12, controlUid) == 2) expected.add("12:$controlUid")
             assertEquals(expected, verified.split(';').toSet())
+
+            // Exercise the new UID-row layouts with the real authorized
+            // getters, including a bare UID and a foreign deny. The layouts
+            // are synthetic compatibility fixtures, not captured OEM output.
+            val alternate = "current ownerMatch configuration: 2048 OEM_DENY_3_MATCH\n" +
+                "sUidOwnerMap:\nUID | FLAGS\nuid=1000\n$controlUid: OEM_DENY_3_MATCH\nsUidPermissionMap:\n"
+            assertEquals(expected, SystemDaemon.normalizeTrafficSnapshot(alternate, 36, reader).split(';').toSet())
             assertEquals(journal, context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap())
             assertEquals(originalBinder, ShizukuUserServiceManager.peek()?.asBinder())
         }
