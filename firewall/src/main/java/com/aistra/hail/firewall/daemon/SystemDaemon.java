@@ -888,7 +888,10 @@ public class SystemDaemon {
                             java.util.regex.Matcher interfaceField = OWNER_ROW_INTERFACE.matcher(flag);
                             if (interfaceField.matches()) {
                                 long index = parseOwnerBitmap(interfaceField.group(1));
-                                if (index >= 0 && (index == 0 || flags.contains("IIF_MATCH"))) continue;
+                                if (index >= 0 && (index == 0 || flags.contains("IIF_MATCH"))) {
+                                    needsReadback = true;
+                                    continue;
+                                }
                                 return rowFailure("Invalid owner-map interface index", "SNAPSHOT_ROW_BITMAP");
                             }
                             if (flags.contains("IIF_MATCH")
@@ -897,7 +900,7 @@ public class SystemDaemon {
                         }
                         return formatFailure("Unrecognized owner-map flags [SNAPSHOT_MAP_FLAGS]");
                     }
-                    if (flags.contains("NO_MATCH") && (flags.size() != 1 || residualSeen || needsReadback)) {
+                    if (flags.contains("NO_MATCH") && (flags.size() != 1 || residualSeen)) {
                         return formatFailure("Contradictory owner-map flags [SNAPSHOT_MAP_FLAGS]");
                     }
                 }
