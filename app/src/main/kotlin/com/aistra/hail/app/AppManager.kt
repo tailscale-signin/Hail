@@ -134,6 +134,7 @@ object AppManager {
                     val failureReasons = mutableMapOf<String, String>()
                     val singleWrites = mutableSetOf<String>()
                     val retainedSettings = mutableSetOf<String>()
+                    val previouslyFrozen = mutableSetOf<String>()
                     val shellDisable = mode == HailData.MODE_SHIZUKU_DISABLE &&
                         lookup.disableSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
                     fun recordFailure(pkg: String, error: Exception) {
@@ -151,6 +152,15 @@ object AppManager {
                                     record?.enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED)) singleWrites.add(pkg)
                             if (includeLabel) record?.info?.let { infoByPackage[pkg] = it }
                             state(record, mode, targetSetting, trace, pkg).also { current ->
+                                // A request can repair an already frozen package (e.g. upgrade
+                                // disable-user or restore its stopped flag). Keep those writes in
+                                // changed for bookkeeping, but do not count them as newly frozen.
+                                // The display-state check uses the same record, not another lookup.
+                                if (frozen && record?.installed == true &&
+                                    (current == AppInfo.State.FROZEN ||
+                                        (mode.endsWith(HailData.DISABLE) && state(record, mode) == AppInfo.State.FROZEN))) {
+                                    previouslyFrozen.add(pkg)
+                                }
                                 if (record?.installed == false && !current.unavailable) {
                                     retainedSettings.add(pkg)
                                     // Restore upstream's individual call for retained system entries.
@@ -235,7 +245,8 @@ object AppManager {
                         "missing" to result.missing.size, "notInstalled" to result.notInstalled.size, "failed" to result.failed.size,
                         "retainedSettings" to checks.retained.size)
                     result.copy(singleLabel = label, failureMessage = failureMessage, failureReasons = failureReasons,
-                        retainedSettings = checks.retained, firewallFailures = firewallFailures)
+                        retainedSettings = checks.retained, firewallFailures = firewallFailures,
+                        previouslyFrozen = previouslyFrozen.toSet())
                 }
             }
         } catch (e: CancellationException) {

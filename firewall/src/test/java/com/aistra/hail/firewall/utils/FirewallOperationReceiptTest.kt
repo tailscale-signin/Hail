@@ -17,6 +17,15 @@ class FirewallOperationReceiptTest {
         }
     }
 
+    @Test fun rowShapeCategoriesRemainRedacted() {
+        val value = receipt(mapOf("private.app" to "Error uid=12345 [SNAPSHOT_MAP_FORMAT] [SNAPSHOT_MAP_ROW] [SNAPSHOT_ROW_UID_SYNTAX]")).diagnosticSummary()
+        assertTrue(value.contains("SNAPSHOT_MAP_FORMAT"))
+        assertTrue(value.contains("SNAPSHOT_MAP_ROW"))
+        assertTrue(value.contains("SNAPSHOT_ROW_UID_SYNTAX"))
+        assertFalse(value.contains("12345"))
+        assertFalse(value.contains("private.app"))
+    }
+
     @Test fun receiptUsesItsOwnErrors() {
         val first = receipt(mapOf("_chain3" to "Error [SNAPSHOT_MAP_MISSING]"))
         val next = receipt(mapOf("_backend" to "Error [SHIZUKU_BIND_TIMEOUT]"))

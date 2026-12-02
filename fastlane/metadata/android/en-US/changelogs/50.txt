@@ -1,0 +1,1 @@
+Improve Shizuku firewall owner-map row compatibility while preserving existing protection. Require authorized readback for ambiguous rows and export more precise redacted diagnostics. Freeze completion feedback now counts only newly frozen installed apps.

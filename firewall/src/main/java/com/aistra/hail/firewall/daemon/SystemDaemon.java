@@ -651,6 +651,33 @@ public class SystemDaemon {
     private static final java.util.regex.Pattern NAMED_MATCH =
             java.util.regex.Pattern.compile("[A-Z][A-Z0-9_]{0,63}_MATCH");
 
+    // Alternative row layouts are explicit, anchored and restricted to one
+    // decimal UID. They are compatibility candidates, not proof of OEM layout.
+    private static final java.util.regex.Pattern OWNER_ROW_PLAIN =
+            java.util.regex.Pattern.compile("([0-9]{1,10})(?:\\s+(.+))?");
+    private static final java.util.regex.Pattern OWNER_ROW_SEPARATED =
+            java.util.regex.Pattern.compile("([0-9]{1,10})\\s*[:|]\\s*(.*)");
+    private static final java.util.regex.Pattern OWNER_ROW_LABELED =
+            java.util.regex.Pattern.compile("(?i:uid)(?:\\s*[:=]\\s*|\\s+)([0-9]{1,10})(?:(?:\\s*[,|:]\\s*|\\s+)(.*))?");
+    private static final java.util.regex.Pattern OWNER_ROW_HEADER =
+            java.util.regex.Pattern.compile("(?i:uid(?:\\s+|\\s*\\|\\s*)(?:matches?|rules?|flags)(?:(?:\\s+|\\s*\\|\\s*)(?:iif|interface))?)");
+    private static final java.util.regex.Pattern OWNER_PAYLOAD_LABEL =
+            java.util.regex.Pattern.compile("(?i:^(?:rule|matches?|flags)\\s*[:=]\\s*)");
+    private static final java.util.regex.Pattern OWNER_ROW_BITMAP =
+            java.util.regex.Pattern.compile("(0[xX][0-9a-fA-F]{1,8}|[0-9]{1,10})(?:(?:\\s*,\\s*|\\s+)(?i:iif)\\s*[:=]\\s*([0-9]{1,10}))?");
+    private static final java.util.regex.Pattern OWNER_ROW_INTERFACE =
+            java.util.regex.Pattern.compile("(?i:iif)[:=]([0-9]{1,10})");
+
+    private static long parseOwnerBitmap(String value) {
+        long bits = value.startsWith("0x") || value.startsWith("0X")
+                ? Long.parseLong(value.substring(2), 16) : Long.parseLong(value);
+        return bits <= 0xffffffffL ? bits : -1;
+    }
+
+    private static String rowFailure(String detail, String category) {
+        return formatFailure(detail + " [SNAPSHOT_MAP_ROW] [" + category + "]");
+    }
+
     /** Read-only callback: 0 = default/allow, 2 = deny. Never writes a rule. */
     public interface SnapshotRuleReader {
         int read(int chain, int uid) throws Exception;
@@ -716,9 +743,11 @@ public class SystemDaemon {
         String ownerPrefix = null;
         boolean inMap = false;
         boolean complete = false;
+        boolean headerSeen = false;
         Set<Integer> seenUids = new HashSet<>();
         Set<String> entries = new java.util.TreeSet<>();
         Map<Integer, Set<String>> ambiguous = new LinkedHashMap<>();
+        Map<Integer, Long> explicitBitmaps = new LinkedHashMap<>();
         for (String raw : dump.split("\\n")) {
             String line = raw.trim();
             String lower = line.toLowerCase(Locale.ROOT);
@@ -770,24 +799,60 @@ public class SystemDaemon {
             if (lower.contains("end with error")) {
                 return "Error: firewall owner map read failed [SNAPSHOT_MAP_READ]";
             }
-            String[] row = line.split("\\s+", 2);
-            if (!row[0].matches("[0-9]{1,10}")) {
-                return formatFailure("Unrecognized owner-map row [SNAPSHOT_MAP_ROW]");
+            if (OWNER_ROW_HEADER.matcher(line).matches()) {
+                if (headerSeen || !seenUids.isEmpty()) {
+                    return rowFailure("Unexpected owner-map column header", "SNAPSHOT_ROW_HEADER");
+                }
+                headerSeen = true;
+                continue;
+            }
+
+            // Only explicit single-UID layouts are accepted. Unknown rows are
+            // never skipped, split into guessed UIDs or treated as empty maps.
+            java.util.regex.Matcher row = OWNER_ROW_LABELED.matcher(line);
+            boolean alternative = row.matches();
+            if (!alternative) {
+                row = OWNER_ROW_SEPARATED.matcher(line);
+                alternative = row.matches();
+            }
+            if (!alternative) {
+                row = OWNER_ROW_PLAIN.matcher(line);
+                if (!row.matches()) {
+                    return rowFailure("Unrecognized owner-map UID syntax", "SNAPSHOT_ROW_UID_SYNTAX");
+                }
             }
             int uid;
-            try { uid = Integer.parseInt(row[0]); }
+            try { uid = Integer.parseInt(row.group(1)); }
             catch (NumberFormatException e) { return formatFailure("Invalid UID in owner map [SNAPSHOT_MAP_UID]"); }
             if (!seenUids.add(uid)) {
                 return "Error: repeated UID in owner map [SNAPSHOT_MAP_CHANGED]";
             }
 
-            String payload = row.length == 2 ? row[1] : "";
+            String payload = row.group(2) == null ? "" : row.group(2).trim();
+            java.util.regex.Matcher label = OWNER_PAYLOAD_LABEL.matcher(payload);
+            boolean labeledPayload = label.find();
+            if (labeledPayload) payload = payload.substring(label.end()).trim();
             Set<String> flags = new HashSet<>();
-            boolean needsReadback = false;
+            boolean needsReadback = alternative || headerSeen || labeledPayload;
+            java.util.regex.Matcher bitmap = OWNER_ROW_BITMAP.matcher(payload);
             if (payload.isEmpty()) {
-                // Native AOSP emits a blank match string for a zero bitmap.
-                // Require readback even there; do not infer a missing deny.
-                if (!"m".equals(ownerPrefix)) return formatFailure("Missing owner-map flags [SNAPSHOT_MAP_ROW]");
+                // Bare UIDs also occur in native zero-bit rows. Never infer
+                // absence of a deny from a missing payload on any formatter.
+                if (sdk < 35 || reader == null) {
+                    return rowFailure("Owner-map row has no flags; privileged readback required", "SNAPSHOT_ROW_EMPTY_PAYLOAD");
+                }
+                needsReadback = true;
+            } else if (bitmap.matches()) {
+                long bits = parseOwnerBitmap(bitmap.group(1));
+                long iif = bitmap.group(2) == null ? 0 : parseOwnerBitmap(bitmap.group(2));
+                if (bits < 0 || iif < 0 || (iif != 0 && (bits & (1L << 7)) == 0)) {
+                    return rowFailure("Invalid owner-map numeric payload", "SNAPSHOT_ROW_BITMAP");
+                }
+                // Only labeled bitmaps (or explicit hexadecimal values) are
+                // assumed to encode the documented AOSP bit assignments.
+                if (labeledPayload || bitmap.group(1).startsWith("0x") || bitmap.group(1).startsWith("0X")) {
+                    explicitBitmaps.put(uid, bits);
+                }
                 needsReadback = true;
             } else {
                 java.util.regex.Matcher nativeUnknown = NATIVE_UNKNOWN.matcher(payload);
@@ -819,18 +884,32 @@ public class SystemDaemon {
                         }
                         // Interface suffixes are not match flags. Do not swallow lookalike
                         // flag names such as OEM_DENY_3_MATCH_FAKE as an interface.
-                        if (flags.contains("IIF_MATCH") && i == fields.length - 1
-                                && flag.matches("[a-zA-Z0-9_.:@-]+")
-                                && !flag.toUpperCase(Locale.ROOT).contains("_MATCH")) continue;
+                        if (i == fields.length - 1) {
+                            java.util.regex.Matcher interfaceField = OWNER_ROW_INTERFACE.matcher(flag);
+                            if (interfaceField.matches()) {
+                                long index = parseOwnerBitmap(interfaceField.group(1));
+                                if (index >= 0 && (index == 0 || flags.contains("IIF_MATCH"))) {
+                                    needsReadback = true;
+                                    continue;
+                                }
+                                return rowFailure("Invalid owner-map interface index", "SNAPSHOT_ROW_BITMAP");
+                            }
+                            if (flags.contains("IIF_MATCH")
+                                    && flag.matches("[a-zA-Z0-9_.:@-]+")
+                                    && !flag.toUpperCase(Locale.ROOT).contains("_MATCH")) continue;
+                        }
                         return formatFailure("Unrecognized owner-map flags [SNAPSHOT_MAP_FLAGS]");
                     }
-                    if (flags.contains("NO_MATCH") && (flags.size() != 1 || residualSeen || needsReadback)) {
+                    if (flags.contains("NO_MATCH") && (flags.size() != 1 || residualSeen)) {
                         return formatFailure("Contradictory owner-map flags [SNAPSHOT_MAP_FLAGS]");
                     }
                 }
             }
             if (needsReadback) {
                 if (sdk < 35 || reader == null) {
+                    if (alternative || headerSeen || labeledPayload || bitmap.matches()) {
+                        return rowFailure("Alternate owner-map row requires privileged readback", "SNAPSHOT_ROW_READBACK_REQUIRED");
+                    }
                     return formatFailure("OEM owner-map flags require privileged readback [SNAPSHOT_MAP_FLAGS]");
                 }
                 if (ambiguous.size() >= 2048) {
@@ -847,6 +926,11 @@ public class SystemDaemon {
         }
         if (configuration == null) return "Error: firewall configuration unavailable [SNAPSHOT_CONFIG_MISSING]";
         if (!complete) return "Error: complete firewall owner map unavailable [SNAPSHOT_MAP_MISSING]";
+        // A header alone is not a validated empty map; retain the strict
+        // distinction between a genuinely empty canonical map and ambiguity.
+        if (headerSeen && seenUids.isEmpty()) {
+            return rowFailure("Owner-map header without rows", "SNAPSHOT_ROW_HEADER");
+        }
 
         // No callback is invoked until the entire snapshot has been parsed. A
         // failed or contradictory getter never becomes an empty owner map.
@@ -855,9 +939,13 @@ public class SystemDaemon {
                 int uid = row.getKey();
                 int chain9 = reader.read(FIREWALL_CHAIN_OEM_DENY_3, uid);
                 int chain12 = reader.read(FIREWALL_CHAIN_METERED_DENY_ADMIN, uid);
+                Long bits = explicitBitmaps.get(uid);
                 if ((chain9 != 0 && chain9 != 2) || (chain12 != 0 && chain12 != 2)
                         || (row.getValue().contains("OEM_DENY_3_MATCH") && chain9 != 2)
-                        || (row.getValue().contains("PENALTY_BOX_ADMIN_MATCH") && chain12 != 2)) {
+                        || (row.getValue().contains("PENALTY_BOX_ADMIN_MATCH") && chain12 != 2)
+                        || (row.getValue().contains("NO_MATCH") && (chain9 != 0 || chain12 != 0))
+                        || (bits != null && (((bits & (1L << 11)) != 0) != (chain9 == 2)
+                                || ((bits & (1L << 13)) != 0) != (chain12 == 2)))) {
                     return "Error: owner-map rule readback disagrees [SNAPSHOT_MAP_READBACK]";
                 }
                 if (chain9 == 2) entries.add("9:" + uid);

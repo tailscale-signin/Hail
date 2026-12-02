@@ -122,9 +122,12 @@ class DeviceFreezeTest {
             val freeze = AppManager.changeFrozen(packages + packages + ctx.packageName, true)
             val freezeMs = SystemClock.elapsedRealtime() - start
             assertEquals(packages.toSet(), freeze.changed)
+            assertEquals(2, freeze.newlyFrozenCount)
             assertTrue(packages.all(::disabled))
             assertTrue(packages.all(HPackages::isAppStopped))
-            assertEquals(packages.toSet(), AppManager.changeFrozen(packages, true).unchanged)
+            val repeatedFreeze = AppManager.changeFrozen(packages, true)
+            assertEquals(packages.toSet(), repeatedFreeze.unchanged)
+            assertEquals(0, repeatedFreeze.newlyFrozenCount)
             val prompt = By.text(ctx.getString(com.aistra.hail.R.string.external_action))
             val external = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("hail://launch?package=${packages.first()}"))
                 .putExtra(HailApi.EXTRA_ORIGIN, HailApi.SHORTCUT)

@@ -12,11 +12,17 @@ data class FreezeResult(
     val notInstalled: Set<String> = emptySet(),
     val failureReasons: Map<String, String> = emptyMap(),
     val retainedSettings: Set<String> = emptySet(),
-    val firewallFailures: Map<String, String> = emptyMap()
+    val firewallFailures: Map<String, String> = emptyMap(),
+    /** Targets already frozen before this request, even if a durable setting or stop needed repair. */
+    val previouslyFrozen: Set<String> = emptySet()
 ) {
     /** Installed targets confirmed in the requested state, including targets already there. */
     val confirmedInstalledCount: Int
         get() = (changed + unchanged - retainedSettings).size
+
+    /** Newly frozen installed apps, not all confirmed targets or repairs to existing freezes. */
+    val newlyFrozenCount: Int
+        get() = (changed - retainedSettings - previouslyFrozen).size
 
     fun reachedTarget(pkg: String, freezing: Boolean = false) =
         pkg in changed || pkg in unchanged || (freezing && pkg in notInstalled)

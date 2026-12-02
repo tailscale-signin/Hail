@@ -128,6 +128,67 @@ class FirewallSnapshotTest {
         }
     }
 
+    @Test fun alternativeUidRowsAndMissingFlagsRequireLiveReadback() {
+        val snapshot = dump("""
+            UID | FLAGS
+            uid=10001, rule=0x800
+            UID: 1010001 PENALTY_BOX_ADMIN_MATCH
+            10003: OEM_VENDOR_MATCH
+            10004
+            10005 | NO_MATCH
+        """.trimIndent())
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 36).contains("[SNAPSHOT_ROW_READBACK_REQUIRED]"))
+        val calls = mutableListOf<Pair<Int, Int>>()
+        val result = SystemDaemon.normalizeTrafficSnapshot(snapshot, 36) { chain, uid ->
+            calls.add(chain to uid)
+            when {
+                chain == 9 && uid in listOf(10001, 10003, 10004) -> 2
+                chain == 12 && uid == 1010001 -> 2
+                else -> 0
+            }
+        }
+        assertEquals(setOf("OK 1", "9:10001", "12:1010001", "9:10003", "9:10004"), result.split(';').toSet())
+        assertEquals(listOf(10001, 1010001, 10003, 10004, 10005).flatMap { listOf(9 to it, 12 to it) }, calls)
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 34) { _, _ -> error("pre-35 must not read") }.startsWith("Error"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(dump("10001"), 36).contains("[SNAPSHOT_ROW_EMPTY_PAYLOAD]"))
+    }
+
+    @Test fun numericMaskAndExplicitNoMatchMustAgreeWithReadback() {
+        val snapshot = dump("uid: 10001 rule=10240, iif=0")
+        assertEquals(setOf("OK 1", "9:10001", "12:10001"),
+            SystemDaemon.normalizeTrafficSnapshot(snapshot, 36) { _, _ -> 2 }.split(';').toSet())
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 36) { chain, _ -> if (chain == 9) 2 else 0 }
+            .contains("[SNAPSHOT_MAP_READBACK]"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(dump("10001: NO_MATCH"), 36) { _, _ -> 2 }
+            .contains("[SNAPSHOT_MAP_READBACK]"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(dump("uid=10001 rule=0"), 36) { _, _ -> 2 }
+            .contains("[SNAPSHOT_MAP_READBACK]"))
+        assertEquals("OK 1", SystemDaemon.normalizeTrafficSnapshot(dump("uid=10001 rule=0"), 36) { _, _ -> 0 })
+    }
+
+    @Test fun malformedAlternateRowsAndHeadersNeverCausePartialReadback() {
+        val malformed = listOf(
+            "UID FLAGS",
+            "UID FLAGS\nUID RULE\n10001 NO_MATCH",
+            "uid=10001 OEM_VENDOR_MATCH\nUID FLAGS",
+            "uid=10001 OEM_VENDOR_MATCH\n10001: NO_MATCH",
+            "uid=10001 OEM_VENDOR_MATCH\nuid=10002, uid=10003",
+            "uid=10001 OEM_VENDOR_MATCH\nuid=4294967295 rule=0",
+            "uid=10001 OEM_VENDOR_MATCH\nuid=10002 rule=4294967296",
+            "uid=10001 OEM_VENDOR_MATCH\nuid=10002 rule=0, iif=7",
+            "uid=10001 OEM_VENDOR_MATCH\nunrecognized private row",
+            "uid=10001 OEM_VENDOR_MATCH\nMap dump end with error: interrupted"
+        ).map { dump(it) } + dump("uid=10001 OEM_VENDOR_MATCH").substringBefore("sUidPermissionMap:")
+        for (input in malformed) {
+            var calls = 0
+            val result = SystemDaemon.normalizeTrafficSnapshot(input, 36) { _, _ -> calls++; 0 }
+            assertTrue(result, result.startsWith("Error"))
+            assertEquals("Reject the entire capture before querying any UID", 0, calls)
+            assertFalse(result.contains("private row"))
+        }
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(dump("private row"), 36).contains("[SNAPSHOT_ROW_UID_SYNTAX]"))
+    }
+
     @Test fun mapReadFailureIsDifferentFromMissingMap() {
         assertTrue(SystemDaemon.normalizeTrafficSnapshot(
             dump("Map dump end with error: permission denied"), 36).contains("[SNAPSHOT_PERMISSION]"))
