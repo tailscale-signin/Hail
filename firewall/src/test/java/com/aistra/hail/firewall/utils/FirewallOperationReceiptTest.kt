@@ -26,6 +26,15 @@ class FirewallOperationReceiptTest {
         assertFalse(value.contains("private.app"))
     }
 
+    @Test fun uidShapeCodesAreExportedWithoutRawRowContent() {
+        val value = receipt(mapOf("private.app" to "Error [SNAPSHOT_ROW_UID_SYNTAX] [SNAPSHOT_UID_SHAPE_KEY] uid=12345 [PRIVATE_CODE]")).diagnosticSummary()
+        assertTrue(value.contains("SNAPSHOT_UID_SHAPE_KEY"))
+        assertTrue(value.contains("SNAPSHOT_ROW_UID_SYNTAX"))
+        assertFalse(value.contains("12345"))
+        assertFalse(value.contains("private.app"))
+        assertFalse(value.contains("PRIVATE_CODE"))
+    }
+
     @Test fun receiptUsesItsOwnErrors() {
         val first = receipt(mapOf("_chain3" to "Error [SNAPSHOT_MAP_MISSING]"))
         val next = receipt(mapOf("_backend" to "Error [SHIZUKU_BIND_TIMEOUT]"))

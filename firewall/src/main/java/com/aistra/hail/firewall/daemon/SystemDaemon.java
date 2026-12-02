@@ -659,6 +659,25 @@ public class SystemDaemon {
             java.util.regex.Pattern.compile("([0-9]{1,10})\\s*[:|]\\s*(.*)");
     private static final java.util.regex.Pattern OWNER_ROW_LABELED =
             java.util.regex.Pattern.compile("(?i:uid)(?:\\s*[:=]\\s*|\\s+)([0-9]{1,10})(?:(?:\\s*[,|:]\\s*|\\s+)(.*))?");
+    // Explicit alternate renderings of a single numeric key. Require full
+    // readback on these layouts; never use a substring search for a UID.
+    private static final String OWNER_UID_TOKEN = "(?:[0-9]{1,10}|0[xX][0-9a-fA-F]{1,8})";
+    private static final java.util.regex.Pattern OWNER_ROW_KEY_VALUE =
+            java.util.regex.Pattern.compile("(?i:key)\\s*[:=]\\s*(" + OWNER_UID_TOKEN
+                    + ")\\s*(?:,\\s*|->\\s*|\\s+)(?i:value)\\s*[:=]\\s*(.+)");
+    private static final java.util.regex.Pattern OWNER_ROW_WRAPPED =
+            java.util.regex.Pattern.compile("(?:(?i:uid)\\s*)?\\[\\s*(" + OWNER_UID_TOKEN
+                    + ")\\s*\\](?:\\s*(?:[:=]|->)\\s*|\\s+)(.+)");
+    private static final java.util.regex.Pattern OWNER_ROW_HEX =
+            java.util.regex.Pattern.compile("(?:(?i:uid)\\s*[:=]\\s*)?(0[xX][0-9a-fA-F]{1,8})"
+                    + "(?:\\s*(?:[:=]|->|,)\\s*|\\s+)(.+)");
+    private static final java.util.regex.Pattern OWNER_STRUCT_IIF_FIRST =
+            java.util.regex.Pattern.compile("\\{\\s*(?i:iif)\\s*[:=]\\s*([0-9]{1,10})\\s*,\\s*"
+                    + "(?i:rule)\\s*[:=]\\s*(" + OWNER_UID_TOKEN + ")\\s*\\}");
+    private static final java.util.regex.Pattern OWNER_STRUCT_RULE_FIRST =
+            java.util.regex.Pattern.compile("\\{\\s*(?i:rule)\\s*[:=]\\s*(" + OWNER_UID_TOKEN
+                    + ")\\s*,\\s*(?i:iif)\\s*[:=]\\s*([0-9]{1,10})\\s*\\}");
+
     private static final java.util.regex.Pattern OWNER_ROW_HEADER =
             java.util.regex.Pattern.compile("(?i:uid(?:\\s+|\\s*\\|\\s*)(?:matches?|rules?|flags)(?:(?:\\s+|\\s*\\|\\s*)(?:iif|interface))?)");
     private static final java.util.regex.Pattern OWNER_PAYLOAD_LABEL =
@@ -676,6 +695,24 @@ public class SystemDaemon {
 
     private static String rowFailure(String detail, String category) {
         return formatFailure(detail + " [SNAPSHOT_MAP_ROW] [" + category + "]");
+    }
+
+    /**
+     * Fixed-vocabulary fingerprint of the rejected prefix, not its text.
+     * Never include a UID, token, hash of a UID, interface or package name.
+     */
+    private static String ownerRowShape(String line) {
+        String lower = line.toLowerCase(Locale.ROOT);
+        if (lower.matches("^key(?:\\b|[:=]).*")) return "SNAPSHOT_UID_SHAPE_KEY";
+        if (lower.matches("^uid(?:\\b|[:=\\[]).*")) return "SNAPSHOT_UID_SHAPE_LABEL";
+        if (line.startsWith("[") || line.startsWith("(") || line.startsWith("{"))
+            return "SNAPSHOT_UID_SHAPE_BRACKET";
+        if (lower.startsWith("0x")) return "SNAPSHOT_UID_SHAPE_HEX";
+        if (line.startsWith("-") || line.startsWith("+")) return "SNAPSHOT_UID_SHAPE_SIGNED";
+        if (!line.isEmpty() && Character.isDigit(line.charAt(0))) return "SNAPSHOT_UID_SHAPE_NUMERIC";
+        if (lower.matches("^[a-z][a-z0-9_]*map\\s*:.*")) return "SNAPSHOT_UID_SHAPE_MAP_HEADER";
+        if (lower.matches("^u[0-9]+[a-z][0-9]+.*")) return "SNAPSHOT_UID_SHAPE_ANDROID_NAME";
+        return "SNAPSHOT_UID_SHAPE_OTHER";
     }
 
     /** Read-only callback: 0 = default/allow, 2 = deny. Never writes a rule. */
@@ -749,7 +786,9 @@ public class SystemDaemon {
         Map<Integer, Set<String>> ambiguous = new LinkedHashMap<>();
         Map<Integer, Long> explicitBitmaps = new LinkedHashMap<>();
         for (String raw : dump.split("\\n")) {
-            String line = raw.trim();
+            // Normalize only Unicode horizontal space separators. Do not remove
+            // control characters or join lines, which could hide a malformed row.
+            String line = raw.replaceAll("\\p{Zs}", " ").trim();
             String lower = line.toLowerCase(Locale.ROOT);
             if (lower.startsWith("failed to read ownermatch configuration:")
                     || lower.startsWith("mconfigurationmap read ownermatch configure failed")) {
@@ -809,8 +848,20 @@ public class SystemDaemon {
 
             // Only explicit single-UID layouts are accepted. Unknown rows are
             // never skipped, split into guessed UIDs or treated as empty maps.
-            java.util.regex.Matcher row = OWNER_ROW_LABELED.matcher(line);
+            java.util.regex.Matcher row = OWNER_ROW_KEY_VALUE.matcher(line);
             boolean alternative = row.matches();
+            if (!alternative) {
+                row = OWNER_ROW_WRAPPED.matcher(line);
+                alternative = row.matches();
+            }
+            if (!alternative) {
+                row = OWNER_ROW_HEX.matcher(line);
+                alternative = row.matches();
+            }
+            if (!alternative) {
+                row = OWNER_ROW_LABELED.matcher(line);
+                alternative = row.matches();
+            }
             if (!alternative) {
                 row = OWNER_ROW_SEPARATED.matcher(line);
                 alternative = row.matches();
@@ -818,17 +869,28 @@ public class SystemDaemon {
             if (!alternative) {
                 row = OWNER_ROW_PLAIN.matcher(line);
                 if (!row.matches()) {
-                    return rowFailure("Unrecognized owner-map UID syntax", "SNAPSHOT_ROW_UID_SYNTAX");
+                    return rowFailure("Unrecognized owner-map UID syntax [" + ownerRowShape(line) + "]", "SNAPSHOT_ROW_UID_SYNTAX");
                 }
             }
-            int uid;
-            try { uid = Integer.parseInt(row.group(1)); }
-            catch (NumberFormatException e) { return formatFailure("Invalid UID in owner map [SNAPSHOT_MAP_UID]"); }
+            long key = parseOwnerBitmap(row.group(1));
+            if (key < 0 || key > Integer.MAX_VALUE) {
+                return formatFailure("Invalid UID in owner map [SNAPSHOT_MAP_UID]");
+            }
+            int uid = (int) key;
             if (!seenUids.add(uid)) {
                 return "Error: repeated UID in owner map [SNAPSHOT_MAP_CHANGED]";
             }
 
             String payload = row.group(2) == null ? "" : row.group(2).trim();
+            // Only a fully specified two-field record can become a numeric mask.
+            // Both getters must then agree with the exact documented bits.
+            java.util.regex.Matcher struct = OWNER_STRUCT_IIF_FIRST.matcher(payload);
+            if (alternative && struct.matches()) {
+                payload = "rule=" + struct.group(2) + ", iif=" + struct.group(1);
+            } else if (alternative) {
+                struct = OWNER_STRUCT_RULE_FIRST.matcher(payload);
+                if (struct.matches()) payload = "rule=" + struct.group(1) + ", iif=" + struct.group(2);
+            }
             java.util.regex.Matcher label = OWNER_PAYLOAD_LABEL.matcher(payload);
             boolean labeledPayload = label.find();
             if (labeledPayload) payload = payload.substring(label.end()).trim();
