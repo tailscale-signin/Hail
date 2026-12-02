@@ -130,13 +130,14 @@ class FreezeFeedbackTest {
         assertQuietFreeze(it, HailApi.ACTION_FREEZE, external = true)
     }
 
-    @Test fun partialAndRepeatedFreezeCountConfirmedInstalledTargetsOnly() = withMissingTargets { scenario ->
+    @Test fun partialAndRepeatedFreezeCountNewlyFrozenAppsOnly() = withMissingTargets { scenario ->
         val partial = FreezeResult(
-            changed = setOf("newly.frozen", "retained.changed"),
+            changed = setOf("newly.frozen", "repaired.frozen", "retained.changed"),
             unchanged = setOf("already.frozen", "retained.unchanged"),
             missing = setOf("unknown.package"), failed = setOf("denied.package"),
             notInstalled = setOf("absent.package"),
             retainedSettings = setOf("retained.changed", "retained.unchanged"),
+            previouslyFrozen = setOf("already.frozen", "repaired.frozen"),
             failureMessage = "Detailed failure text must not enter the completion overlay",
             failureReasons = mapOf("denied.package" to "Backend refused the change")
         )
@@ -144,11 +145,12 @@ class FreezeFeedbackTest {
             changed = emptySet(),
             unchanged = partial.changed + partial.unchanged
         )
-        assertEquals(2, partial.confirmedInstalledCount)
-        assertEquals(2, repeated.confirmedInstalledCount)
-        assertEquals(0, partial.copy(changed = emptySet(), unchanged = emptySet()).confirmedInstalledCount)
-        val message = context.resources.getQuantityString(R.plurals.apps_frozen_count, 2, 2)
-        for (result in listOf(partial, repeated)) {
+        assertEquals(3, partial.confirmedInstalledCount)
+        assertEquals(3, repeated.confirmedInstalledCount)
+        val twoNew = partial.copy(changed = partial.changed + "another.newly.frozen")
+        for ((result, count) in listOf(partial to 1, repeated to 0, twoNew to 2)) {
+            assertEquals(count, result.newlyFrozenCount)
+            val message = context.resources.getQuantityString(R.plurals.apps_frozen_count, count, count)
             scenario.onActivity { host ->
                 FreezeFeedback.show(result, host.findViewById<View>(android.R.id.content))
             }

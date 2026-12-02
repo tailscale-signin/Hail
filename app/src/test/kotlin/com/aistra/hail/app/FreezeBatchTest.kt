@@ -46,6 +46,36 @@ class FreezeBatchTest {
         }
     }
 
+    @Test fun newlyFrozenCountExcludesPreviousFreezesAndNonInstalledSettings() {
+        val mixed = FreezeResult(
+            changed = setOf("new.one", "new.two", "repaired.old", "retained.setting"),
+            unchanged = setOf("old.one", "old.two"),
+            missing = setOf("missing"),
+            failed = setOf("failed"),
+            notInstalled = setOf("absent"),
+            retainedSettings = setOf("retained.setting"),
+            previouslyFrozen = setOf("repaired.old", "old.one", "old.two")
+        )
+        assertEquals(2, mixed.newlyFrozenCount)
+        assertEquals(5, mixed.confirmedInstalledCount)
+        // A successful repair must not be counted as another newly frozen app.
+        assertEquals(0, mixed.copy(changed = setOf("repaired.old", "retained.setting")).newlyFrozenCount)
+        assertEquals(0, mixed.copy(changed = emptySet()).newlyFrozenCount)
+    }
+
+    @Test fun mixedAndRepeatedFreezeCountOnlyTransitions() {
+        val states = (1..20).associate { "app$it" to AppInfo.State.FROZEN }.toMutableMap()
+        for (i in 21..23) states["app$i"] = AppInfo.State.UNFROZEN
+        fun freeze() = FreezeBatch.run(states.keys + states.keys, "hail", true, states::getValue) { pending ->
+            pending.forEach { states[it] = AppInfo.State.FROZEN }
+            pending.toSet()
+        }
+        val first = freeze()
+        assertEquals(3, first.newlyFrozenCount)
+        assertEquals(23, first.confirmedInstalledCount)
+        assertEquals(0, freeze().newlyFrozenCount)
+    }
+
     @Test fun alreadyFrozenAndEmptySelectionsNeverTouchTheBackend() {
         for (names in listOf(emptyList(), listOf("app", "app", "hail"))) {
             val result = FreezeBatch.run(names, "hail", true, { AppInfo.State.FROZEN }) {

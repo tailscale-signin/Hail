@@ -22,12 +22,12 @@ object FreezeFeedback {
     private var toast: Toast? = null
 
     @MainThread
-    fun show(result: FreezeResult, anchor: View? = null) = show(result.confirmedInstalledCount, anchor)
+    fun show(result: FreezeResult, anchor: View? = null) = show(result.newlyFrozenCount, anchor)
 
     @MainThread
     fun show(count: Int, anchor: View? = null) {
-        // Include already-frozen targets; exclude absent packages and retained settings.
-        // An operation with no confirmed result reports zero without an error screen.
+        // Only installed apps newly frozen by this action count. Already frozen,
+        // repaired, absent or failed targets never inflate this completion message.
         val message = app.resources.getQuantityString(R.plurals.apps_frozen_count, count, count)
         overlay?.get()?.dismiss()
         toast?.cancel()
