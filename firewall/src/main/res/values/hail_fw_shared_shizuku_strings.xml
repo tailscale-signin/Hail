@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hail_fw_shared_shizuku_mode">Shizuku (Hail connection)</string>
+    <string name="hail_fw_connect_hail_shizuku">Connect Hail Shizuku</string>
+    <string name="hail_fw_shared_shizuku_connected">Connected through Hail’s Shizuku authorization. No separate firewall setup is required.</string>
+    <string name="hail_fw_shared_shizuku_stopped">Start Shizuku for Hail. The firewall will reuse the same connection.</string>
+    <string name="hail_fw_shared_shizuku_permission">Grant Hail Shizuku access once for both app freezing and firewall operations.</string>
+    <string name="hail_fw_shared_backend_locked">Changing the firewall backend is locked while protection or recovery is active. You can still reconnect to the current backend without clearing rules.</string>
+</resources>

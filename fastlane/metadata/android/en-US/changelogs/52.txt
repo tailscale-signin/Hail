@@ -1,1 +1,1 @@
-Correct firewall owner-map section boundaries and preserve strict verified rule ownership.
+Correct firewall owner-map section boundaries and preserve strict verified rule ownership. Reuse Hail’s main Shizuku authorization for the firewall without replacing active helpers.

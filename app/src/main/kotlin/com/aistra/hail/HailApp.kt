@@ -27,6 +27,8 @@ import com.aistra.hail.utils.HLog
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.HUI
 import com.aistra.hail.utils.ShizukuConnection
+import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
+import kotlinx.coroutines.flow.map
 import com.aistra.hail.widget.AllAppsWidget
 import com.aistra.hail.widget.HomeSurfaceReceiver
 import kotlinx.coroutines.*
@@ -38,6 +40,7 @@ class HailApp : Application() {
         app = this
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
+                ShizukuConnection.refreshAsync()
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
                 scheduleFreezeFirewallReconcile()
                 val version = ShortcutPinStaging.recoveryVersion()
@@ -61,6 +64,14 @@ class HailApp : Application() {
         })
         ShizukuConnection.initialize()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            FirewallShizukuConnection.install(object : FirewallShizukuConnection.Host {
+                private fun ShizukuConnection.State.firewallState() = FirewallShizukuConnection.State(
+                    FirewallShizukuConnection.Status.valueOf(status.name), generation
+                )
+                override val states = ShizukuConnection.state.map { it.firewallState() }
+                override fun refresh() = ShizukuConnection.refresh().firewallState()
+                override suspend fun requestPermission() = ShizukuConnection.requestPermission()
+            })
             com.aistra.hail.firewall.ui.FirewallTheme.initialize(R.style.Theme_Hail)
             com.aistra.hail.firewall.FirewallRuntime.initialize(this)
         }

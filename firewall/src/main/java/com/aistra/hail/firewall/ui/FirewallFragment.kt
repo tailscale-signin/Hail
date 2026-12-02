@@ -135,12 +135,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import rikka.shizuku.Shizuku
+import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.adapters.ErrorEntry
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.WorkingMode
-import com.aistra.hail.firewall.shizuku.ShizukuSetupActivity
 import com.aistra.hail.firewall.shell.RootShellExecutor
 import com.aistra.hail.firewall.shell.ShellExecutorProvider
 import com.aistra.hail.firewall.shell.ShellResult
@@ -163,7 +162,6 @@ class FirewallFragment : FirewallFragmentHost() {
         private const val FADE_OUT_DURATION_MS = 220L
         private const val PROGRESS_SHOW_DELAY_MS = 250L
         private const val PROGRESS_MIN_VISIBLE_MS = 550L
-        private const val SHIZUKU_PERMISSION_REQUEST_CODE = 1001
         private const val REQUEST_NOTIFICATIONS_TOUR = 1002
         private const val TOUR_DEMO_APPS = 15
         private const val TOUR_DEMO_MS = 90L
@@ -222,7 +220,8 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private var firewallRepo: FirewallStateRepository? = null
     private var backendBannerJob: kotlinx.coroutines.Job? = null
-    private var shizukuListenersAdded = false
+    private var authorizationJob: kotlinx.coroutines.Job? = null
+    private var lastAutoEnableGeneration: Long? = null
 
     private var defaultItemAnimator: RecyclerView.ItemAnimator? = null
     private var isAppListLoadingVisible = false
@@ -241,35 +240,34 @@ class FirewallFragment : FirewallFragmentHost() {
     private var selectedCountAnimator: ValueAnimator? = null
     private var sortFilterRunnable = Runnable {}
 
-    private val requestPermissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
-        if (view == null) return@OnRequestPermissionResultListener
-        onRequestPermissionsResult(requestCode, grantResult)
-    }
-
-    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        if (view == null) return@OnBinderReceivedListener
-        if (currentWorkingMode() != WorkingMode.SHIZUKU || nativeBackendUnavailable()) return@OnBinderReceivedListener
-        if (!sharedPreferences.getBoolean(KEY_AUTO_ENABLE_ON_SHIZUKU_START, false)) {
-            checkShizukuPermission()
-            return@OnBinderReceivedListener
+    private fun observeSharedShizuku() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                FirewallShizukuConnection.states().collect { state ->
+                    if (currentWorkingMode() != WorkingMode.SHIZUKU || nativeBackendUnavailable()) return@collect
+                    refreshBackendBanner()
+                    if (!state.ready) {
+                        pendingAutoEnable = false
+                        pendingAutoEnableSelectedApps = null
+                        return@collect
+                    }
+                    if (lastAutoEnableGeneration == state.generation) return@collect
+                    lastAutoEnableGeneration = state.generation
+                    // The same permission result must never launch an automatic
+                    // enable in addition to the explicit user's pending action.
+                    if (authorizationJob?.isActive != true &&
+                        sharedPreferences.getBoolean(KEY_AUTO_ENABLE_ON_SHIZUKU_START, false) &&
+                        !loadFirewallEnabled() && !isFirewallProcessRunning) autoEnableOnShizukuStart()
+                }
+            }
         }
-        if (!loadFirewallEnabled() && viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) autoEnableOnShizukuStart()
     }
 
     private fun autoEnableOnShizukuStart(selectedPkgs: List<String> = loadSelectedApps().toList()) {
-        if (nativeBackendUnavailable()) return
+        if (currentWorkingMode() != WorkingMode.SHIZUKU || nativeBackendUnavailable() ||
+            !sharedPreferences.getBoolean(KEY_AUTO_ENABLE_ON_SHIZUKU_START, false) ||
+            !FirewallShizukuConnection.refresh().ready || isFirewallProcessRunning || loadFirewallEnabled()) return
         if (selectedPkgs.isEmpty() && !firewallMode.allowsDynamicSelection()) return
-        val granted = runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)
-        if (!granted) {
-            pendingAutoEnable = true
-            pendingAutoEnableSelectedApps = selectedPkgs
-            try {
-                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
-            } catch (_: Exception) {
-                checkShizukuPermission()
-            }
-            return
-        }
         val targetPkgs = getTargetPackagesToBlock(selectedPkgs)
         val allowPkgs = getWhitelistAllowPackages(selectedPkgs)
         when {
@@ -281,14 +279,6 @@ class FirewallFragment : FirewallFragmentHost() {
                 pendingAutoEnableSelectedApps = selectedPkgs
             }
         }
-    }
-
-    private val binderDeadListener = Shizuku.OnBinderDeadListener {
-        if (currentWorkingMode() != WorkingMode.SHIZUKU) return@OnBinderDeadListener
-
-        if (view == null) return@OnBinderDeadListener
-        refreshBackendBanner()
-        Snackbar.make(requireView(), R.string.hail_fw_shizuku_service_dead, Snackbar.LENGTH_LONG).show()
     }
 
     private val vpnConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -308,10 +298,6 @@ class FirewallFragment : FirewallFragmentHost() {
     private var currentProfileUserId: Int = -1
     private val profileChipIds = LinkedHashMap<Int, Int>()
     
-    private var pendingToggleEnable = false
-    private var pendingToggleDisable = false
-    private var pendingEnableSelectedApps: List<String>? = null
-    private var pendingDisableActivePackages: List<String>? = null
     private var pendingAutoEnable = false
     private var pendingAutoEnableSelectedApps: List<String>? = null
 
@@ -448,11 +434,6 @@ class FirewallFragment : FirewallFragmentHost() {
             insets
         }
 
-        Shizuku.addRequestPermissionResultListener(requestPermissionResultListener)
-        Shizuku.addBinderReceivedListener(binderReceivedListener)
-        Shizuku.addBinderDeadListener(binderDeadListener)
-        shizukuListenersAdded = true
-        if (currentWorkingMode() == WorkingMode.SHIZUKU && !nativeBackendUnavailable() && Shizuku.pingBinder()) checkShizukuPermission()
 
         firewallRepo = FirewallStateRepository(requireContext().applicationContext)
         firewallRepo?.let { repo ->
@@ -549,14 +530,8 @@ class FirewallFragment : FirewallFragmentHost() {
         appListRefreshPending = false
         loadInstalledApps(showLoadingIfListEmpty = !hasWarmCache)
 
-        try {
-            if (sharedPreferences.getBoolean(KEY_AUTO_ENABLE_ON_SHIZUKU_START, false) &&
-                !loadFirewallEnabled() && !pendingAutoEnable && Shizuku.pingBinder()
-            ) {
-                autoEnableOnShizukuStart()
-            }
-        } catch (_: Exception) {
-        }
+        lastAutoEnableGeneration = null
+        observeSharedShizuku()
 
         val savedCount = sharedPreferences.getInt(KEY_SELECTED_COUNT, 0)
         selectedCountText.text = savedCount.toString()
@@ -586,7 +561,7 @@ class FirewallFragment : FirewallFragmentHost() {
             return
         }
 
-        if (pendingAutoEnable && runCatching { Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED }.getOrDefault(false)) {
+        if (pendingAutoEnable && FirewallShizukuConnection.refresh().ready) {
             pendingAutoEnable = false
             val pkgs = pendingAutoEnableSelectedApps ?: loadSelectedApps().toList()
             pendingAutoEnableSelectedApps = null
@@ -662,19 +637,14 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     override fun onDestroyView() {
-        if (shizukuListenersAdded) {
-            try {
-                Shizuku.removeRequestPermissionResultListener(requestPermissionResultListener)
-                Shizuku.removeBinderReceivedListener(binderReceivedListener)
-                Shizuku.removeBinderDeadListener(binderDeadListener)
-            } catch (_: Exception) {
-            }
-        }
+        authorizationJob?.cancel()
+        authorizationJob = null
+        pendingAutoEnable = false
+        pendingAutoEnableSelectedApps = null
         firewallRepo?.close()
         firewallRepo = null
         backendBannerJob?.cancel()
         backendBannerJob = null
-        shizukuListenersAdded = false
         appLoadJob?.cancel()
         selectedCountAnimator?.cancel()
         profilesBottomSheet?.dismiss()
@@ -691,30 +661,29 @@ class FirewallFragment : FirewallFragmentHost() {
         super.onDestroyView()
     }
 
-    private fun checkShizukuPermission() {
-        if (Shizuku.isPreV11()) {
-            val d = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
-                .setTitle(firewallContext.getString(R.string.hail_fw_shizuku_update_required))
-                .setMessage(firewallContext.getString(R.string.hail_fw_shizuku_version_too_old))
-                .setPositiveButton(firewallContext.getString(R.string.hail_fw_ok), null)
-                .setCancelable(true)
-                .create()
-            d.show()
-            return
-        }
-
-        if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            return
-        } else if (Shizuku.shouldShowRequestPermissionRationale()) {
-            val d = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
-                .setTitle(firewallContext.getString(R.string.hail_fw_permission_required))
-                .setMessage(firewallContext.getString(R.string.hail_fw_shizuku_permission_required_message))
-                .setPositiveButton(firewallContext.getString(R.string.hail_fw_ok), null)
-                .setCancelable(true)
-                .create()
-            d.show()
-        } else {
-            Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
+    /** One explicit permission request, shared with the host's package controls. */
+    private fun authorizeSharedShizuku(onAuthorized: (() -> Unit)? = null) {
+        if (authorizationJob?.isActive == true) return
+        val origin = view ?: return
+        authorizationJob = viewLifecycleOwner.lifecycleScope.launch {
+            val granted = try {
+                FirewallShizukuConnection.requestPermission()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (view !== origin || currentWorkingMode() != WorkingMode.SHIZUKU) return@launch
+            refreshBackendBanner()
+            if (granted && FirewallShizukuConnection.refresh().ready) {
+                // Do not replay an action on a replaced or backgrounded screen.
+                if (viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    onAuthorized?.invoke()
+                }
+                Toast.makeText(firewallContext, R.string.hail_fw_shared_shizuku_connected, Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(firewallContext, R.string.hail_fw_shizuku_permission_required_message, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -736,57 +705,7 @@ class FirewallFragment : FirewallFragmentHost() {
         }
     }
 
-    private fun onRequestPermissionsResult(requestCode: Int, grantResult: Int) {
-        val granted = grantResult == PackageManager.PERMISSION_GRANTED
-        when (requestCode) {
-            SHIZUKU_PERMISSION_REQUEST_CODE -> {
-                if (granted) {
-                    Toast.makeText(firewallContext, firewallContext.getString(R.string.hail_fw_shizuku_permission_granted), Toast.LENGTH_SHORT).show()
-                    if (pendingToggleEnable) {
-                        pendingToggleEnable = false
-                        val selectedAppPkgs = pendingEnableSelectedApps ?: appList.filter { it.isSelected }.map { it.key }
-                        val selectedApps = appList.filter { selectedAppPkgs.contains(it.key) }
-                        pendingEnableSelectedApps = null
-                        if (selectedAppPkgs.isNotEmpty() || firewallMode.allowsDynamicSelection()) {
-                            setToggleChecked(true)
-                            val allowPkgs = getWhitelistAllowPackages(selectedAppPkgs)
-                            showFirewallConfirmDialog(selectedApps, selectedAppPkgs, allowPkgs)
-                        } else {
-                            setToggleChecked(false)
-                        }
-                    } else if (pendingToggleDisable) {
-                        pendingToggleDisable = false
-                        val pkgs = pendingDisableActivePackages ?: activeFirewallPackages.toList()
-                        pendingDisableActivePackages = null
-                        applyFirewallState(false, pkgs)
-                    }
-                    else if (pendingAutoEnable) {
-                        pendingAutoEnable = false
-                        val pkgs = pendingAutoEnableSelectedApps ?: appList.filter { it.isSelected }.map { it.key }
-                        pendingAutoEnableSelectedApps = null
-                        autoEnableOnShizukuStart(pkgs)
-                    }
-                } else {
-                    pendingToggleEnable = false
-                    pendingToggleDisable = false
-                    pendingEnableSelectedApps = null
-                    pendingDisableActivePackages = null
-                    pendingAutoEnable = false
-                    pendingAutoEnableSelectedApps = null
-                    setToggleChecked(isFirewallEnabled)
-                    val d = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
-                        .setTitle(firewallContext.getString(R.string.hail_fw_permission_denied))
-                        .setMessage(firewallContext.getString(R.string.hail_fw_shizuku_permission_required_message))
-                        .setPositiveButton(firewallContext.getString(R.string.hail_fw_ok), null)
-                        .setCancelable(true)
-                        .create()
-                    d.show()
-                }
-            }
-        }
-    }
-
-    private fun checkPermission(code: Int): Boolean {
+    private fun checkPermission(onAuthorized: (() -> Unit)? = null): Boolean {
         if (nativeBackendUnavailable() && !isFirewallEnabled) {
             refreshBackendBanner()
             return false
@@ -811,27 +730,24 @@ class FirewallFragment : FirewallFragmentHost() {
             return false
         }
 
-        try {
-            if (!Shizuku.pingBinder()) {
+        return when (FirewallShizukuConnection.refresh().status) {
+            FirewallShizukuConnection.Status.READY -> true
+            FirewallShizukuConnection.Status.STOPPED -> {
                 showShizukuNotRunningDialog()
-                return false
+                false
             }
-        } catch (e: Exception) {
-        }
-
-        if (Shizuku.isPreV11()) {
-            Toast.makeText(firewallContext, firewallContext.getString(R.string.hail_fw_shizuku_version_old_toast), Toast.LENGTH_SHORT).show()
-            return false
-        }
-
-        return if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-            true
-        } else if (Shizuku.shouldShowRequestPermissionRationale()) {
-            Toast.makeText(firewallContext, firewallContext.getString(R.string.hail_fw_grant_shizuku_permission_settings), Toast.LENGTH_LONG).show()
-            false
-        } else {
-            Shizuku.requestPermission(code)
-            false
+            FirewallShizukuConnection.Status.UNSUPPORTED -> {
+                Toast.makeText(firewallContext, R.string.hail_fw_shizuku_version_old_toast, Toast.LENGTH_SHORT).show()
+                false
+            }
+            FirewallShizukuConnection.Status.DENIED -> {
+                Toast.makeText(firewallContext, R.string.hail_fw_grant_shizuku_permission_settings, Toast.LENGTH_LONG).show()
+                false
+            }
+            FirewallShizukuConnection.Status.PERMISSION_REQUIRED -> {
+                authorizeSharedShizuku(onAuthorized)
+                false
+            }
         }
     }
 
@@ -899,7 +815,7 @@ class FirewallFragment : FirewallFragmentHost() {
                 if (!selectedCountText.isEnabled) return true
 
                 if (firewallMode.allowsDynamicSelection() && isFirewallEnabled
-                    && !checkPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
+                    && !checkPermission()
                 ) return true
 
                 selectedCountText.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
@@ -953,7 +869,7 @@ class FirewallFragment : FirewallFragmentHost() {
         appListAdapter = AppListAdapter(
             onAppClick = { appInfo ->
                 if (isFirewallProcessRunning) return@AppListAdapter
-                if (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission(SHIZUKU_PERMISSION_REQUEST_CODE)) {
+                if (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission()) {
                     appListAdapter.notifyDataSetChanged()
                     return@AppListAdapter
                 }
@@ -1458,26 +1374,35 @@ class FirewallFragment : FirewallFragmentHost() {
                     return@setOnCheckedChangeListener
                 }
 
-                if (!checkPermission(SHIZUKU_PERMISSION_REQUEST_CODE)) {
-                    pendingToggleEnable = true
-                    pendingEnableSelectedApps = targetAppPkgs
+                val requestedMode = firewallMode
+                val requestedKeys = selectedApps.map { it.key }.toSet()
+                if (!checkPermission {
+                        if (!isFirewallProcessRunning && !loadFirewallEnabled() && firewallMode == requestedMode &&
+                            appList.filter { it.isSelected }.map { it.key }.toSet() == requestedKeys) {
+                            setToggleChecked(true)
+                            showFirewallConfirmDialog(selectedApps, targetAppPkgs, whitelistAllowPkgs)
+                        }
+                    }) {
                     setToggleChecked(false)
                     return@setOnCheckedChangeListener
                 }
-                pendingToggleEnable = false
                 showFirewallConfirmDialog(selectedApps, targetAppPkgs, whitelistAllowPkgs)
             } else {
                 if (!isFirewallEnabled) {
                     return@setOnCheckedChangeListener
                 }
 
-                if (!checkPermission(SHIZUKU_PERMISSION_REQUEST_CODE)) {
-                    pendingToggleDisable = true
-                    pendingDisableActivePackages = activeFirewallPackages.toList()
+                val requestedKeys = activeFirewallPackages.toSet()
+                if (!checkPermission {
+                        if (!isFirewallProcessRunning && loadFirewallEnabled() &&
+                            activeFirewallPackages.toSet() == requestedKeys) {
+                            setToggleChecked(false)
+                            applyFirewallState(false, requestedKeys.toList())
+                        }
+                    }) {
                     setToggleChecked(true)
                     return@setOnCheckedChangeListener
                 }
-                pendingToggleDisable = false
                 applyFirewallState(false, activeFirewallPackages.toList())
             }
         }
@@ -1545,7 +1470,6 @@ class FirewallFragment : FirewallFragmentHost() {
             }
             .setNegativeButton(firewallContext.getString(R.string.hail_fw_cancel)) { _, _ ->
                 setToggleChecked(false)
-                pendingEnableSelectedApps = null
             }
             .create()
         val dialogMessage = dialogView.findViewById<TextView>(R.id.hail_fw_dialogMessage)
@@ -2086,7 +2010,7 @@ class FirewallFragment : FirewallFragmentHost() {
             backendBannerMessage.text = firewallContext.getString(
                 R.string.hail_fw_foreground_protection_interrupted_details, protectionError.take(600))
             val shizuku = currentWorkingMode() == WorkingMode.SHIZUKU
-            backendBannerAction.setText(if (shizuku) R.string.hail_fw_shizuku_setup_guide else R.string.hail_fw_backend_banner_action)
+            backendBannerAction.setText(if (shizuku) R.string.hail_fw_connect_hail_shizuku else R.string.hail_fw_backend_banner_action)
             backendBannerAction.setOnClickListener { openBackendSetup() }
             backendBannerOpenShizuku.visibility = if (shizuku) View.VISIBLE else View.GONE
             return
@@ -2125,7 +2049,7 @@ class FirewallFragment : FirewallFragmentHost() {
                 }
             )
             val shizuku = mode == WorkingMode.SHIZUKU
-            backendBannerAction.setText(if (shizuku) R.string.hail_fw_shizuku_setup_guide else R.string.hail_fw_backend_banner_action)
+            backendBannerAction.setText(if (shizuku) R.string.hail_fw_connect_hail_shizuku else R.string.hail_fw_backend_banner_action)
             backendBannerOpenShizuku.visibility = if (shizuku) View.VISIBLE else View.GONE
         }
     }
@@ -2140,7 +2064,7 @@ class FirewallFragment : FirewallFragmentHost() {
         val intent = when (currentWorkingMode()) {
             WorkingMode.LADB -> Intent(firewallContext, com.aistra.hail.firewall.LadbSetupActivity::class.java)
             WorkingMode.ROOT, WorkingMode.VPN -> Intent(firewallContext, BackendSettingsActivity::class.java)
-            else -> Intent(firewallContext, ShizukuSetupActivity::class.java)
+            else -> Intent(firewallContext, BackendSettingsActivity::class.java)
         }
         try { startActivity(intent) } catch (_: Exception) { }
     }
