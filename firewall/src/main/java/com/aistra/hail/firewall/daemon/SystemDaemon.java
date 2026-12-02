@@ -678,6 +678,36 @@ public class SystemDaemon {
             java.util.regex.Pattern.compile("\\{\\s*(?i:rule)\\s*[:=]\\s*(" + OWNER_UID_TOKEN
                     + ")\\s*,\\s*(?i:iif)\\s*[:=]\\s*([0-9]{1,10})\\s*\\}");
 
+    // BpfDump prints a map heading followed by indented entries. The
+    // permission map is the canonical successor, but OEMs can reorder maps
+    // or insert peers. Do not parse a sibling's rows as owner-map UIDs.
+    private static final java.util.regex.Pattern OWNER_MAP_HEADING =
+            java.util.regex.Pattern.compile("([sm])UidOwnerMap\\s*:");
+    private static final java.util.regex.Pattern PERMISSION_MAP_HEADING =
+            java.util.regex.Pattern.compile("([sm])UidPermissionMap\\s*:");
+    private static final java.util.regex.Pattern PEER_MAP_HEADING =
+            java.util.regex.Pattern.compile("([sm])([A-Z][A-Za-z0-9_]{0,63}Map|PrivilegedUser)"
+                    + "(?: \\(default is true meaning global\\))?\\s*:");
+    private static final Set<String> KNOWN_PEER_MAPS = new HashSet<>(Arrays.asList(
+            "UidPermissionMap", "IngressDiscardMap", "LocalNetAccessMap", "LocalNetBlockedUidMap",
+            "CookieTagMap", "UidCounterSetMap", "AppUidStatsMap", "IfaceIndexNameMap",
+            "IfaceStatsMap", "ConfigurationMap", "PrivilegedUser"));
+
+    private static int mapIndent(String line) {
+        int count = 0;
+        while (count < line.length() && line.charAt(count) == ' ') count++;
+        // Alternative framing must have a reliable indentation, not a tab or
+        // control character whose display column is ambiguous.
+        if (count < line.length() && line.charAt(count) <= ' ') return -1;
+        return count;
+    }
+
+    private static boolean suspiciousOwnerPeer(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.contains("owner") || lower.contains("firewall") || lower.contains("uidrule")
+                || lower.contains("match") || lower.contains("deny") || lower.contains("block");
+    }
+
     private static final java.util.regex.Pattern OWNER_ROW_HEADER =
             java.util.regex.Pattern.compile("(?i:uid(?:\\s+|\\s*\\|\\s*)(?:matches?|rules?|flags)(?:(?:\\s+|\\s*\\|\\s*)(?:iif|interface))?)");
     private static final java.util.regex.Pattern OWNER_PAYLOAD_LABEL =
@@ -781,6 +811,11 @@ public class SystemDaemon {
         boolean inMap = false;
         boolean complete = false;
         boolean headerSeen = false;
+        int ownerIndent = -1;
+        boolean nestedOwnerRows = true;
+        boolean closedByPeer = false;
+        boolean provisionalPeer = false;
+        boolean permissionAfterOwner = false;
         Set<Integer> seenUids = new HashSet<>();
         Set<String> entries = new java.util.TreeSet<>();
         Map<Integer, Set<String>> ambiguous = new LinkedHashMap<>();
@@ -788,7 +823,9 @@ public class SystemDaemon {
         for (String raw : dump.split("\\n")) {
             // Normalize only Unicode horizontal space separators. Do not remove
             // control characters or join lines, which could hide a malformed row.
-            String line = raw.replaceAll("\\p{Zs}", " ").trim();
+            String spaced = raw.replaceAll("\\p{Zs}", " ");
+            String line = spaced.trim();
+            int indent = mapIndent(spaced);
             String lower = line.toLowerCase(Locale.ROOT);
             if (lower.startsWith("failed to read ownermatch configuration:")
                     || lower.startsWith("mconfigurationmap read ownermatch configure failed")) {
@@ -809,26 +846,85 @@ public class SystemDaemon {
                     return "Error: unknown firewall configuration [SNAPSHOT_CONFIG_FORMAT]";
                 }
             }
-            if (line.equals("sUidOwnerMap:") || line.equals("mUidOwnerMap:")) {
+            java.util.regex.Matcher ownerHeading = OWNER_MAP_HEADING.matcher(line);
+            if (ownerHeading.matches()) {
                 if (ownerPrefix != null || configuration == null) {
                     return "Error: ambiguous firewall owner map [SNAPSHOT_DUPLICATE_OR_UNORDERED_MAP]";
                 }
-                ownerPrefix = line.substring(0, 1);
+                ownerPrefix = ownerHeading.group(1);
+                ownerIndent = indent;
                 inMap = true;
                 continue;
             }
-            if (line.equals("sUidPermissionMap:") || line.equals("mUidPermissionMap:")) {
+            java.util.regex.Matcher permissionHeading = PERMISSION_MAP_HEADING.matcher(line);
+            if (permissionHeading.matches()) {
                 if (inMap) {
-                    if (!line.equals(ownerPrefix + "UidPermissionMap:")) {
+                    if (!ownerPrefix.equals(permissionHeading.group(1))) {
                         return formatFailure("Mismatched owner-map terminator [SNAPSHOT_MAP_TERMINATOR]");
                     }
                     complete = true;
+                    permissionAfterOwner = true;
                     inMap = false;
                     continue;
                 }
-                if (complete) return formatFailure("Repeated owner-map terminator [SNAPSHOT_MAP_TERMINATOR]");
+                if (complete) {
+                    if (!closedByPeer || permissionAfterOwner || !ownerPrefix.equals(permissionHeading.group(1))
+                            || indent != ownerIndent) {
+                        return formatFailure("Repeated or mismatched owner-map terminator [SNAPSHOT_MAP_TERMINATOR]");
+                    }
+                    permissionAfterOwner = true;
+                    provisionalPeer = false;
+                    continue;
+                }
+                // A permission map before the owner map is not its terminator.
+                continue;
+            }
+
+            java.util.regex.Matcher peer = PEER_MAP_HEADING.matcher(line);
+            if (inMap && peer.matches()) {
+                boolean known = KNOWN_PEER_MAPS.contains(peer.group(2));
+                if (!ownerPrefix.equals(peer.group(1)) || ownerIndent < 0 || indent != ownerIndent
+                        || !nestedOwnerRows || seenUids.isEmpty()) {
+                    return rowFailure("Unverified peer-map boundary [SNAPSHOT_UID_SHAPE_MAP_HEADER] [SNAPSHOT_MAP_PEER_UNFRAMED]",
+                            "SNAPSHOT_ROW_UID_SYNTAX");
+                }
+                if (!known && suspiciousOwnerPeer(peer.group(2))) {
+                    return rowFailure("Possible additional owner-rule map [SNAPSHOT_UID_SHAPE_MAP_HEADER] [SNAPSHOT_MAP_PEER_UNKNOWN]",
+                            "SNAPSHOT_ROW_UID_SYNTAX");
+                }
+                // Known non-owner maps may follow the owner inventory directly.
+                // An unfamiliar peer is only provisional until a known sibling
+                // at the same level corroborates the section boundary.
+                closedByPeer = true;
+                provisionalPeer = !known;
+                complete = true;
+                inMap = false;
+                continue;
+            }
+            if (closedByPeer && !line.isEmpty()) {
+                // Alternative closure cannot hide a dump error or a second
+                // owner/rule map. Never read ambiguous UIDs before validating
+                // the entire capture and corroborating unfamiliar headers.
+                if (lower.contains("end with error") || lower.contains("entry is deleted while dumping")
+                        || lower.contains("permission denied") || lower.contains("permission denial")) {
+                    return "Error: map dump failed after alternate owner boundary [SNAPSHOT_MAP_READ]";
+                }
+                if (peer.matches() && indent == ownerIndent) {
+                    if (!ownerPrefix.equals(peer.group(1))) {
+                        return formatFailure("Mixed map prefixes after owner inventory [SNAPSHOT_MAP_TERMINATOR]");
+                    }
+                    boolean known = KNOWN_PEER_MAPS.contains(peer.group(2));
+                    if (!known && suspiciousOwnerPeer(peer.group(2))) {
+                        return formatFailure("Possible additional owner-rule map [SNAPSHOT_MAP_PEER_UNKNOWN]");
+                    }
+                    if (known) provisionalPeer = false;
+                } else if (provisionalPeer && (indent < 0 || indent <= ownerIndent)) {
+                    return formatFailure("Uncorroborated peer-map framing [SNAPSHOT_MAP_PEER_UNFRAMED]");
+                }
+                continue;
             }
             if (!inMap || line.isEmpty()) continue;
+            if (indent < 0 || indent <= ownerIndent) nestedOwnerRows = false;
             if (lower.contains("permission denied") || lower.contains("permission denial")) {
                 return "Error: firewall owner map permission denied [SNAPSHOT_PERMISSION]";
             }
@@ -988,6 +1084,10 @@ public class SystemDaemon {
         }
         if (configuration == null) return "Error: firewall configuration unavailable [SNAPSHOT_CONFIG_MISSING]";
         if (!complete) return "Error: complete firewall owner map unavailable [SNAPSHOT_MAP_MISSING]";
+        if (provisionalPeer) {
+            return rowFailure("No known sibling corroborates the alternate boundary [SNAPSHOT_UID_SHAPE_MAP_HEADER] [SNAPSHOT_MAP_PEER_UNKNOWN]",
+                    "SNAPSHOT_ROW_UID_SYNTAX");
+        }
         // A header alone is not a validated empty map; retain the strict
         // distinction between a genuinely empty canonical map and ambiguity.
         if (headerSeen && seenUids.isEmpty()) {

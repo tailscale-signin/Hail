@@ -317,6 +317,12 @@ class FirewallNetworkTest {
             val wrapped = "current ownerMatch configuration: 2048 OEM_DENY_3_MATCH\n" +
                 "sUidOwnerMap:\nkey=1000, value=OEM_VENDOR_MATCH\n[$controlUid]: OEM_DENY_3_MATCH\nsUidPermissionMap:\n"
             assertEquals(expected, SystemDaemon.normalizeTrafficSnapshot(wrapped, 36, reader).split(';').toSet())
+            // Exercise a reordered, indented map with the real Shizuku rule
+            // getters. Peer rows must never be mistaken for owner-map UIDs.
+            val reordered = "current ownerMatch configuration: 2048 OEM_DENY_3_MATCH\n" +
+                "  sUidOwnerMap:\n   1000 OEM_VENDOR_MATCH\n   $controlUid OEM_VENDOR_MATCH\n" +
+                "  sVendorExtraMap:\n   non-owner data\n  sIngressDiscardMap:\n"
+            assertEquals(expected, SystemDaemon.normalizeTrafficSnapshot(reordered, 36, reader).split(';').toSet())
             assertEquals(journal, context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap())
             assertEquals(originalBinder, ShizukuUserServiceManager.peek()?.asBinder())
         }

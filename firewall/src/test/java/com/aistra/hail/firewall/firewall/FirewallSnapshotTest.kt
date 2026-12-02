@@ -249,6 +249,49 @@ class FirewallSnapshotTest {
         }
     }
 
+    @Test fun documentedPeerMapsCanEndAnIndentedOwnerInventory() {
+        val snapshot = "current ownerMatch configuration: 2048 OEM_DENY_3_MATCH\n" +
+            "  sUidOwnerMap:\n   10001 OEM_DENY_3_MATCH\n   1010001 OEM_VENDOR_MATCH\n" +
+            "  sIngressDiscardMap:\n   [not-an-owner-row]: interface data\n" +
+            "  sLocalNetAccessMap (default is true meaning global):\n   10099: 1\n"
+        val calls = mutableListOf<Pair<Int, Int>>()
+        assertEquals(setOf("OK 1", "9:10001", "12:1010001"),
+            SystemDaemon.normalizeTrafficSnapshot(snapshot, 36) { chain, uid ->
+                calls.add(chain to uid)
+                if (chain == 12 && uid == 1010001) 2 else 0
+            }.split(';').toSet())
+        assertEquals(listOf(9 to 1010001, 12 to 1010001), calls)
+        assertEquals("OK 1;9:10001", SystemDaemon.normalizeTrafficSnapshot(
+            "current ownerMatch configuration: 2048 OEM_DENY_3_MATCH\nsUidOwnerMap :\n10001 OEM_DENY_3_MATCH\nsUidPermissionMap :\n", 36))
+    }
+
+    @Test fun unfamiliarPeerNeedsIndependentSiblingCorroboration() {
+        val start = "current ownerMatch configuration: 2048 OEM_DENY_3_MATCH\n" +
+            "  sUidOwnerMap:\n   10001 OEM_VENDOR_MATCH\n"
+        val peer = "  sVendorExtraMap:\n   private peer payload\n"
+        val good = start + peer + "  sUidPermissionMap:\n   10002 INTERNET\n"
+        assertEquals("OK 1;9:10001", SystemDaemon.normalizeTrafficSnapshot(good, 36) { chain, _ ->
+            if (chain == 9) 2 else 0
+        })
+        val invalid = listOf(
+            start + peer,
+            start + "   sIngressDiscardMap:\n  sUidPermissionMap:\n",
+            start.replace("   10001", "  10001") + "  sIngressDiscardMap:\n",
+            start + "  mIngressDiscardMap:\n",
+            start + "  sVendorUidOwnerMap:\n  sUidPermissionMap:\n",
+            start + peer + "  unexpected flat row\n  sUidPermissionMap:\n",
+            start + peer + "  sUidOwnerMap:\n  sUidPermissionMap:\n",
+            start + peer + "   Map dump end with error: interrupted\n  sUidPermissionMap:\n"
+        )
+        for (dump in invalid) {
+            var reads = 0
+            val error = SystemDaemon.normalizeTrafficSnapshot(dump, 36) { _, _ -> reads++; 0 }
+            assertTrue(error, error.startsWith("Error"))
+            assertEquals("No readback before complete framing", 0, reads)
+            assertFalse(error.contains("private peer payload"))
+        }
+    }
+
     @Test fun mapReadFailureIsDifferentFromMissingMap() {
         assertTrue(SystemDaemon.normalizeTrafficSnapshot(
             dump("Map dump end with error: permission denied"), 36).contains("[SNAPSHOT_PERMISSION]"))
