@@ -1,0 +1,1 @@
+Improve firewall UID-row compatibility and privacy-preserving diagnostic detail. Preserve existing automatic protection and require verified rule readback.

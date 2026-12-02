@@ -312,6 +312,11 @@ class FirewallNetworkTest {
             val alternate = "current ownerMatch configuration: 2048 OEM_DENY_3_MATCH\n" +
                 "sUidOwnerMap:\nUID | FLAGS\nuid=1000\n$controlUid: OEM_DENY_3_MATCH\nsUidPermissionMap:\n"
             assertEquals(expected, SystemDaemon.normalizeTrafficSnapshot(alternate, 36, reader).split(';').toSet())
+            // Explicit key/value and bracketed numeric UID fixtures still use
+            // the actual authorized connectivity getters, never mocked rules.
+            val wrapped = "current ownerMatch configuration: 2048 OEM_DENY_3_MATCH\n" +
+                "sUidOwnerMap:\nkey=1000, value=OEM_VENDOR_MATCH\n[$controlUid]: OEM_DENY_3_MATCH\nsUidPermissionMap:\n"
+            assertEquals(expected, SystemDaemon.normalizeTrafficSnapshot(wrapped, 36, reader).split(';').toSet())
             assertEquals(journal, context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap())
             assertEquals(originalBinder, ShizukuUserServiceManager.peek()?.asBinder())
         }

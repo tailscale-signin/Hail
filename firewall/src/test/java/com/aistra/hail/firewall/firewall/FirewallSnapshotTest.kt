@@ -189,6 +189,66 @@ class FirewallSnapshotTest {
         assertTrue(SystemDaemon.normalizeTrafficSnapshot(dump("private row"), 36).contains("[SNAPSHOT_ROW_UID_SYNTAX]"))
     }
 
+    @Test fun explicitKeyValueAndHexLayoutsRequireCompleteVerifiedReadback() {
+        val snapshot = dump("""
+            key=10001, value={iif=0, rule=2048}
+            [0x2712]: {rule=8192, iif=0}
+            uid[10003] -> OEM_DENY_3_MATCH
+            uid=0x2714: NO_MATCH
+            key: 10005 value: OEM_VENDOR_MATCH
+            10006 DOZABLE_MATCH
+        """.trimIndent())
+        var reads = 0
+        val result = SystemDaemon.normalizeTrafficSnapshot(snapshot, 36) { chain, uid ->
+            reads++
+            when {
+                chain == 9 && uid in listOf(10001, 10003, 10005) -> 2
+                chain == 12 && uid == 10002 -> 2
+                else -> 0
+            }
+        }
+        assertEquals(setOf("OK 1", "9:10001", "12:10002", "9:10003", "9:10005"), result.split(';').toSet())
+        assertEquals(10, reads)
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 36).contains("[SNAPSHOT_ROW_READBACK_REQUIRED]"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(snapshot, 34) { _, _ -> error("must not read") }.startsWith("Error"))
+        assertTrue(SystemDaemon.normalizeTrafficSnapshot(dump("key=10001, value={iif=0, rule=2048}"), 36) { _, _ -> 0 }
+            .contains("[SNAPSHOT_MAP_READBACK]"))
+    }
+
+    @Test fun unknownRowsRemainRefusedAndOnlyFixedShapeCodesEscape() {
+        val prefix = "key=10001, value={iif=0, rule=2048}\n"
+        val invalid = listOf(
+            "key=10002 value={iif=0, rule=2048, rule=0}",
+            "key=10002 value={iif=0, rule=4294967296}",
+            "uid=0xffffffff: NO_MATCH",
+            "[10001]: NO_MATCH",
+            "[10002] -> 10003 OEM_DENY_3_MATCH",
+            "key=10002 value={iif=7, rule=0}",
+            "private.package.name=12345",
+            "sUnexpectedMap:",
+            "-1 OEM_DENY_3_MATCH"
+        )
+        for (line in invalid) {
+            var calls = 0
+            val result = SystemDaemon.normalizeTrafficSnapshot(dump(prefix + line), 36) { _, _ -> calls++; 0 }
+            assertTrue(result, result.startsWith("Error"))
+            assertEquals(0, calls)
+            assertFalse(result.contains("private.package.name"))
+            assertFalse(result.contains("12345"))
+        }
+        val shapes = mapOf(
+            "key broken" to "KEY", "uid broken" to "LABEL", "[private]" to "BRACKET",
+            "0xprivate" to "HEX", "-1 BAD" to "SIGNED", "10001,10002 BAD" to "NUMERIC",
+            "sUnexpectedMap:" to "MAP_HEADER", "u0a123 BAD" to "ANDROID_NAME",
+            "private.package.name 12345" to "OTHER"
+        )
+        for ((line, shape) in shapes) {
+            val result = SystemDaemon.normalizeTrafficSnapshot(dump(line), 36)
+            assertTrue(result, result.contains("[SNAPSHOT_UID_SHAPE_$shape]"))
+            assertTrue(result.contains("[SNAPSHOT_ROW_UID_SYNTAX]"))
+        }
+    }
+
     @Test fun mapReadFailureIsDifferentFromMissingMap() {
         assertTrue(SystemDaemon.normalizeTrafficSnapshot(
             dump("Map dump end with error: permission denied"), 36).contains("[SNAPSHOT_PERMISSION]"))
