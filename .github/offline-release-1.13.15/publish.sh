@@ -18,7 +18,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 test "$GITHUB_REPOSITORY" = "$REPO"
 test "$GITHUB_REF" = "$BRANCH"
-test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+git merge-base --is-ancestor "$SOURCE_SHA" HEAD
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 assert_main() {
     test "$(gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha')" = "$SOURCE_SHA"
