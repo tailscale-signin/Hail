@@ -45,7 +45,7 @@ mkdir "$WORK/unsigned" "$WORK/signed" "$WORK/draft-check" "$WORK/public-check"
 unzip -q "$WORK/artifact.zip" -d "$WORK/unsigned"
 (cd "$WORK/unsigned" && sha256sum -c SHA256SUMS)
 printf '%s  %s\n' "$UNSIGNED_SHA" "$WORK/unsigned/$APK" | sha256sum -c -
-jq -e --arg version "$VERSION" --arg apk "$APK" '.applicationId == "com.aistra.hail" and (.elements|length) == 1 and .elements[0].versionCode == 51 and .elements[0].versionName == $version and .elements[0].outputFile == $apk' "$WORK/unsigned/output-metadata.json" >/dev/null
+jq -e --arg version "$VERSION" --arg apk "$APK" '.applicationId == "com.aistra.hail" and (.elements|length) == 1 and .elements[0].versionCode == 52 and .elements[0].versionName == $version and .elements[0].outputFile == $apk' "$WORK/unsigned/output-metadata.json" >/dev/null
 python3 "$SCRIPT_DIR/reconstruct_signed_apk.py" "$WORK/unsigned/$APK" "$SCRIPT_DIR/detached-signatures.json" "$WORK/signed/$APK"
 printf '%s  %s\n' "$SIGNED_SHA" "$APK" > "$WORK/signed/$APK.sha256"
 (cd "$WORK/signed" && sha256sum -c "$APK.sha256")
@@ -68,7 +68,7 @@ import sys,re
 line=open(sys.argv[1]).readline()
 assert line.startswith('package:'),line
 v=dict(re.findall(r"(\w+)='([^']*)'",line))
-assert v['name']=='com.aistra.hail' and v['versionCode']=='51' and v['versionName']=='1.13.15',v
+assert v['name']=='com.aistra.hail' and v['versionCode']=='52' and v['versionName']=='1.13.15',v
 PY
 }
 verify_signed "$WORK/signed/$APK" "$WORK/signed-cert.txt"
@@ -123,8 +123,8 @@ assert r["body"].strip()==(w/"release-notes.md").read_text().strip()
 a={x["id"]:x for x in r["assets"]}
 apk, checksum=int(sys.argv[3]),int(sys.argv[4])
 assert set(a)=={apk,checksum} and len(r["assets"])==2
-assert a[apk]["name"]=="Hail-v1.13.15.apk" and a[apk]["size"]==10327122 and a[apk]["state"]=="uploaded" and a[apk]["digest"]=="sha256:"+sys.argv[6]
-assert a[checksum]["name"]=="Hail-v1.13.15.apk.sha256" and a[checksum]["size"]==84 and a[checksum]["state"]=="uploaded" and a[checksum]["digest"]=="sha256:b84cd08ac1f7a4b754bc757b9aa9e41e97e061710d5c43c50cf6b773b4b813a6"
+assert a[apk]["name"]=="Hail-v1.13.15.apk" and a[apk]["size"]==10344533 and a[apk]["state"]=="uploaded" and a[apk]["digest"]=="sha256:"+sys.argv[6]
+assert a[checksum]["name"]=="Hail-v1.13.15.apk.sha256" and a[checksum]["size"]==84 and a[checksum]["state"]=="uploaded" and a[checksum]["digest"]=="sha256:8ae64de117a7007e93b4d2ac3098e2a94686425cd8205a8834c26b18d1b6d764"
 PY
 }
 verify_draft
@@ -154,4 +154,4 @@ cmp "$WORK/public-check/$APK" "$WORK/signed/$APK"
 cmp "$WORK/public-check/$APK.sha256" "$WORK/signed/$APK.sha256"
 verify_signed "$WORK/public-check/$APK" "$WORK/public-cert.txt"
 echo "Public signed Hail release verified: https://github.com/$REPO/releases/tag/$TAG"
-printf 'Published and independently verified Hail %s (51).\nSource SHA: %s\nAPK SHA-256: %s\nSigner SHA-256: %s\n' "$VERSION" "$SOURCE_SHA" "$SIGNED_SHA" "$FP" >> "$GITHUB_STEP_SUMMARY"
+printf 'Published and independently verified Hail %s (52).\nSource SHA: %s\nAPK SHA-256: %s\nSigner SHA-256: %s\n' "$VERSION" "$SOURCE_SHA" "$SIGNED_SHA" "$FP" >> "$GITHUB_STEP_SUMMARY"
