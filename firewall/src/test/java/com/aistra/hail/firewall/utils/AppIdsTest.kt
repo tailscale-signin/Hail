@@ -29,11 +29,14 @@ class AppIdsTest {
     }
 
     @Test
-    fun isBlockable_rejectsSharedSystemUids() {
-        assertFalse(AppIds.isBlockable(1000))
-        assertFalse(AppIds.isBlockable(1001))
-        assertFalse(AppIds.isBlockable(9999))
-        assertFalse(AppIds.isBlockable(1001000))
+    fun isBlockable_acceptsSystemApplicationUids() {
+        assertTrue(AppIds.isBlockable(1000))
+        assertTrue(AppIds.isBlockable(1001))
+        assertTrue(AppIds.isBlockable(9999))
+        assertTrue(AppIds.isBlockable(1001000))
+        assertFalse(AppIds.isBlockable(0))
+        assertFalse(AppIds.isBlockable(999))
+        assertFalse(AppIds.isBlockable(-2))
     }
 
     @Test

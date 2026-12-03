@@ -868,30 +868,7 @@ class FirewallFragment : FirewallFragmentHost() {
         backendBannerOpenShizuku.setOnClickListener { ShizukuPackageResolver.launch(firewallContext) }
         recyclerView.layoutManager = LinearLayoutManager(firewallContext)
         appListAdapter = AppListAdapter(
-            onAppClick = { appInfo ->
-                if (isFirewallProcessRunning) return@AppListAdapter
-                if (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission()) {
-                    appListAdapter.notifyDataSetChanged()
-                    return@AppListAdapter
-                }
-
-                val group = appList.filter { it.key == appInfo.key || (it.uid == appInfo.uid && appInfo.uid != -1 && it.isSelectable) }.map { it.key }
-                appList.replaceAll { if (it.key in group) it.copy(isSelected = appInfo.isSelected, appFirewallMode = appInfo.appFirewallMode) else it }
-                updateSelectedCount()
-                saveSelectedApps()
-                sortAndFilterApps(preserveScrollPosition = true)
-
-                if (isFirewallEnabled && firewallMode.allowsDynamicSelection()) {
-                    val isSelected = appInfo.isSelected
-
-                    val shouldBlock = FirewallTargets.shouldBlockOnToggle(firewallMode, isSelected,
-                        appInfo.appFirewallMode, ScreenLockModeReceiver.isDeviceLocked(requireContext()))
-                    val operation = FirewallOperations.delta(requireContext(), group, shouldBlock)
-                    viewLifecycleOwner.lifecycleScope.launch {
-                        showOperationResult(operation.await())
-                    }
-                }
-            },
+            onAppClick = { appInfo -> handleAppClick(appInfo) },
             onAppLongClick = { appInfo ->
                 toggleFavorite(appInfo)
             },
@@ -906,6 +883,47 @@ class FirewallFragment : FirewallFragmentHost() {
         defaultItemAnimator = recyclerView.itemAnimator
         (defaultItemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
 
+    }
+
+    private fun handleAppClick(appInfo: AppInfo) {
+        if (isFirewallProcessRunning) return
+        if (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission()) {
+            appListAdapter.notifyDataSetChanged()
+            return
+        }
+
+        val wasSelected = appList.any { it.key == appInfo.key && it.isSelected }
+        if (appInfo.isSelected && !wasSelected && AppIds.isSystemUid(appInfo.uid)) {
+            FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
+                .setTitle(R.string.hail_fw_system_uid_rule_title)
+                .setMessage(getString(R.string.hail_fw_system_uid_rule_message, AppIds.appIdOf(appInfo.uid)))
+                .setNegativeButton(R.string.hail_fw_cancel) { _, _ -> appListAdapter.notifyDataSetChanged() }
+                .setPositiveButton(R.string.hail_fw_system_uid_rule_apply) { _, _ -> applyAppSelection(appInfo) }
+                .show()
+            return
+        }
+        applyAppSelection(appInfo)
+    }
+
+    private fun applyAppSelection(appInfo: AppInfo) {
+        if (isFirewallProcessRunning) {
+            appListAdapter.notifyDataSetChanged()
+            return
+        }
+        val group = appList.filter { it.key == appInfo.key || (it.uid == appInfo.uid && appInfo.uid != -1 && it.isSelectable) }.map { it.key }
+        appList.replaceAll { if (it.key in group) it.copy(isSelected = appInfo.isSelected, appFirewallMode = appInfo.appFirewallMode) else it }
+        updateSelectedCount()
+        saveSelectedApps()
+        sortAndFilterApps(preserveScrollPosition = true)
+
+        if (isFirewallEnabled && firewallMode.allowsDynamicSelection()) {
+            val shouldBlock = FirewallTargets.shouldBlockOnToggle(firewallMode, appInfo.isSelected,
+                appInfo.appFirewallMode, ScreenLockModeReceiver.isDeviceLocked(requireContext()))
+            val operation = FirewallOperations.delta(requireContext(), group, shouldBlock)
+            viewLifecycleOwner.lifecycleScope.launch {
+                showOperationResult(operation.await())
+            }
+        }
     }
 
     private fun submitInstant(onCommit: () -> Unit) {
@@ -939,6 +957,9 @@ class FirewallFragment : FirewallFragmentHost() {
         val dialog = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
             .setTitle(firewallContext.getString(if (select) R.string.hail_fw_select_all else R.string.hail_fw_unselect_all))
             .setNegativeButton(firewallContext.getString(R.string.hail_fw_cancel), null)
+        if (select && all.any { AppIds.isSystemUid(it.uid) }) {
+            dialog.setMessage(R.string.hail_fw_system_uid_rule_message_bulk)
+        }
         val narrowed = filtered.isNotEmpty() && (currentQuery.isNotEmpty() || currentCategory != Category.NONE)
         if (narrowed) {
             dialog.setPositiveButton(firewallContext.getString(R.string.hail_fw_bulk_only_filtered, filtered.size)) { _, _ -> apply(filtered) }
