@@ -230,7 +230,9 @@ open class ApiActivity : FragmentActivity() {
     private suspend fun launchApp(pkg: String, tagName: String? = null) {
         val mode = HailData.workingMode
         val trace = DecisionLog.begin(requestSource, "launch", mode, pkg)
-        val target = AppManager.prepareLaunch(pkg, mode, trace) {
+        val target = AppManager.prepareLaunch(pkg, mode, trace, onUnfrozen = { count ->
+            FreezeFeedback.showUnfrozen(count)
+        }) {
             if (tagName != null) {
                 val tagId = HailData.tags.find { it.first == tagName }?.second
                     ?: throw IllegalStateException("Tag unavailable:\n$tagName")
