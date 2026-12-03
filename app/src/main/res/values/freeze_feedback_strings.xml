@@ -4,4 +4,8 @@
         <item quantity="one">%d app frozen</item>
         <item quantity="other">%d apps frozen</item>
     </plurals>
+    <plurals name="apps_unfrozen_count">
+        <item quantity="one">%d app unfrozen</item>
+        <item quantity="other">%d apps unfrozen</item>
+    </plurals>
 </resources>
