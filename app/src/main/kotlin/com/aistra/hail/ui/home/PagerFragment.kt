@@ -607,15 +607,21 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     // Freeze completion is count-only, even when automatic firewall readback fails.
                     // The independent firewall failure remains in DecisionLog and package status controls.
                     origin.root.showActionFeedback(if (frozen) null else result.failureDetails(false))
-                    if (frozen && isResumed) FreezeFeedback.show(result, origin.root)
+                    if (isResumed) {
+                        if (frozen) FreezeFeedback.show(result, origin.root)
+                        else FreezeFeedback.showUnfrozen(result, origin.root)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 trace?.error("action_failed", packages.singleOrNull(), e)
                 if (_binding === origin) {
-                    if (frozen && isResumed) FreezeFeedback.show(0, origin.root)
-                    else if (!frozen) origin.root.showActionFeedback(e.localizedMessage ?: host.getString(R.string.permission_denied))
+                    if (isResumed) {
+                        if (frozen) FreezeFeedback.show(0, origin.root)
+                        else FreezeFeedback.showUnfrozen(0, origin.root)
+                    }
+                    if (!frozen) origin.root.showActionFeedback(e.localizedMessage ?: host.getString(R.string.permission_denied))
                 }
             } finally {
                 operations--
