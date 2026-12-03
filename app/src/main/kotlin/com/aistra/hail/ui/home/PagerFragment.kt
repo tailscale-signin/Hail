@@ -536,7 +536,9 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         binding.root.showActionFeedback(null)
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val target = AppManager.prepareLaunch(packageName, mode, trace)
+                val target = AppManager.prepareLaunch(packageName, mode, trace, onUnfrozen = { count ->
+                    _binding?.root?.takeIf { isResumed }?.let { FreezeFeedback.showUnfrozen(count, it) }
+                })
                 if (!isResumed) {
                     trace?.skipped(packageName, "Home is no longer in the foreground")
                     return@launch
