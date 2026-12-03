@@ -264,6 +264,7 @@ open class ApiActivity : FragmentActivity() {
         }
         if (pkg in result.missing || (!frozen && pkg in result.notInstalled)) throw NameNotFoundException(getString(R.string.app_not_installed))
         if (!result.reachedTarget(pkg, frozen)) throw IllegalStateException(result.failureDetails(frozen) ?: AppManager.resultMessage(result, frozen))
+        FreezeFeedback.showUnfrozen(result.changed.size)
     }
 
     private suspend fun setListFrozen(
@@ -286,6 +287,7 @@ open class ApiActivity : FragmentActivity() {
             FreezeFeedback.show(result)
             return
         }
+        FreezeFeedback.showUnfrozen(result.changed.size)
         result.failureDetails(frozen)?.let {
             if (result.failed.isNotEmpty() && result.changed.isEmpty()) throw IllegalStateException(it)
             // A partially failed tag action must not prevent the requested launch or screen lock.
