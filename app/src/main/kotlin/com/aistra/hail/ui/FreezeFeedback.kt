@@ -16,7 +16,7 @@ import com.aistra.hail.app.FreezeResult
 import com.google.android.material.snackbar.Snackbar
 import java.lang.ref.WeakReference
 
-/** Brief completion feedback for explicit freeze actions, never for routine background work. */
+/** Brief, non-blocking completion feedback for explicit freeze and unfreeze actions. */
 object FreezeFeedback {
     private var overlay: WeakReference<Snackbar>? = null
     private var toast: Toast? = null
@@ -25,10 +25,18 @@ object FreezeFeedback {
     fun show(result: FreezeResult, anchor: View? = null) = show(result.newlyFrozenCount, anchor)
 
     @MainThread
-    fun show(count: Int, anchor: View? = null) {
-        // Only installed apps newly frozen by this action count. Already frozen,
-        // repaired, absent or failed targets never inflate this completion message.
-        val message = app.resources.getQuantityString(R.plurals.apps_frozen_count, count, count)
+    fun showUnfrozen(result: FreezeResult, anchor: View? = null) = showUnfrozen(result.changed.size, anchor)
+
+    @MainThread
+    fun showUnfrozen(count: Int, anchor: View? = null) = showCount(count, anchor, R.plurals.apps_unfrozen_count)
+
+    @MainThread
+    fun show(count: Int, anchor: View? = null) = showCount(count, anchor, R.plurals.apps_frozen_count)
+
+    @MainThread
+    private fun showCount(count: Int, anchor: View?, quantity: Int) {
+        // Report only apps that changed successfully; unchanged, missing, and failed targets do not count.
+        val message = app.resources.getQuantityString(quantity, count, count)
         overlay?.get()?.dismiss()
         toast?.cancel()
         if (anchor == null) {
