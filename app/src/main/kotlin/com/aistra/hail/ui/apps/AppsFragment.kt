@@ -271,6 +271,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
                 if (disable) {
                     if (isResumed) FreezeFeedback.show(result, currentBinding.root)
                 } else {
+                    if (isResumed) FreezeFeedback.showUnfrozen(result.changed.size, currentBinding.root)
                     currentBinding.root.showActionFeedback(result.failureDetails(false))
                 }
                 if (result.changed.isEmpty()) updateAppList()
@@ -281,6 +282,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
                 if (disable) {
                     if (isResumed) FreezeFeedback.show(0, currentBinding.root)
                 } else {
+                    if (isResumed) FreezeFeedback.showUnfrozen(0, currentBinding.root)
                     currentBinding.root.showActionFeedback(getString(R.string.operation_failed,
                         error.localizedMessage ?: "Unknown"))
                 }
