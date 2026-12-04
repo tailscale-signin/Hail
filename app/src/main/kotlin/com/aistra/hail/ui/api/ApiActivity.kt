@@ -230,7 +230,9 @@ open class ApiActivity : FragmentActivity() {
     private suspend fun launchApp(pkg: String, tagName: String? = null) {
         val mode = HailData.workingMode
         val trace = DecisionLog.begin(requestSource, "launch", mode, pkg)
-        val target = AppManager.prepareLaunch(pkg, mode, trace) {
+        val target = AppManager.prepareLaunch(pkg, mode, trace, onUnfrozen = { count ->
+            FreezeFeedback.showUnfrozen(count)
+        }) {
             if (tagName != null) {
                 val tagId = HailData.tags.find { it.first == tagName }?.second
                     ?: throw IllegalStateException("Tag unavailable:\n$tagName")
@@ -264,6 +266,7 @@ open class ApiActivity : FragmentActivity() {
         }
         if (pkg in result.missing || (!frozen && pkg in result.notInstalled)) throw NameNotFoundException(getString(R.string.app_not_installed))
         if (!result.reachedTarget(pkg, frozen)) throw IllegalStateException(result.failureDetails(frozen) ?: AppManager.resultMessage(result, frozen))
+        FreezeFeedback.showUnfrozen(result.changed.size)
     }
 
     private suspend fun setListFrozen(
@@ -286,6 +289,7 @@ open class ApiActivity : FragmentActivity() {
             FreezeFeedback.show(result)
             return
         }
+        FreezeFeedback.showUnfrozen(result.changed.size)
         result.failureDetails(frozen)?.let {
             if (result.failed.isNotEmpty() && result.changed.isEmpty()) throw IllegalStateException(it)
             // A partially failed tag action must not prevent the requested launch or screen lock.

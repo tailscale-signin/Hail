@@ -480,6 +480,7 @@
     <string name="hail_fw_system_uid_rule_message">This rule targets Android app ID %1$d. Other packages may share this UID and receive the same firewall rule, including system services. Continue only if you intend to block the whole UID group.</string>
     <string name="hail_fw_system_uid_rule_message_bulk">System app selection includes UIDs that may be shared by multiple packages. A firewall rule applies to every package using the same UID, including system services.</string>
     <string name="hail_fw_system_uid_rule_apply">Apply to UID group</string>
+    <string name="hail_fw_system_uid_whitelist_excluded">Shared system UIDs are excluded from automatic whitelist blocking. Select an explicit blocking mode to manage them.</string>
     <string name="hail_fw_settings_category_security_title">Security</string>
     <string name="hail_fw_settings_category_security_desc">App lock, PIN and biometrics</string>
     <string name="hail_fw_app_lock_title">App lock</string>

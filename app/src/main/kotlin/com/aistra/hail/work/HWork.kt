@@ -1,5 +1,6 @@
 package com.aistra.hail.work
 
+import android.os.SystemClock
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -11,6 +12,12 @@ import com.aistra.hail.utils.DecisionLog
 import java.util.concurrent.TimeUnit
 
 object HWork {
+    internal const val SCREEN_OFF_WALL = "screen_off_wall"
+    internal const val SCREEN_OFF_ELAPSED = "screen_off_elapsed"
+    private const val SCREEN_OFF_WORK = HailApi.ACTION_FREEZE_ALL + ".screen_off"
+
+    fun cancelScreenOffAutoFreeze() = cancelWork(SCREEN_OFF_WORK)
+
     fun cancelWork(name: String) =
         WorkManager.getInstance(app).cancelUniqueWork(name)
 
@@ -25,10 +32,16 @@ object HWork {
 
     fun setAutoFreeze(screenOff: Boolean, source: String = "screen_off") {
         val delay = if (screenOff) HailData.autoFreezeDelay else 0L
-        val request = OneTimeWorkRequestBuilder<AutoFreezeWorker>().setInputData(
-            workDataOf(HailData.ACTION_LOCK to screenOff)
-        ).setInitialDelay(delay, TimeUnit.MINUTES).build()
-        WorkManager.getInstance(app).enqueueUniqueWork(HailApi.ACTION_FREEZE_ALL, ExistingWorkPolicy.REPLACE, request)
+        // Capture the trigger before queueing; never resolve a delayed job relative to "now".
+        val input = if (screenOff) workDataOf(
+            HailData.ACTION_LOCK to true,
+            SCREEN_OFF_WALL to System.currentTimeMillis(),
+            SCREEN_OFF_ELAPSED to SystemClock.elapsedRealtime()
+        ) else workDataOf(HailData.ACTION_LOCK to false)
+        val request = OneTimeWorkRequestBuilder<AutoFreezeWorker>().setInputData(input)
+            .setInitialDelay(delay, TimeUnit.MINUTES).build()
+        val name = if (screenOff) SCREEN_OFF_WORK else HailApi.ACTION_FREEZE_ALL
+        WorkManager.getInstance(app).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, request)
         DecisionLog.change(source, true)?.event("work_enqueued", null, "workId" to request.id.toString(),
             "delayMinutes" to delay, "screenOffTrigger" to screenOff, "policy" to "replace")
     }

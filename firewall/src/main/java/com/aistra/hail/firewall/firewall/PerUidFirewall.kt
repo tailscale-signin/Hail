@@ -16,6 +16,7 @@ import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.AppIds
 import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.MultiUserApps
+import com.aistra.hail.firewall.utils.ShizukuPackageResolver
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -299,7 +300,7 @@ object PerUidFirewall {
 
     fun requiresUidPath(context: Context, key: String): Boolean {
         val uid = resolveUid(context, key) ?: return false
-        return !AppIds.isBlockable(uid)
+        return !AppIds.isImplicitlyBlockable(uid)
     }
 
     fun supportsMobileOnly(context: Context): Boolean =
@@ -330,8 +331,25 @@ object PerUidFirewall {
 
     private suspend fun prepare(context: Context, key: String, rule: Int, chains: List<Int>): Prepared {
         val uid = resolveUidChecked(context, key) ?: return Prepared.Skipped(UNRESOLVED)
-        if (uid == context.applicationInfo.uid && rule == RULE_DENY) {
-            return Prepared.Skipped(RuleOutcome(false, "Hail's own UID cannot be firewalled"))
+        if (rule == RULE_DENY) {
+            if (uid == context.applicationInfo.uid) {
+                return Prepared.Skipped(RuleOutcome(false, "Hail's own UID cannot be firewalled"))
+            }
+            val mode = FirewallMode.fromName(context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+                .getString(MainActivity.KEY_FIREWALL_MODE, null))
+            if (mode == FirewallMode.WHITELIST && !AppIds.isImplicitlyBlockable(uid)) {
+                return Prepared.Skipped(RuleOutcome(false, "System UID is excluded from automatic whitelist blocking"))
+            }
+            // A package name alone cannot establish that a shared UID is safe to block.
+            val aliases = foregroundGroup(context, key).map { AppKey.packageOf(it) }
+            if (AppIds.isSystemUid(uid) && (aliases.isEmpty() || AppKey.packageOf(key) !in aliases)) {
+                return Prepared.Skipped(RuleOutcome(false, "System UID package group could not be verified"))
+            }
+            if ((aliases + AppKey.packageOf(key)).any {
+                    it == context.packageName || ShizukuPackageResolver.isShizukuPackage(context, it)
+                }) {
+                return Prepared.Skipped(RuleOutcome(false, "UID shares Hail or its Shizuku backend"))
+            }
         }
         if (AppIds.isBlockable(uid)) return Prepared.Applicable(key, chains.map { UidRule(uid, rule, it) })
         if (rule == RULE_DEFAULT) return Prepared.Skipped(OK)

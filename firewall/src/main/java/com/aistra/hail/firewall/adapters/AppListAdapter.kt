@@ -25,6 +25,7 @@ import com.google.android.material.color.MaterialColors
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.children
 import com.aistra.hail.firewall.firewall.FirewallTargets
+import com.aistra.hail.firewall.utils.AppIds
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.UiUtils
 
@@ -209,7 +210,7 @@ class AppListAdapter(
                 itemView.setOnLongClickListener(null)
             }
 
-            val dim = if (appInfo.isSelectable) 1f else 0.5f
+            val dim = if (appInfo.isSelectableIn(isWhitelistMode)) 1f else 0.5f
             (appInfoButton.parent as ViewGroup).children.forEach { it.alpha = if (it === appInfoButton) 1f else dim }
             bindInteractions(appInfo, selectionEnabled)
             bindModeControls(appInfo)
@@ -306,7 +307,7 @@ class AppListAdapter(
         }
 
         private fun bindInteractions(appInfo: AppInfo, selectionEnabled: Boolean) {
-            val blockable = appInfo.isSelectable
+            val blockable = appInfo.isSelectableIn(isWhitelistMode)
             if (selectionEnabled && blockable) {
                 val toggled = appInfo.copy(isSelected = !appInfo.isSelected)
                 appSwitch.isEnabled = true
@@ -328,6 +329,7 @@ class AppListAdapter(
                 itemView.setOnClickListener {
                     val message = when {
                         appInfo.vpnLocked -> R.string.hail_fw_vpn_other_profiles_unsupported
+                        isWhitelistMode && AppIds.isSystemUid(appInfo.uid) -> R.string.hail_fw_system_uid_whitelist_excluded
                         appInfo.hasInternet -> R.string.hail_fw_app_unsupported_system_uid
                         else -> R.string.hail_fw_app_info_internet_no
                     }

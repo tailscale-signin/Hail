@@ -351,6 +351,7 @@ object AppManager {
     /** Null is a confirmed installed component with no launch screen; actual lookup/launch failures still throw. */
     suspend fun prepareLaunch(pkg: String, mode: String = HailData.workingMode,
                               trace: DecisionTrace? = DecisionLog.begin("app_manager", "launch", mode, pkg),
+                              onUnfrozen: suspend (Int) -> Unit = {},
                               beforeUnfreeze: suspend () -> Unit = {}): Intent? {
         val hasLauncher = withContext(Dispatchers.IO) {
             val record = PackageLookup(mode, trace).find(pkg)
@@ -375,6 +376,7 @@ object AppManager {
                 throw PackageManager.NameNotFoundException(app.getString(R.string.app_not_installed))
             if (pkg in result.failed) throw IllegalStateException(resultMessage(result, false))
             thawed = pkg in result.changed
+            if (thawed) onUnfrozen(1)
         }
         return withContext(Dispatchers.IO) {
             var intent = app.packageManager.getLaunchIntentForPackage(pkg)

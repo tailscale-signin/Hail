@@ -886,7 +886,10 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     private fun handleAppClick(appInfo: AppInfo) {
-        if (isFirewallProcessRunning) return
+        if (isFirewallProcessRunning || !appInfo.isSelectableIn(firewallMode == FirewallMode.WHITELIST)) {
+            appListAdapter.notifyDataSetChanged()
+            return
+        }
         if (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission()) {
             appListAdapter.notifyDataSetChanged()
             return
@@ -906,11 +909,16 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     private fun applyAppSelection(appInfo: AppInfo) {
-        if (isFirewallProcessRunning) {
+        val current = appList.firstOrNull { it.key == appInfo.key }
+        if (isFirewallProcessRunning || current == null || current.uid != appInfo.uid ||
+            !current.isSelectableIn(firewallMode == FirewallMode.WHITELIST) ||
+            (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission())) {
             appListAdapter.notifyDataSetChanged()
             return
         }
-        val group = appList.filter { it.key == appInfo.key || (it.uid == appInfo.uid && appInfo.uid != -1 && it.isSelectable) }.map { it.key }
+        val group = appList.filter { it.key == appInfo.key ||
+            (it.uid == appInfo.uid && appInfo.uid >= 0 && it.isSelectableIn(firewallMode == FirewallMode.WHITELIST))
+        }.map { it.key }
         appList.replaceAll { if (it.key in group) it.copy(isSelected = appInfo.isSelected, appFirewallMode = appInfo.appFirewallMode) else it }
         updateSelectedCount()
         saveSelectedApps()
@@ -939,14 +947,26 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     private fun selectableFilteredApps(): List<AppInfo> =
-        filteredAppList.filter { it.isSelectable }
+        filteredAppList.filter { it.isSelectableIn(firewallMode == FirewallMode.WHITELIST) }
 
     private fun showBulkSelectDialog(select: Boolean) {
+        val selectedMode = firewallMode
+        val whitelist = selectedMode == FirewallMode.WHITELIST
         val filtered = selectableFilteredApps().filter { it.isSelected != select }
-        val all = appList.filter { it.isSelected != select && it.isSelectable && (showSystemApps || !it.isSystem || it.isSelected) }
-        if (all.isEmpty()) return
-        val apply = { changed: List<AppInfo> ->
-            val keys = changed.map { it.key }.toSet()
+        val all = appList.filter { it.isSelected != select && it.isSelectableIn(whitelist) &&
+            (showSystemApps || !it.isSystem || it.isSelected) }
+        if (all.isEmpty() && filtered.isEmpty()) return
+        val apply = applySelection@{ changed: List<AppInfo> ->
+            if (firewallMode != selectedMode || isFirewallProcessRunning ||
+                (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission())) return@applySelection
+            val currentByKey = appList.associateBy { it.key }
+            // Do not apply a dialog to a different UID after package/profile changes.
+            if (changed.any { currentByKey[it.key]?.uid != it.uid }) return@applySelection
+            val chosenKeys = changed.map { it.key }.toSet()
+            val chosenUids = changed.map { it.uid }.filter { it >= 0 }.toSet()
+            val keys = appList.filter {
+                it.isSelectableIn(whitelist) && (it.key in chosenKeys || it.uid in chosenUids)
+            }.map { it.key }.toSet()
             for (i in appList.indices) if (appList[i].key in keys) appList[i] = appList[i].copy(isSelected = select)
             updateSelectedCount()
             saveSelectedApps()
@@ -957,10 +977,10 @@ class FirewallFragment : FirewallFragmentHost() {
         val dialog = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
             .setTitle(firewallContext.getString(if (select) R.string.hail_fw_select_all else R.string.hail_fw_unselect_all))
             .setNegativeButton(firewallContext.getString(R.string.hail_fw_cancel), null)
-        if (select && all.any { AppIds.isSystemUid(it.uid) }) {
+        if (select && (all + filtered).any { AppIds.isSystemUid(it.uid) }) {
             dialog.setMessage(R.string.hail_fw_system_uid_rule_message_bulk)
         }
-        val narrowed = filtered.isNotEmpty() && (currentQuery.isNotEmpty() || currentCategory != Category.NONE)
+        val narrowed = filtered.isNotEmpty() && (all.isEmpty() || currentQuery.isNotEmpty() || currentCategory != Category.NONE)
         if (narrowed) {
             dialog.setPositiveButton(firewallContext.getString(R.string.hail_fw_bulk_only_filtered, filtered.size)) { _, _ -> apply(filtered) }
             if (all.size > filtered.size) {
@@ -1623,7 +1643,7 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private fun morphSelectedCount(count: Int) {
         val ring = findViewById<CircularProgressIndicator>(R.id.hail_fw_selectedCountRing)
-        ring.max = appList.count { it.isSelectable && (showSystemApps || !it.isSystem || it.isSelected) }.coerceAtLeast(1)
+        ring.max = appList.count { it.isSelectableIn(firewallMode == FirewallMode.WHITELIST) && (showSystemApps || !it.isSystem || it.isSelected) }.coerceAtLeast(1)
         ring.setProgressCompat(count, true)
         val from = selectedCountText.text.toString().toIntOrNull() ?: count
         if (from == count) return

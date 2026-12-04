@@ -40,6 +40,16 @@ class AppIdsTest {
     }
 
     @Test
+    fun implicitRulesKeepSharedSystemUidsExcluded() {
+        for (uid in listOf(0, 999, 1000, 1001, 9999, 1001000, 1009999)) {
+            assertFalse(AppIds.isImplicitlyBlockable(uid))
+        }
+        assertTrue(AppIds.isImplicitlyBlockable(10000))
+        assertTrue(AppIds.isImplicitlyBlockable(1010000))
+        assertTrue(AppIds.isImplicitlyBlockable(-1))
+    }
+
+    @Test
     fun isBlockable_failsOpenForUnknownUid() {
         assertTrue(AppIds.isBlockable(-1))
     }
