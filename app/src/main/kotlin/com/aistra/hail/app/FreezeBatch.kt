@@ -24,6 +24,10 @@ data class FreezeResult(
     val newlyFrozenCount: Int
         get() = (changed - retainedSettings - previouslyFrozen).size
 
+    /** Count only successfully thawed installed apps, not retained settings or failed targets. */
+    val newlyUnfrozenCount: Int
+        get() = (changed - retainedSettings - missing - notInstalled - failed - unchanged).size
+
     fun reachedTarget(pkg: String, freezing: Boolean = false) =
         pkg in changed || pkg in unchanged || (freezing && pkg in notInstalled)
 }

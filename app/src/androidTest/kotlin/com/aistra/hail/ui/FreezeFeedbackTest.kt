@@ -130,6 +130,33 @@ class FreezeFeedbackTest {
         assertQuietFreeze(it, HailApi.ACTION_FREEZE, external = true)
     }
 
+    @Test fun unfreezeFeedbackRequiresMultipleChangedAppsAndNonShortcutOrigin() = withMissingTargets { scenario ->
+        val anchorId = android.R.id.content
+        val result = FreezeResult(
+            changed = setOf("first.app", "second.app", "retained.setting"),
+            unchanged = setOf("already.unfrozen"), missing = setOf("missing.app"),
+            failed = setOf("failed.app"), retainedSettings = setOf("retained.setting")
+        )
+        val twoMessage = context.resources.getQuantityString(R.plurals.apps_unfrozen_count, 2, 2)
+        assertEquals(2, result.newlyUnfrozenCount)
+        scenario.onActivity { host ->
+            val anchor = host.findViewById<View>(anchorId)
+            FreezeFeedback.showUnfrozen(0, anchor)
+            FreezeFeedback.showUnfrozen(1, anchor)
+            FreezeFeedback.showUnfrozen(result, anchor, HailApi.WIDGET)
+            FreezeFeedback.showUnfrozen(result, anchor, HailApi.SHORTCUT)
+        }
+        instrumentation.waitForIdleSync()
+        assertFalse(device.wait(Until.hasObject(By.res(context.packageName, "snackbar_text")), 1000))
+        scenario.onActivity { host ->
+            FreezeFeedback.showUnfrozen(result, host.findViewById<View>(anchorId))
+        }
+        val overlay = requireNotNull(device.wait(Until.findObject(
+            By.res(context.packageName, "snackbar_text").text(twoMessage)), 4000))
+        assertEquals(twoMessage, overlay.text)
+        assertTrue(device.wait(Until.gone(By.res(context.packageName, "snackbar_text").text(twoMessage)), 8000))
+    }
+
     @Test fun partialAndRepeatedFreezeCountNewlyFrozenAppsOnly() = withMissingTargets { scenario ->
         val partial = FreezeResult(
             changed = setOf("newly.frozen", "repaired.frozen", "retained.changed"),
