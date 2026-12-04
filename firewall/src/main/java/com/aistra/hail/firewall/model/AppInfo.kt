@@ -19,5 +19,8 @@ data class AppInfo(
 
     val isSelectable: Boolean get() = hasInternet && AppIds.isBlockable(uid) && !vpnLocked
 
+    fun isSelectableIn(whitelist: Boolean): Boolean =
+        isSelectable && (!whitelist || AppIds.isImplicitlyBlockable(uid))
+
     val key: String get() = AppKey.of(userId, packageName)
 }

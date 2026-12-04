@@ -21,7 +21,7 @@ object WhitelistFilter {
         showSystemApps: Boolean
     ): Boolean = enabled &&
         hasInternet &&
-        AppIds.isBlockable(uid) &&
+        AppIds.isImplicitlyBlockable(uid) &&
         (showSystemApps || !isSystem)
 
     fun compute(context: Context, selectedPkgs: List<String>, showSystemApps: Boolean): WhitelistResult {
@@ -51,7 +51,7 @@ object WhitelistFilter {
         val perProfileSelection = MultiUserApps.isEnabled(context)
         val secondary = if (WorkingMode.of(context) == WorkingMode.VPN) emptyList() else MultiUserApps.cachedSnapshot(context).apps
         for (app in secondary) {
-            if (!AppIds.isBlockable(app.uid)) continue
+            if (!AppIds.isImplicitlyBlockable(app.uid)) continue
             if (isSelected(selectedPkgs, app, perProfileSelection)) toAllow.add(app.key)
             else toBlock.add(app.key)
         }

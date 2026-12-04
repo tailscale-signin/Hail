@@ -100,7 +100,10 @@ object FirewallUtils {
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         val enabled = prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
         val mode = firewallMode(prefs)
-        val autoFirewalled = enabled &&
+        // New-app automation is not explicit consent to target a shared system UID.
+        val implicitEligible = PerUidFirewall.resolveUid(context, packageName)
+            ?.let { AppIds.isImplicitlyBlockable(it) } == true
+        val autoFirewalled = enabled && implicitEligible &&
             prefs.getBoolean(MainActivity.KEY_AUTO_FIREWALL_NEW_APPS, false) &&
             mode != FirewallMode.WHITELIST
         if (autoFirewalled) {
@@ -112,7 +115,7 @@ object FirewallUtils {
                     .apply()
             }
         }
-        if (autoFirewalled || (enabled && mode == FirewallMode.WHITELIST)) {
+        if (autoFirewalled || (enabled && implicitEligible && mode == FirewallMode.WHITELIST)) {
             context.sendBroadcast(Intent(context, FirewallControlReceiver::class.java).apply {
                 action = MainActivity.ACTION_FIREWALL_CONTROL
                 putExtra(MainActivity.EXTRA_FIREWALL_ENABLED, true)
@@ -242,7 +245,13 @@ object FirewallUtils {
         val vpn = WorkingMode.of(context) == WorkingMode.VPN
         val candidates = keys.map { AppKey.normalize(it) }.flatMap { sharedUidKeys(context, it) }.distinct()
             .filterNot { isSelfOrBackend(context, it) || (vpn && AppKey.isSecondary(it)) }
-        val targets = if (block) candidates.filter { PerUidFirewall.isBlockableKey(context, it) } else candidates
+        val whitelist = firewallMode(prefs) == FirewallMode.WHITELIST
+        val targets = if (block) candidates.filter { key ->
+            if (!PerUidFirewall.isBlockableKey(context, key)) false
+            else if (whitelist) PerUidFirewall.resolveUidChecked(context, key)
+                ?.let { AppIds.isImplicitlyBlockable(it) } == true
+            else true
+        } else candidates
         if (targets.isEmpty()) {
             errors["_firewall"] = "[NO_TARGETS] No eligible apps"
             return@performOperation false

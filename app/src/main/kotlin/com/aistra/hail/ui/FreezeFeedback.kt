@@ -25,10 +25,14 @@ object FreezeFeedback {
     fun show(result: FreezeResult, anchor: View? = null) = show(result.newlyFrozenCount, anchor)
 
     @MainThread
-    fun showUnfrozen(result: FreezeResult, anchor: View? = null) = showUnfrozen(result.changed.size, anchor)
+    fun showUnfrozen(result: FreezeResult, anchor: View? = null, source: String? = null) =
+        showUnfrozen(result.newlyUnfrozenCount, anchor, source)
 
     @MainThread
-    fun showUnfrozen(count: Int, anchor: View? = null) = showCount(count, anchor, R.plurals.apps_unfrozen_count)
+    fun showUnfrozen(count: Int, anchor: View? = null, source: String? = null) {
+        if (!UnfreezeFeedbackPolicy.shouldShow(count, source)) return
+        showCount(count, anchor, R.plurals.apps_unfrozen_count)
+    }
 
     @MainThread
     fun show(count: Int, anchor: View? = null) = showCount(count, anchor, R.plurals.apps_frozen_count)

@@ -271,7 +271,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
                 if (disable) {
                     if (isResumed) FreezeFeedback.show(result, currentBinding.root)
                 } else {
-                    if (isResumed) FreezeFeedback.showUnfrozen(result.changed.size, currentBinding.root)
+                    if (isResumed) FreezeFeedback.showUnfrozen(result, currentBinding.root)
                     currentBinding.root.showActionFeedback(result.failureDetails(false))
                 }
                 if (result.changed.isEmpty()) updateAppList()

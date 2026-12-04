@@ -153,8 +153,10 @@ object FreezeFirewall {
         val manual = manualTargets(context, prefs)
         val eligible = packages.filterTo(linkedSetOf()) { pkg ->
             val aliases = groups.getValue(pkg)
+            val implicitEligible = !frozen || PerUidFirewall.resolveUidChecked(context, pkg)
+                ?.let { AppIds.isImplicitlyBlockable(it) } == true
             val valid = aliases.none { it == context.packageName || ShizukuPackageResolver.isShizukuPackage(context, AppKey.packageOf(it)) } &&
-                PerUidFirewall.isBlockableKey(context, pkg)
+                PerUidFirewall.isBlockableKey(context, pkg) && implicitEligible
             if (!valid) errors[pkg] = "This UID cannot be firewalled safely"
             valid
         }

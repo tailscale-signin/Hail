@@ -29,11 +29,24 @@ class AppIdsTest {
     }
 
     @Test
-    fun isBlockable_rejectsSharedSystemUids() {
-        assertFalse(AppIds.isBlockable(1000))
-        assertFalse(AppIds.isBlockable(1001))
-        assertFalse(AppIds.isBlockable(9999))
-        assertFalse(AppIds.isBlockable(1001000))
+    fun isBlockable_acceptsSystemApplicationUids() {
+        assertTrue(AppIds.isBlockable(1000))
+        assertTrue(AppIds.isBlockable(1001))
+        assertTrue(AppIds.isBlockable(9999))
+        assertTrue(AppIds.isBlockable(1001000))
+        assertFalse(AppIds.isBlockable(0))
+        assertFalse(AppIds.isBlockable(999))
+        assertFalse(AppIds.isBlockable(-2))
+    }
+
+    @Test
+    fun implicitRulesKeepSharedSystemUidsExcluded() {
+        for (uid in listOf(0, 999, 1000, 1001, 9999, 1001000, 1009999)) {
+            assertFalse(AppIds.isImplicitlyBlockable(uid))
+        }
+        assertTrue(AppIds.isImplicitlyBlockable(10000))
+        assertTrue(AppIds.isImplicitlyBlockable(1010000))
+        assertTrue(AppIds.isImplicitlyBlockable(-1))
     }
 
     @Test
