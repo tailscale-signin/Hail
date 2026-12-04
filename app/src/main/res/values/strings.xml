@@ -150,6 +150,10 @@
     <string name="auto_freeze_after_lock">After screen locked</string>
     <string name="skip_while_charging">Skip while charging</string>
     <string name="skip_foreground_app">Skip foreground app</string>
+    <string name="screen_off_foreground_protection">Protect foreground at screen off</string>
+    <string name="screen_off_foreground_protection_ready">The app on screen when you lock the device is excluded for that lock cycle only. Usage access granted.</string>
+    <string name="screen_off_foreground_protection_setup">Grant usage access. Screen-off auto-freeze is skipped when the foreground cannot be verified.</string>
+    <string name="skip_foreground_manual">Skip foreground app in manual auto-freeze</string>
     <string name="title_customize">Customize</string>
     <string name="grayscale_icon">Grayscale icon</string>
     <string name="compact_icon">Compact icon</string>

@@ -117,6 +117,7 @@ class SettingsFragment : MainFragment(), MenuProvider {
         val shortcutAssistantEnabled = remember {
             mutableStateOf(ShortcutPinAccessibilityService.isEnabled(requireContext()))
         }
+        val usageAccessGranted = remember { mutableStateOf(HSystem.checkOpUsageStats(requireContext())) }
         val repairMessage = remember { mutableStateOf(R.string.home_surfaces_repair_summary) }
         val showLauncherRestoreHelp = remember { mutableStateOf(false) }
         DisposableEffect(viewLifecycleOwner) {
@@ -124,6 +125,7 @@ class SettingsFragment : MainFragment(), MenuProvider {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     shortcutAssistantEnabled.value = ShortcutPinAccessibilityService.isEnabled(requireContext())
+                    usageAccessGranted.value = HSystem.checkOpUsageStats(requireContext())
                 }
             }
             lifecycle.addObserver(observer)
@@ -296,8 +298,13 @@ class SettingsFragment : MainFragment(), MenuProvider {
             switchPreference(
                 rememberState = { autoFreezeAfterLock },
                 onValueChange = { _, value ->
-                    app.setAutoFreezeService(value)
-                    true
+                    if (value && !HSystem.checkOpUsageStats(requireContext())) {
+                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        false
+                    } else {
+                        app.setAutoFreezeService(value)
+                        true
+                    }
                 },
                 titleId = R.string.auto_freeze_after_lock,
                 icon = Icons.Outlined.ScreenLockPortrait
@@ -319,6 +326,16 @@ class SettingsFragment : MainFragment(), MenuProvider {
                 enabled = autoFreezeAfterLock.value,
                 icon = Icons.Outlined.BatteryChargingFull
             )
+            preference(
+                key = "screen_off_foreground_protection",
+                title = { Text(stringResource(R.string.screen_off_foreground_protection)) },
+                summary = { Text(stringResource(if (usageAccessGranted.value)
+                    R.string.screen_off_foreground_protection_ready else R.string.screen_off_foreground_protection_setup)) },
+                icon = { Icon(imageVector = Icons.Outlined.Android, contentDescription = null) },
+                onClick = {
+                    startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            )
             switchPreference(
                 key = HailData.SKIP_FOREGROUND_APP,
                 defaultValue = false,
@@ -328,8 +345,7 @@ class SettingsFragment : MainFragment(), MenuProvider {
                         false
                     } else true
                 },
-                titleId = R.string.skip_foreground_app,
-                enabled = autoFreezeAfterLock.value,
+                titleId = R.string.skip_foreground_manual,
                 icon = Icons.Outlined.Android
             )
             switchPreference(
