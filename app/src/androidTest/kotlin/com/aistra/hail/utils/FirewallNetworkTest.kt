@@ -1,6 +1,7 @@
 package com.aistra.hail.utils
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
@@ -8,6 +9,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
@@ -275,8 +277,7 @@ class FirewallNetworkTest {
             assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
             assertTrue(ManualFirewallState.intent(prefs))
             assertEquals(setOf(target), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
-            val notification = requireNotNull(context.getSystemService(NotificationManager::class.java)
-                .activeNotifications.firstOrNull { it.id == 4002 }?.notification)
+            val notification = awaitControlNotification(4002)
             assertNotNull("Successful Focus Tracker updates retain the settings click target", notification.contentIntent)
             val stop = notification.actions.orEmpty().single {
                 it.title.toString() == context.getString(com.aistra.hail.firewall.R.string.hail_fw_control_disable_action)
@@ -342,7 +343,7 @@ class FirewallNetworkTest {
                 assertTrue(enabled.diagnosticSummary(), enabled.success && enabled.errors.isEmpty())
                 waitFor("The manual foreground watcher is running") { ForegroundTaskWatcher.isActive }
                 val manager = context.getSystemService(NotificationManager::class.java)
-                val notification = requireNotNull(manager.activeNotifications.firstOrNull { it.id == 4002 }?.notification)
+                val notification = awaitControlNotification(4002)
                 assertNotNull(notification.contentIntent)
                 val stop = notification.actions.orEmpty().single {
                     it.title.toString() == context.getString(com.aistra.hail.firewall.R.string.hail_fw_control_disable_action)
@@ -371,9 +372,7 @@ class FirewallNetworkTest {
 
                 prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.SCREEN_LOCK_MODE.name).commit()
                 assertTrue(FirewallUtils.toggleResult(context, prefs, true).success)
-                waitFor("Screen-lock monitoring starts for the live manual intent") {
-                    manager.activeNotifications.any { it.id == 4003 }
-                }
+                awaitControlNotification(4003)
                 FirewallUtils.stateLock.withLock {
                     ManualFirewallState.recordIntent(prefs, false)
                     assertTrue("Cleanup has not yet cleared the legacy enable marker", FirewallUtils.loadFirewallEnabled(prefs))
@@ -865,6 +864,23 @@ class FirewallNetworkTest {
     private fun counter(pkg: String, name: String) = shell("run-as $pkg cat files/$name").toLongOrNull() ?: 0
     private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(
         instrumentation.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText().trim() }
+
+    private suspend fun awaitControlNotification(id: Int): Notification {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            assertEquals("Notification-control validation requires the debug app's notification permission",
+                PackageManager.PERMISSION_GRANTED, context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS))
+        }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        assertTrue("Notification-control validation requires notifications to be enabled", manager.areNotificationsEnabled())
+        var published: Notification? = null
+        // Android may defer FGS notification publication after the service and watcher
+        // have already started. Await the real notification; never construct a test action.
+        waitFor("Android publishes firewall control notification $id", 20_000) {
+            published = manager.activeNotifications.firstOrNull { it.id == id }?.notification
+            published != null
+        }
+        return requireNotNull(published)
+    }
 
     private suspend fun waitFor(message: String, timeout: Long = 12_000, predicate: suspend () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeout
