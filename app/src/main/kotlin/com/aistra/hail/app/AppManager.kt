@@ -116,8 +116,13 @@ object AppManager {
 
     suspend fun changeFrozen(packages: Collection<String>, frozen: Boolean, includeLabel: Boolean = true,
                              mode: String = HailData.workingMode, source: String = "app_manager",
-                             trace: DecisionTrace? = DecisionLog.change(source, frozen, mode)): FreezeResult {
+                             trace: DecisionTrace? = DecisionLog.change(source, frozen, mode),
+                             admissionCheck: (() -> Boolean)? = null): FreezeResult {
         trace?.event("queued", null, "packages" to packages.size, "freeze" to frozen)
+        if (packages.isEmpty()) {
+            trace?.skipped(null, "No target packages")
+            return FreezeResult(emptySet(), emptySet(), emptySet(), emptySet())
+        }
         val touched = linkedSetOf<String>()
         val refreshPackages = linkedSetOf<String>()
         var labelInfo: ApplicationInfo? = null
@@ -125,6 +130,10 @@ object AppManager {
             val result = mutations.withLock(PriorityMutationGate.priority(source, frozen, packages.size), packages.toSet()) {
                 trace?.event("mutation_started", null, "packages" to packages.size)
                 withContext(Dispatchers.IO) {
+                    if (admissionCheck?.invoke() == false) {
+                        trace?.skipped(null, "Automatic freeze trigger expired while queued")
+                        return@withContext FreezeResult(emptySet(), emptySet(), emptySet(), emptySet())
+                    }
                     val mutationJob = currentCoroutineContext().job
                     val infoByPackage = mutableMapOf<String, ApplicationInfo>()
                     val lookup = PackageLookup(mode, trace) { !mutationJob.isActive }
@@ -177,8 +186,12 @@ object AppManager {
                         },
                         trace = trace,
                         adaptive = true,
-                        apply = { batch ->
+                        apply = batch@{ batch ->
                             mutationJob.ensureActive()
+                            if (admissionCheck?.invoke() == false) {
+                                trace?.skipped(null, "Automatic freeze trigger expired before batch write")
+                                return@batch emptySet()
+                            }
                             touched += batch
                             val succeeded = when (mode) {
                                 HailData.MODE_SU_DISABLE, HailData.MODE_SU_HIDE,
@@ -270,9 +283,11 @@ object AppManager {
             }
             // Resource loading is presentation work, not part of the serialized Android mutation.
             val info = labelInfo
-            if (info != null) result.copy(singleLabel = withContext(Dispatchers.IO) {
-                runCatching { info.loadLabel(app.packageManager).toString() }.getOrNull()
-            }) else result
+            trace?.event("mutation_released")
+            if (info != null) result.copy(singleLabel = AppMetadataRepository.cachedLabel(info)
+                ?: withContext(Dispatchers.IO) {
+                    runCatching { info.loadLabel(app.packageManager).toString() }.getOrNull()
+                }) else result
         } catch (e: CancellationException) {
             trace?.event("cancelled")
             throw e
@@ -287,6 +302,7 @@ object AppManager {
                 changed.tryEmit(Unit)
                 app.setAutoFreezeService()
             }
+            trace?.event("operation_returned")
         }
     }
 

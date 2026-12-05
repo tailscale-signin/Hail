@@ -235,16 +235,24 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     "snapshotAgeMs" to (android.os.SystemClock.elapsedRealtime() - source.capturedAt))
                 val baseKey = source to members
                 val ordered = baseRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.IO) {
-                    val collator = Collator.getInstance()
-                    // Only Home's members resolve labels/risks; the shared inventory stays lazy.
-                    members.map { row ->
+                    // A freeze changes state, not membership, pins or label order. Reuse the
+                    // last ordering on state-only deltas, but sort again after a label change.
+                    val previous = baseRows?.takeIf { it.first.second == members }?.second
+                    var orderChanged = previous == null
+                    val updated = (previous ?: members).map { row ->
                         ensureActive()
                         val entry = source.entries[row.info.packageName]
-                        row.copy(application = entry?.info, label = entry?.label ?: row.info.packageName,
+                        val label = entry?.label ?: row.info.packageName
+                        if (row.label != label) orderChanged = true
+                        row.copy(application = entry?.info, label = label,
                             state = entry?.state ?: AppInfo.State.NOT_FOUND, risk = entry?.risk ?: com.aistra.hail.app.AppRisk(),
                             iconVersion = entry?.iconVersion ?: AppIconCache.version(row.info.packageName))
-                    }.sortedWith(compareByDescending<HomeRow> { it.pinned }
-                        .thenComparator { a, b -> collator.compare(a.label, b.label) })
+                    }
+                    if (!orderChanged) updated else {
+                        val collator = Collator.getInstance()
+                        updated.sortedWith(compareByDescending<HomeRow> { it.pinned }
+                            .thenComparator { a, b -> collator.compare(a.label, b.label) })
+                    }
                 }.also { baseRows = baseKey to it }
                 val blocked = withContext(Dispatchers.IO) { FreezeFirewall.enabledKeys(app) }
                 val rows = withContext(Dispatchers.Default) {

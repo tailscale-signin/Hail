@@ -87,6 +87,15 @@ object AppMetadataRepository {
         }
     }
 
+    /** Reuse already-loaded presentation data only; never use it to authorize a state change. */
+    internal fun cachedLabel(info: ApplicationInfo): String? {
+        val snapshot = cached ?: return null
+        if (snapshot.key.locale != Locale.getDefault().toLanguageTag() || snapshot.key.user != HPackages.myUserId) return null
+        val entry = snapshot.entries[info.packageName] ?: return null
+        val label = entry.reuseLabel()
+        return if (sameLabelSource(entry.info, info) && label.isInitialized()) label.value else null
+    }
+
     fun invalidate(packages: Collection<String>? = null, metadataChanged: Boolean = false,
                    coalesce: Boolean = false) {
         if (packages != null && packages.isEmpty()) return
