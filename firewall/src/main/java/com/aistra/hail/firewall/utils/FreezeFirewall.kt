@@ -51,6 +51,28 @@ object FreezeFirewall {
         if (bootVerified(context, prefs)) prefs.getStringSet(KEY_VERIFIED, emptySet()).orEmpty().toSet() - releases(prefs)
         else emptySet()
 
+    /** Called under stateLock before automatic state changes, including verification invalidation. */
+    internal fun prepareBoot(prefs: SharedPreferences, currentBoot: Int): Boolean {
+        if (currentBoot < 0) return false
+        val previousBoot = prefs.getInt(KEY_BOOT, -1)
+        if (previousBoot == currentBoot) return true
+        val release = releases(prefs)
+        val debt = FreezeFirewallPolicy.rebootAcquisitions(previousBoot, currentBoot, owners(prefs), release)
+        val previousAutomatic = prefs.getStringSet(KEY_VERIFIED, emptySet()).orEmpty().toSet()
+        val currentManual = if (prefs.getInt(ManualFirewallState.KEY_BOOT, -1) == currentBoot)
+            ManualFirewallState.verifiedKeys(prefs) else emptySet()
+        // The boot marker must never advance without the corresponding durable recovery debt.
+        // A process death leaves either the old boot or this complete transaction to resume.
+        return prefs.edit()
+            .putStringSet(KEY_PENDING, (pending(prefs) + debt) - release)
+            .putInt(KEY_BOOT, currentBoot)
+            .putStringSet(KEY_VERIFIED, emptySet())
+            .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES,
+                FirewallUtils.loadActivePackages(prefs) - (previousAutomatic - currentManual))
+            .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis())
+            .commit()
+    }
+
     /** Used by Home; pending intent alone is never a red shield. */
     fun activeKeys(context: Context): Set<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptySet()
@@ -69,12 +91,20 @@ object FreezeFirewall {
                                   newOwners: Set<String>? = null, newPending: Set<String>? = null): Boolean {
         val currentBoot = boot(context)
         if (currentBoot < 0) return false
+        val previousBoot = prefs.getInt(KEY_BOOT, -1)
+        val debt = FreezeFirewallPolicy.rebootAcquisitions(previousBoot, currentBoot, newOwners ?: owners(prefs), releases(prefs))
+        val currentManual = if (prefs.getInt(ManualFirewallState.KEY_BOOT, -1) == currentBoot)
+            ManualFirewallState.verifiedKeys(prefs) else emptySet()
+        val staleAutomatic = if (previousBoot != currentBoot)
+            prefs.getStringSet(KEY_VERIFIED, emptySet()).orEmpty().toSet() - verified - currentManual
+        else emptySet()
+        if (!prepareBoot(prefs, currentBoot)) return false
         return prefs.edit()
             .apply { newOwners?.let { putStringSet(KEY_OWNERS, it.toSet()) } }
-            .apply { newPending?.let { putStringSet(KEY_PENDING, it.toSet()) } }
+            .putStringSet(KEY_PENDING, ((newPending ?: pending(prefs)) + debt) - releases(prefs))
             .putInt(KEY_BOOT, currentBoot)
             .putStringSet(KEY_VERIFIED, verified.toSet())
-            .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active.toSet())
+            .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active - staleAutomatic)
             .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis())
             .commit()
     }
@@ -127,6 +157,9 @@ object FreezeFirewall {
             if (remainingPackages.isEmpty()) return@withContext releaseErrors
             val changes = FirewallUtils.stateLock.withLock {
                 val prefs = prefs(context)
+                if (!prepareBoot(prefs, boot(context))) return@withLock remainingPackages.associateWith {
+                    "Could not persist automatic reboot recovery [POLICY_STORE_FAILED]"
+                }
                 val oldOwners = owners(prefs)
                 val oldPending = pending(prefs)
                 // A concurrent Home action may record a release after the snapshot above.
@@ -295,6 +328,10 @@ object FreezeFirewall {
         }
         val acquire = FirewallUtils.stateLock.withLock {
             val prefs = prefs(context)
+            if (!prepareBoot(prefs, boot(context))) {
+                original.forEach { errors[it] = "Could not persist automatic reboot recovery [POLICY_STORE_FAILED]" }
+                return@withLock emptySet<String>()
+            }
             val targets = FreezeFirewallPolicy.reconcileTargets(tracked(context), stateTargets.frozen, emptySet(),
                 stateTargets.unknown, releases(prefs))
             val aliases = mutableMapOf<String, Set<String>>()
@@ -426,6 +463,8 @@ object FreezeFirewall {
     suspend fun disableExplicitly(context: Context, pkg: String): String? = withContext(Dispatchers.IO) {
         FirewallUtils.stateLock.withLock {
             val prefs = prefs(context)
+            if (!prepareBoot(prefs, boot(context)))
+                return@withLock "Could not persist automatic reboot recovery [POLICY_STORE_FAILED]"
             val active = FirewallUtils.loadActivePackages(prefs)
             if (pkg !in active && pkg !in owners(prefs) && pkg !in pending(prefs) && pkg !in releases(prefs) &&
                 pkg !in ManualFirewallState.pendingBlocks(prefs) && pkg !in ManualFirewallState.pendingAllows(prefs) &&

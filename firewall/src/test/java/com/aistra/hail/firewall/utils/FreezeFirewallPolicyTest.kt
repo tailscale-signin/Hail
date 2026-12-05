@@ -100,6 +100,24 @@ class FreezeFirewallPolicyTest {
         assertTrue(FreezeFirewallPolicy.acquisitionCandidates(setOf("completed.owner"), emptySet(), emptySet()).isEmpty())
     }
 
+    @Test fun onlyAKnownRebootCreatesReplacementAcquisitionDebt() {
+        val owners = setOf("frozen", "unknown", "release")
+        assertEquals(setOf("frozen", "unknown"),
+            FreezeFirewallPolicy.rebootAcquisitions(10, 11, owners, setOf("release")))
+        assertTrue(FreezeFirewallPolicy.rebootAcquisitions(11, 11, owners, emptySet()).isEmpty())
+        assertTrue(FreezeFirewallPolicy.rebootAcquisitions(-1, 11, owners, emptySet()).isEmpty())
+        assertTrue(FreezeFirewallPolicy.rebootAcquisitions(10, -1, owners, emptySet()).isEmpty())
+    }
+
+    @Test fun rebootDebtStillRequiresConfirmedFrozenStateAndHonorsRelease() {
+        val owners = setOf("frozen", "unknown", "release")
+        val debt = FreezeFirewallPolicy.rebootAcquisitions(10, 11, owners, setOf("release"))
+        val plan = FreezeFirewallPolicy.reconcileTargets(owners, setOf("frozen", "release"), emptySet(),
+            setOf("unknown"), setOf("release"))
+        assertEquals(setOf("frozen"), FreezeFirewallPolicy.acquisitionCandidates(plan.frozen, debt, emptySet()))
+        assertEquals(setOf("unknown"), plan.unknown)
+    }
+
     @Test fun receiptsRetryOnlyTransientFailuresAndExportFixedCategories() {
         val result = FreezeFirewallReconcileResult(3, 0, 3, 0, mapOf(
             "private.unknown" to "[PACKAGE_STATE_UNAVAILABLE] secret",

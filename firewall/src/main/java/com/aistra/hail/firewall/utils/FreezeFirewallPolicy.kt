@@ -22,6 +22,11 @@ internal object FreezeFirewallPolicy {
     fun acquisitionCandidates(confirmedFrozen: Set<String>, pending: Set<String>, freshlyVerified: Set<String>): Set<String> =
         confirmedFrozen.intersect(pending) - freshlyVerified
 
+    /** Kernel ownership expires at reboot; only a known boot transition creates replacement debt. */
+    fun rebootAcquisitions(previousBoot: Int, currentBoot: Int, owners: Set<String>, explicitReleases: Set<String>): Set<String> =
+        if (previousBoot >= 0 && currentBoot >= 0 && previousBoot != currentBoot) owners - explicitReleases
+        else emptySet()
+
     fun retryKeys(owners: Set<String>, pending: Set<String>, verified: Set<String>): Set<String> =
         (owners + pending).filterTo(linkedSetOf()) { it !in verified || it !in owners }
 
