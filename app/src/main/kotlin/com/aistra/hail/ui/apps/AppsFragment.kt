@@ -126,8 +126,9 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                launch { AppManager.changes.collect { updateAppList() } }
-                launch { AppMetadataRepository.invalidations.collect { updateAppList() } }
+                // Mutation completion already invalidates metadata; a second collector cancels
+                // the same refresh again and duplicates work during bulk package broadcasts.
+                AppMetadataRepository.invalidations.collect { updateAppList() }
             }
         }
         return binding.root

@@ -23,8 +23,10 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
 
-class DecisionTrace internal constructor(internal val session: String, internal val source: String,
-                                         internal val action: String, internal val mode: String) {
+class DecisionTrace internal constructor(internal val session: String, source: String, action: String, mode: String) {
+    internal val source = source.take(80)
+    internal val action = action.take(80)
+    internal val mode = mode.take(80)
     internal val id = UUID.randomUUID().toString()
     internal val started = SystemClock.elapsedRealtime()
 
@@ -50,10 +52,13 @@ object DecisionLog {
     private var sequence = 0L
     private val worker by lazy { Executors.newSingleThreadExecutor { task -> Thread(task, "Hail decision log") } }
     private val dispatcher by lazy { worker.asCoroutineDispatcher() }
-    private val directory get() = File(app.noBackupFilesDir, "decision-log")
-    private val current get() = File(directory, "current.jsonl")
-    private val previous get() = File(directory, "previous.jsonl")
+    private val files by lazy { DecisionLogFiles(File(app.noBackupFilesDir, "decision-log"), SEGMENT_BYTES) }
+    private val queue = DecisionLogQueue(eventLimit = 2048, payloadLimitBytes = 4 * 1024 * 1024)
     private var writeFailures = 0L // Writer thread only
+    private var eventsWritten = 0L
+    private var maxQueueDelayMs = 0L
+    private var flushes = 0L
+    private var maxFlushMs = 0L
     private val utc by lazy {
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
     }
@@ -68,6 +73,12 @@ object DecisionLog {
             trace.event("logging_stopped")
             enabled = false
             session = null
+            worker.execute {
+                try {
+                    flush()
+                    files.close()
+                } catch (e: Exception) { writeFailure(e) }
+            }
         }
         preferences.edit().putBoolean(PREF, value).apply()
     }
@@ -99,8 +110,25 @@ object DecisionLog {
         if (!enabled || session != trace.session) return
         val seq = ++sequence
         val time = System.currentTimeMillis()
-        val elapsed = SystemClock.elapsedRealtime() - trace.started
+        val enqueuedAt = SystemClock.elapsedRealtime()
+        val elapsed = enqueuedAt - trace.started
+        // Copy bounded scalar payloads before queueing; never retain a caller's large object or string.
+        val packageName = pkg?.take(256)
+        val boundedStep = step.take(80)
+        val values = fields.map { (key, value) ->
+            key.take(80) to when (value) {
+                null, is Boolean, is Byte, is Short, is Int, is Long, is Float, is Double -> value
+                else -> value.toString().take(600)
+            }
+        }
+        // This bounds retained string/field payload as well as the number of queued tasks.
+        val payloadBytes = (512L + 2L * (packageName?.length ?: 0) +
+            2L * (trace.source.length + trace.action.length + trace.mode.length + boundedStep.length) +
+            values.sumOf { (key, value) -> 64L + 2L * key.length + if (value is String) 2L * value.length else 16L })
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        if (!queue.acquire(payloadBytes)) return
         worker.execute {
+            maxQueueDelayMs = maxOf(maxQueueDelayMs, SystemClock.elapsedRealtime() - enqueuedAt)
             try {
                 val row = JSONObject().apply {
                     put("time", utc.format(Date(time)))
@@ -112,27 +140,38 @@ object DecisionLog {
                     put("action", trace.action)
                     put("mode", trace.mode)
                     put("androidUser", HPackages.myUserId)
-                    put("step", step)
-                    pkg?.let { put("package", it.take(256)) }
-                    fields.forEach { (key, value) -> put(key, if (value is String) value.take(600) else value ?: JSONObject.NULL) }
+                    put("step", boundedStep)
+                    packageName?.let { put("package", it) }
+                    values.forEach { (key, value) -> put(key, value ?: JSONObject.NULL) }
                 }
                 val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
-                val file = current
-                if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create debug log directory")
-                if (file.length() + bytes.size > SEGMENT_BYTES && !file.renameTo(previous))
-                    throw IOException("Cannot rotate debug log")
-                file.appendBytes(bytes)
+                files.append(bytes)
+                eventsWritten++
             } catch (e: Exception) {
-                if (writeFailures++ == 0L) HLog.e(e)
+                writeFailure(e)
+            } finally {
+                if (queue.release(payloadBytes)) {
+                    try { flush() } catch (e: Exception) { writeFailure(e) }
+                }
             }
+        }
+    }
+
+    private fun writeFailure(error: Exception) {
+        if (writeFailures++ == 0L) HLog.e(error)
+    }
+
+    private fun flush() {
+        val started = SystemClock.elapsedRealtime()
+        if (files.flush()) {
+            flushes++
+            maxFlushMs = maxOf(maxFlushMs, SystemClock.elapsedRealtime() - started)
         }
     }
 
     /** All earlier writes run before deletion. If recording is on, later events start a new history. */
     suspend fun clear() = withContext(dispatcher) {
-        for (file in listOf(previous, current)) {
-            if (file.exists() && !file.delete()) throw IOException("Cannot erase debug log")
-        }
+        files.clear()
         writeFailures = 0L
     }
 
@@ -141,7 +180,10 @@ object DecisionLog {
         // could otherwise race the first durable write after the controller is initialized.
         val batchInitializationError = runCatching { ShortcutBatchController.initialize(app) }.exceptionOrNull()
         // Snapshot the bounded files on the writer queue before handing data to the chosen document provider.
+        val exportQueuedAt = SystemClock.elapsedRealtime()
         val snapshot = withContext(dispatcher) {
+            val exportQueueWaitMs = SystemClock.elapsedRealtime() - exportQueuedAt
+            flush()
             // Include durable progress even if recording was enabled only after a shortcut stall.
             // Do not export the entire package inventory or any accessibility screen contents.
             val batchSnapshot = ShortcutBatchController.state.value
@@ -163,6 +205,21 @@ object DecisionLog {
                 put("recordingAtExport", enabled)
                 put("retentionBytes", 2 * SEGMENT_BYTES)
                 put("writeErrorsThisProcess", writeFailures)
+                put("writerThisProcess", JSONObject().apply {
+                    val stats = queue.stats()
+                    put("eventsWritten", eventsWritten)
+                    put("droppedEvents", stats.droppedEvents)
+                    put("pendingEvents", stats.pendingEvents)
+                    put("peakPendingEvents", stats.peakPendingEvents)
+                    put("eventLimit", queue.eventLimit)
+                    put("pendingPayloadBytes", stats.pendingPayloadBytes)
+                    put("peakPendingPayloadBytes", stats.peakPendingPayloadBytes)
+                    put("payloadLimitBytes", queue.payloadLimitBytes)
+                    put("maxQueueDelayMs", maxQueueDelayMs)
+                    put("exportQueueWaitMs", exportQueueWaitMs)
+                    put("flushes", flushes)
+                    put("maxFlushMs", maxFlushMs)
+                })
                 batchSnapshot.takeIf { it.initialized && it.batchId != null }?.let { batch ->
                     put("shortcutBatch", JSONObject().apply {
                         put("batch", batch.batchId)
@@ -190,7 +247,7 @@ object DecisionLog {
                 batchInitializationError?.let { put("shortcutSnapshotError", it.javaClass.simpleName) }
             }
             listOf((header.toString() + "\n").toByteArray(Charsets.UTF_8)) +
-                listOf(previous, current).filter { it.exists() }.map { it.readBytes() }
+                files.snapshot()
         }
         withContext(Dispatchers.IO) {
             val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot open export document")

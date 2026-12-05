@@ -125,6 +125,7 @@ object AppManager {
         var refreshed = false
         return try {
             mutations.withLock {
+                trace?.event("mutation_started", null, "packages" to packages.size)
                 withContext(Dispatchers.IO) {
                     val mutationJob = currentCoroutineContext().job
                     val infoByPackage = mutableMapOf<String, ApplicationInfo>()
@@ -231,13 +232,18 @@ object AppManager {
                         unchanged = applied.unchanged - unconfirmed - repaired,
                         failed = applied.failed + unconfirmed
                     )
+                    trace?.event("package_verification_complete", null, "changed" to result.changed.size,
+                        "unchanged" to result.unchanged.size, "failed" to result.failed.size,
+                        "retainedSettings" to checks.retained.size)
                     // Only confirmed installed package transitions own a freeze firewall rule.
                     // A failed firewall must not rewrite the independently verified Android result.
                     val firewallFailures = if (mode.endsWith(HailData.DISABLE) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         val confirmed = (if (frozen) result.changed else result.changed + result.unchanged) - retainedSettings
+                        trace?.event("freeze_firewall_started", null, "packages" to confirmed.size)
                         withContext(NonCancellable) {
                             FreezeFirewall.onTransition(app, confirmed, frozen)
                         }.also { failures ->
+                            trace?.event("freeze_firewall_complete", null, "failures" to failures.size)
                             failures.forEach { (pkg, detail) -> trace?.event("freeze_firewall_failed", pkg, "detail" to detail) }
                         }
                     } else emptyMap()

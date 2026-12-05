@@ -49,10 +49,15 @@ class DebugLogTest {
             assertTrue((ctx.packageName to "Hail cannot freeze itself") in skipped)
             val trace = requireNotNull(DecisionLog.begin("test", "retention_test"))
             val padding = "sample ".repeat(80)
-            coroutineScope {
-                repeat(4) { writer -> launch(Dispatchers.Default) {
-                    repeat(1550) { index -> trace.event("sample", null, "writer" to writer, "index" to index, "detail" to padding) }
-                } }
+            repeat(4) { batch ->
+                coroutineScope {
+                    repeat(4) { writer -> launch(Dispatchers.Default) {
+                        repeat(400) { index -> trace.event("sample", null, "writer" to writer,
+                            "index" to batch * 400 + index, "detail" to padding) }
+                    } }
+                }
+                // Exercise the snapshot barrier while recording, below the bounded queue capacity.
+                DecisionLog.export(uri)
             }
             trace.event("captured_last")
             DecisionLog.setEnabled(false)
@@ -64,6 +69,12 @@ class DebugLogTest {
             val header = JSONObject(lines.first())
             assertFalse(header.getBoolean("recordingAtExport"))
             assertEquals(0L, header.getLong("writeErrorsThisProcess"))
+            val writer = header.getJSONObject("writerThisProcess")
+            assertEquals(0L, writer.getLong("droppedEvents"))
+            assertEquals(0, writer.getInt("pendingEvents"))
+            assertTrue(writer.getInt("peakPendingEvents") <= writer.getInt("eventLimit"))
+            assertTrue(writer.getInt("peakPendingPayloadBytes") <= writer.getInt("payloadLimitBytes"))
+            assertTrue(writer.getLong("flushes") > 0)
             val files = requireNotNull(dir.listFiles())
             assertEquals(2, files.size)
             assertTrue(files.sumOf { it.length() } <= header.getLong("retentionBytes"))

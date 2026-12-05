@@ -10,14 +10,12 @@ import com.aistra.hail.utils.HPackages
 import com.aistra.hail.utils.PackageLookup
 import com.aistra.hail.utils.ShizukuConnection
 import com.aistra.hail.utils.SharedLoad
+import com.aistra.hail.utils.RefreshSignals
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,8 +32,8 @@ object AppMetadataRepository {
     private val shared = SharedLoad<Unit, Snapshot>(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     private val dirty = SnapshotInvalidations()
     private val managed = linkedSetOf<String>()
-    private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    val invalidations = changes.asSharedFlow()
+    private val changes = RefreshSignals()
+    val invalidations = changes.changes
     @Volatile private var cached: Snapshot? = null
 
     data class Key(val mode: String, val user: Int, val locale: String, val backendGeneration: Long,
@@ -44,15 +42,21 @@ object AppMetadataRepository {
     class Metadata internal constructor(
         val record: HPackages.UserPackage,
         val info: ApplicationInfo,
-        val label: String,
+        private val labelValue: Lazy<String>,
         val state: AppInfo.State,
-        val risk: AppRisk,
-        val search: AppSearchIndex,
+        private val riskValue: Lazy<AppRisk>,
+        private val searchValue: Lazy<AppSearchIndex>,
         val iconVersion: Long,
         private val times: Lazy<Pair<Long, Long>>
     ) {
+        // Resolved only by the worker-side Home/Apps row preparation, never adapter binding.
+        val label get() = labelValue.value
+        val risk get() = riskValue.value
+        val search get() = searchValue.value
         val firstInstallTime get() = times.value.first
         val lastUpdateTime get() = times.value.second
+        internal fun reuseLabel() = labelValue
+        internal fun reuseSearch() = searchValue
         internal fun reuseTimes() = times
     }
 
@@ -81,10 +85,12 @@ object AppMetadataRepository {
         }
     }
 
-    fun invalidate(packages: Collection<String>? = null, metadataChanged: Boolean = false) {
+    fun invalidate(packages: Collection<String>? = null, metadataChanged: Boolean = false,
+                   coalesce: Boolean = false) {
         if (packages != null && packages.isEmpty()) return
         dirty.invalidate(packages, metadataChanged)
-        changes.tryEmit(Unit)
+        // Mark dirty immediately even when the UI notification is delayed for a broadcast burst.
+        changes.request(coalesce)
     }
 
     private fun key(): Key {
@@ -123,32 +129,31 @@ object AppMetadataRepository {
                     if (!request.full && previous != null && request.packages.isEmpty() &&
                         risks.hasSameRoles(previous.roleEvidence)) return@withContext previous
                     val lookup = PackageLookup(requestedKey.mode)
-                    val records = if (request.full || previous == null) lookup.all(includeRetainedSystem = true).toMutableMap().apply {
-                        val required = synchronized(managed) { managed.toList() }
-                        for (pkg in required) {
-                            currentCoroutineContext().ensureActive()
-                            if (get(pkg)?.installed != true) lookup.find(pkg)?.let { put(pkg, it) }
-                        }
-                    }
-                    else previous.entries.mapValuesTo(linkedMapOf()) { it.value.record }.apply {
-                        request.packages.keys.forEach { pkg ->
-                            currentCoroutineContext().ensureActive()
-                            val record = lookup.find(pkg)
-                            if (record?.info == null) remove(pkg) else put(pkg, record)
-                        }
-                    }
+                    val records = refreshSnapshotRecords(
+                        previous = previous?.entries?.mapValues { it.value.record }, request = request,
+                        required = synchronized(managed) { managed.toList() }, installed = { it.installed },
+                        inventory = { lookup.all(includeRetainedSystem = true) },
+                        find = { lookup.find(it)?.takeIf { record -> record.info != null } })
+                    val sameRoles = previous?.roleEvidence?.let(risks::hasSameRoles) == true
                     val metadata = records.mapNotNull { (pkg, record) ->
                         currentCoroutineContext().ensureActive()
                         val info = record.info ?: return@mapNotNull null
-                        val old = previous?.entries?.get(pkg)?.takeIf {
+                        val existing = previous?.entries?.get(pkg)
+                        if (existing != null && existing.record === record && sameRoles && request.packages[pkg] != true)
+                            return@mapNotNull pkg to existing
+                        val old = existing?.takeIf {
                             request.packages[pkg] != true && sameLabelSource(it.info, info)
                         }
-                        val label = old?.label ?: runCatching { info.loadLabel(app.packageManager).toString() }.getOrDefault(pkg)
+                        // A Home refresh must not open label resources for every unrelated installed app.
+                        val label = old?.reuseLabel() ?: lazy {
+                            runCatching { info.loadLabel(app.packageManager).toString() }.getOrDefault(pkg)
+                        }
                         val times = old?.reuseTimes() ?: lazy {
                             HPackages.getUnhiddenPackageInfoOrNull(pkg)?.let { it.firstInstallTime to it.lastUpdateTime } ?: (0L to 0L)
                         }
                         pkg to Metadata(record, info, label, AppManager.state(record, requestedKey.mode),
-                            risks.classify(info), old?.search ?: AppSearchIndex(pkg, label), AppIconCache.displayVersion(pkg), times)
+                            lazy { risks.classify(info) }, old?.reuseSearch() ?: lazy { AppSearchIndex(pkg, label.value) },
+                            AppIconCache.displayVersion(pkg), times)
                     }.toMap()
                     val capturedAt = if (request.full || previous == null) SystemClock.elapsedRealtime()
                         else previous.capturedAt
@@ -156,8 +161,10 @@ object AppMetadataRepository {
                 }
                 // A binder replacement, locale/mode change or package event invalidates an in-flight read.
                 if (key() != requestedKey) { dirty.invalidate(); continue }
-                if (!dirty.commit(request)) continue
+                // Keep completed reads even when another package changed in flight. The journal
+                // retains newer events and the next pass rereads only those affected packages.
                 cached = next
+                if (!dirty.commit(request)) continue
                 return@withLock next
             }
             @Suppress("UNREACHABLE_CODE") error("Unreachable")
