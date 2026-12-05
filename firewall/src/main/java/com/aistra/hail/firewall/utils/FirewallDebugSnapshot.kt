@@ -52,6 +52,8 @@ object FirewallDebugSnapshot {
                         val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
                         val manualCurrentBoot = boot >= 0 && prefs.getInt(ManualFirewallState.KEY_BOOT, -2) == boot
                         val requested = ManualFirewallState.requestedKeys(prefs)
+                        val pendingTargets = ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs)
+                        val pendingEvidence = ManualFirewallState.pendingDiagnostics(prefs)
                         val journal = PerUidFirewall.savedJournalStatus(context)
                         JSONObject().apply {
                             put("schema", 1)
@@ -61,6 +63,7 @@ object FirewallDebugSnapshot {
                             put("backend", WorkingMode.of(context).name)
                             put("capturedElapsedRealtimeMs", now)
                             put("manual", JSONObject().apply {
+                                put("mode", FirewallUtils.firewallMode(prefs).name)
                                 put("intent", ManualFirewallState.intent(prefs))
                                 put("enabled", FirewallUtils.loadFirewallEnabled(prefs))
                                 put("protection", ManualFirewallState.protection(prefs).name)
@@ -75,7 +78,14 @@ object FirewallDebugSnapshot {
                                 put("pendingAllows", ManualFirewallState.pendingAllows(prefs).size)
                                 put("pendingScopes", ManualFirewallState.pendingScopes(prefs).size)
                                 put("pendingChain", ManualFirewallState.pendingChain(prefs))
+                                put("pendingRetryable", pendingEvidence.retryableTargets)
+                                put("pendingWithoutAutomaticRetry", (pendingTargets.size - pendingEvidence.retryableTargets).coerceAtLeast(0))
+                                put("pendingUnclassified", pendingEvidence.unclassifiedTargets)
+                                put("pendingLastFailureCategories", JSONArray(FirewallFailureCategories.sanitize(pendingEvidence.pendingCategories).toList()))
+                                put("outstandingFailureRecords", pendingEvidence.outstandingFailures)
+                                put("outstandingFailureCategories", JSONArray(FirewallFailureCategories.sanitize(pendingEvidence.outstandingCategories).toList()))
                             })
+                            put("controlEvents", FirewallControlTrace.snapshot(prefs))
                             put("automatic", JSONObject().apply {
                                 put("tracked", FreezeFirewall.tracked(context).size)
                                 put("owners", FreezeFirewall.owners(prefs).size)
@@ -102,7 +112,20 @@ object FirewallDebugSnapshot {
                             // It contains capabilities and failure stages, never package/UID lists.
                             prefs.getString(ManualFirewallState.KEY_LAST_REPORT, null)
                                 ?.takeIf { it.startsWith("Hail firewall diagnostic v2\n") && it.length <= 16_384 }
-                                ?.let { put("lastManualDiagnostic", it) }
+                                ?.let { report ->
+                                    put("lastManualDiagnostic", report)
+                                    val history = ManualFirewallState.diagnosticHistory(prefs, boot, now)
+                                    put("lastManualOperation", JSONObject().apply {
+                                        put("historical", true)
+                                        put("currentBoot", history.currentBoot)
+                                        put("ageMs", history.ageMs ?: JSONObject.NULL)
+                                        put("errorScope", "CURRENT_OPERATION")
+                                        val operation = report.lineSequence().firstOrNull { it.startsWith("Operation: ") }
+                                            ?.removePrefix("Operation: ")
+                                        put("operation", operation?.takeIf { value -> FirewallOperationKind.entries.any { it.name == value } }
+                                            ?: "UNKNOWN")
+                                    })
+                                }
                             prefs.getString(KEY_AUTOMATIC_REPORT, null)?.takeIf { it.length <= 4096 }?.let { saved ->
                                 runCatching { JSONObject(saved) }.getOrNull()?.let { report ->
                                     put("lastAutomaticVerification", JSONObject().apply {

@@ -48,6 +48,7 @@ import com.aistra.hail.extensions.*
 import com.aistra.hail.ui.main.MainFragment
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.ui.showActionFeedback
+import com.aistra.hail.ui.FreezeFeedback
 import com.aistra.hail.app.FreezeActionException
 import com.aistra.hail.ui.theme.AppTheme
 import com.aistra.hail.utils.*
@@ -697,6 +698,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         if (mode == HailData.MODE_DEFAULT) {
             targets.filter { it.second }.forEach { trace?.skipped(it.first, "Whitelisted for this action") }
             trace?.skipped(packages.singleOrNull(), "Idle mode requires package controls or Android Settings")
+            if (frozen) FreezeFeedback.showSkipped()
             return
         }
         val host = activity
@@ -708,6 +710,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     runCatching { !HShizuku.isRoot }.getOrDefault(false)
                 }) {
                     trace?.skipped(null, "ADB-backed Shizuku cannot hide packages")
+                    if (frozen) FreezeFeedback.showFailure()
                     return@launch
                 }
                 val result = AppManager.changeFrozen(packages, frozen, includeLabel = false, mode = mode, source = source, trace = trace)
@@ -718,10 +721,12 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                         HailData.saveApps()
                     }
                 }
+                if (frozen) FreezeFeedback.show(result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 trace?.error("action_failed", packages.singleOrNull(), e)
+                if (frozen) FreezeFeedback.showFailure()
             }
         }
         if (job == null) trace?.event("action_joined", null, "packages" to packages.distinct().size,

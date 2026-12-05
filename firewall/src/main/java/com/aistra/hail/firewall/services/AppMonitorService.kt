@@ -17,6 +17,15 @@ import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.UiUtils
+import com.aistra.hail.firewall.utils.FirewallControlPresentation
+import com.aistra.hail.firewall.utils.FirewallNotificationControls
+import com.aistra.hail.firewall.ui.FirewallOperations
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 
 class AppMonitorService : Service() {
 
@@ -120,9 +129,10 @@ class AppMonitorService : Service() {
     }
 
     private lateinit var prefs: SharedPreferences
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == MainActivity.KEY_FIREWALL_ENABLED ||
+        if (FirewallControlPresentation.changed(key) ||
             key == MainActivity.KEY_SHOW_FIREWALL_STATUS_NOTIFICATION ||
             key == MainActivity.KEY_ACTIVE_PROFILE_ID
         ) {
@@ -156,9 +166,11 @@ class AppMonitorService : Service() {
         }
         registerReceiver(packageReceiver, filter)
         prefs.registerOnSharedPreferenceChangeListener(prefListener)
+        serviceScope.launch { FirewallOperations.state.collect { updateForegroundNotification() } }
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         try {
             unregisterReceiver(packageReceiver)
         } catch (_: Exception) {
@@ -187,39 +199,33 @@ class AppMonitorService : Service() {
     }
 
     private fun createForegroundNotification(): Notification {
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-
         val showFirewallStatus = prefs.getBoolean(MainActivity.KEY_SHOW_FIREWALL_STATUS_NOTIFICATION, false)
+        val state = FirewallControlPresentation.state(this, prefs)
         val profileName = ProfilesStore.activeProfileId(this)
             ?.let { ProfilesStore.getById(this, it)?.name }
         val title = if (showFirewallStatus) {
-            if (prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)) {
-                getString(R.string.hail_fw_firewall_status_notification_enabled_title)
-            } else {
-                getString(R.string.hail_fw_firewall_status_notification_disabled_title)
-            }
+            FirewallControlPresentation.title(this, state)
         } else {
             getString(R.string.hail_fw_app_monitor_service)
         }
 
-        val hint = getString(R.string.hail_fw_notification_hold_to_disable)
+        val hint = if (showFirewallStatus) FirewallControlPresentation.detail(this, state)
+            else getString(R.string.hail_fw_notification_hold_to_disable)
         val body = if (showFirewallStatus && profileName != null) {
             getString(R.string.hail_fw_notification_body_with_hint, profileName, hint)
         } else {
             hint
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID_SILENT)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID_SILENT)
             .setContentTitle(title)
             .setContentText(body)
             .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
-            .setContentIntent(pendingIntent)
+            .setContentIntent(FirewallNotificationControls.open(this))
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        if (showFirewallStatus) FirewallNotificationControls.add(this, prefs, builder)
+        return builder.build()
     }
 
     private fun updateForegroundNotification() {

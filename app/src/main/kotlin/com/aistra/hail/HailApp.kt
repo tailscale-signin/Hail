@@ -34,6 +34,8 @@ import com.aistra.hail.utils.ShizukuConnection
 import com.aistra.hail.utils.AppIconCache
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.utils.MultiUserApps
+import com.aistra.hail.firewall.utils.FirewallControlTrace
+import com.aistra.hail.utils.DecisionTrace
 import kotlinx.coroutines.flow.map
 import com.aistra.hail.widget.HomeSurfaceReceiver
 import com.aistra.hail.widget.HomeSurfaceRefresh
@@ -76,6 +78,7 @@ class HailApp : Application() {
         })
         ShizukuConnection.initialize()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            installFirewallControlLogging()
             FirewallShizukuConnection.install(object : FirewallShizukuConnection.Host {
                 private fun ShizukuConnection.State.firewallState() = FirewallShizukuConnection.State(
                     FirewallShizukuConnection.Status.valueOf(status.name), generation
@@ -129,6 +132,30 @@ class HailApp : Application() {
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private fun installFirewallControlLogging() {
+        val traces = linkedMapOf<Long, DecisionTrace>()
+        FirewallControlTrace.listener = { event ->
+            synchronized(traces) {
+                val trace = traces[event.requestId] ?: DecisionLog.begin("firewall_control", event.action.name)?.also {
+                    if (traces.size >= 64) traces.remove(traces.keys.first())
+                    traces[event.requestId] = it
+                }
+                trace?.event(event.phase.name.lowercase(java.util.Locale.ROOT), null,
+                    "controlSource" to event.source.name, "controlRequest" to event.requestId,
+                    "requestedEnabled" to event.requestedEnabled, "manualIntent" to event.manualIntent,
+                    "result" to event.result?.name, "protection" to event.protection?.name,
+                    "verified" to event.verified, "pending" to event.pending,
+                    "automaticProtection" to event.automaticProtection,
+                    "categories" to event.categories.sorted().joinToString(","),
+                    "outstandingFailures" to event.outstandingFailures,
+                    "outstandingCategories" to event.outstandingCategories.sorted().joinToString(","),
+                    "controlDurationMs" to event.durationMs)
+                if (event.phase == FirewallControlTrace.Phase.COMPLETED || event.phase == FirewallControlTrace.Phase.FAILED)
+                    traces.remove(event.requestId)
+            }
+        }
+    }
     private val shortcutDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val autoFreezeScanDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var serviceUpdate: Job? = null

@@ -8,6 +8,8 @@ import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
 import com.aistra.hail.firewall.ui.MainActivity
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Durable manual policy ledger. The UID journal remains the authority for mutation ownership. */
 object ManualFirewallState {
@@ -20,9 +22,12 @@ object ManualFirewallState {
     const val KEY_BOOT = "manual_firewall_boot_v2"
     const val KEY_RECONCILING = "manual_firewall_reconciling_v2"
     const val KEY_LAST_REPORT = "manual_firewall_diagnostic_v2"
+    const val KEY_LAST_REPORT_BOOT = "manual_firewall_diagnostic_boot_v2"
+    const val KEY_LAST_REPORT_ELAPSED = "manual_firewall_diagnostic_elapsed_v2"
     const val KEY_PENDING_CHAIN = "manual_firewall_pending_chain_v2"
     const val KEY_FAILURE_COUNT = "manual_firewall_failure_count_v2"
     private const val KEY_FAILURE_KEYS = "manual_firewall_failure_keys_v2"
+    private const val KEY_FAILURE_CATEGORIES = "manual_firewall_failure_categories_v2"
     const val KEY_PENDING_SCOPES = "manual_firewall_pending_scopes_v2"
     private const val KEY_IN_FLIGHT = "manual_firewall_in_flight_v2"
     private const val KEY_CHAIN_IN_FLIGHT = "manual_firewall_chain_in_flight_v2"
@@ -56,7 +61,8 @@ object ManualFirewallState {
     }
 
     internal fun verifyChain(prefs: SharedPreferences) {
-        check(prefs.edit().remove(KEY_PENDING_CHAIN).remove(KEY_CHAIN_IN_FLIGHT).commit()) { "Could not persist verified chain state [POLICY_STORE_FAILED]" }
+        check(writeFailures(prefs.edit().remove(KEY_PENDING_CHAIN).remove(KEY_CHAIN_IN_FLIGHT),
+            failures(prefs).complete(setOf("_chain3"))).commit()) { "Could not persist verified chain state [POLICY_STORE_FAILED]" }
     }
 
     internal fun recordScopeRequest(prefs: SharedPreferences, key: String, scope: String?, targets: Set<String>) {
@@ -86,8 +92,11 @@ object ManualFirewallState {
         verifiedBlocks: Set<String>, verifiedAllows: Set<String>, retryable: Set<String> = emptySet()) {
         require(verifiedBlocks.all { it in blocks } && verifiedAllows.all { it in allows })
         val next = policy(prefs).complete(verifiedBlocks, verifiedAllows)
-        check(write(prefs, next).putStringSet(KEY_PENDING_SCOPES, pendingScopes(prefs) - verifiedBlocks - verifiedAllows).putStringSet(KEY_RETRYABLE,
-            (retryableKeys(prefs) - blocks - allows) + retryable.intersect(next.pendingBlocks + next.pendingAllows)).commit()) {
+        check(writeFailures(write(prefs, next)
+            .putStringSet(KEY_PENDING_SCOPES, pendingScopes(prefs) - verifiedBlocks - verifiedAllows)
+            .putStringSet(KEY_RETRYABLE,
+                (retryableKeys(prefs) - blocks - allows) + retryable.intersect(next.pendingBlocks + next.pendingAllows)),
+            failures(prefs).complete(verifiedBlocks + verifiedAllows)).commit()) {
             "Could not persist verified firewall policy [POLICY_STORE_FAILED]"
         }
     }
@@ -126,17 +135,12 @@ object ManualFirewallState {
         }
         val next = policy(prefs).complete(verifiedBlocks, verifiedAllows)
         val retry = errors.filter { (key, error) -> key in targets && FirewallRetryPolicy.mayRetry(listOf(error)) }.keys
-        val previousFailures = keys(prefs, KEY_FAILURE_KEYS)
-        // Older versions retained only an aggregate. Preserve that unknown portion until
-        // a complete operation supplies classified results; a scoped success cannot clear it.
-        val unknownFailures = (prefs.getInt(KEY_FAILURE_COUNT, 0) - previousFailures.size).coerceAtLeast(0)
-        val remainingFailures = previousFailures - verifiedBlocks - verifiedAllows + errors.keys.intersect(targets)
-        check(write(prefs, next)
+        val retained = failures(prefs).complete(verifiedBlocks + verifiedAllows)
+            .record(errors.filterKeys { it in targets })
+        check(writeFailures(write(prefs, next)
             .putStringSet(KEY_PENDING_SCOPES, pendingScopes(prefs) - verifiedBlocks - verifiedAllows)
             .putStringSet(KEY_RETRYABLE, (retryableKeys(prefs) - targets) + retry.intersect(next.pendingBlocks + next.pendingAllows))
-            .putStringSet(KEY_FAILURE_KEYS, remainingFailures)
-            .putInt(KEY_FAILURE_COUNT, unknownFailures + remainingFailures.size)
-            .putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) - targets).commit()) {
+            .putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) - targets), retained).commit()) {
             "Could not persist dynamic firewall verification [POLICY_STORE_FAILED]"
         }
     }
@@ -145,21 +149,71 @@ object ManualFirewallState {
         check(prefs.edit().putBoolean(KEY_INTENT, enabled).commit()) { "Could not persist firewall intent [POLICY_STORE_FAILED]" }
     }
 
-    internal fun recordRetryability(prefs: SharedPreferences, errors: Map<String, String>) {
+    /** Caller holds stateLock. A queued invert chooses from the current durable intent. */
+    internal fun prepareToggle(prefs: SharedPreferences, requested: Boolean?, onlyIfRequested: Boolean = false): Boolean? {
+        val current = intent(prefs)
+        if (onlyIfRequested && !current) return null
+        val enable = requested ?: !current
+        if (enable) recordIntent(prefs, true) else {
+            val cleanup = requestedKeys(prefs) + verifiedKeys(prefs) + pendingBlocks(prefs) + pendingAllows(prefs)
+            // Persist cancellation and cleanup debt before optional diagnostics can suspend.
+            check(write(prefs, policy(prefs).request(emptySet(), cleanup, replace = true))
+                .putBoolean(KEY_INTENT, false)
+                .putStringSet(KEY_RETRYABLE, retryableKeys(prefs) - cleanup)
+                .putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) + cleanup)
+                .putString(KEY_PENDING_CHAIN, "DISABLE").putBoolean(KEY_CHAIN_IN_FLIGHT, true).commit()) {
+                "Could not persist firewall stop intent [POLICY_STORE_FAILED]"
+            }
+        }
+        return enable
+    }
+
+    internal fun recordAttempt(prefs: SharedPreferences, targets: Set<String>) {
+        check(prefs.edit().putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) + targets).commit()) {
+            "Could not persist firewall attempt [POLICY_STORE_FAILED]"
+        }
+    }
+
+    internal fun recordBackendReady(prefs: SharedPreferences) {
+        if ("_backend" !in keys(prefs, KEY_FAILURE_KEYS)) return
+        check(writeFailures(prefs.edit(), failures(prefs).complete(setOf("_backend"))).commit()) {
+            "Could not persist backend recovery [POLICY_STORE_FAILED]"
+        }
+    }
+
+    internal fun recordRetryability(prefs: SharedPreferences, errors: Map<String, String>, fullyResolved: Boolean = false) {
         val pending = pendingBlocks(prefs) + pendingAllows(prefs) +
             if (pendingChain(prefs).isNotEmpty()) setOf("_chain3") else emptySet()
-        val global = errors.filterKeys { it.startsWith("_") }.values
+        // Readiness/chain failures block this operation's recorded targets. Other global
+        // failures (for example a watcher error) are not evidence that every UID write failed.
+        val global = errors.filterKeys { it == "_backend" || it == "_chain3" }.values
+        val attempted = keys(prefs, KEY_IN_FLIGHT) + errors.keys +
+            if (prefs.getBoolean(KEY_CHAIN_IN_FLIGHT, false)) setOf("_chain3") else emptySet()
         val next = retryableKeys(prefs).intersect(pending).toMutableSet()
+        val evidence = errors.toMutableMap()
         for (key in pending) {
-            val failures = errors[key]?.let(::listOf) ?: global
+            val failures = errors[key]?.let(::listOf) ?: if (key in attempted) global else emptyList()
             if (failures.isEmpty()) continue
             if (FirewallRetryPolicy.mayRetry(failures)) next.add(key) else next.remove(key)
+            if (key !in evidence) evidence[key] = failures.joinToString(" ")
         }
-        check(prefs.edit().putStringSet(KEY_RETRYABLE, next).putInt(KEY_FAILURE_COUNT, errors.size)
-            .putStringSet(KEY_FAILURE_KEYS, errors.keys)
-            .remove(KEY_IN_FLIGHT).remove(KEY_CHAIN_IN_FLIGHT).commit()) {
+        val retained = failures(prefs).record(evidence, fullyResolved && errors.isEmpty() && !hasPending(prefs))
+        check(writeFailures(prefs.edit().putStringSet(KEY_RETRYABLE, next)
+            .remove(KEY_IN_FLIGHT).remove(KEY_CHAIN_IN_FLIGHT), retained).commit()) {
             "Could not persist firewall retry state [POLICY_STORE_FAILED]"
         }
+    }
+
+    fun pendingDiagnostics(prefs: SharedPreferences): FirewallPendingDiagnostics = failures(prefs).diagnostics(
+        pendingBlocks(prefs) + pendingAllows(prefs), retryableKeys(prefs))
+
+    internal fun diagnosticHistory(prefs: SharedPreferences, boot: Int, now: Long): FirewallDiagnosticHistory =
+        FirewallDiagnosticHistory.from(prefs.getInt(KEY_LAST_REPORT_BOOT, -1),
+            prefs.getLong(KEY_LAST_REPORT_ELAPSED, -1), boot, now)
+
+    internal fun recordDiagnostic(prefs: SharedPreferences, receipt: FirewallOperationReceipt, boot: Int, now: Long) {
+        prefs.edit().putString(KEY_LAST_REPORT, receipt.diagnosticSummary())
+            .putInt(KEY_LAST_REPORT_BOOT, boot).putLong(KEY_LAST_REPORT_ELAPSED, now).apply()
     }
 
     fun recordBoot(context: Context, prefs: SharedPreferences) {
@@ -209,7 +263,7 @@ object ManualFirewallState {
             .putStringSet(KEY_PENDING_ALLOWS, emptySet()).putStringSet(KEY_PENDING_SCOPES, emptySet())
             .putStringSet(KEY_RETRYABLE, if (resume) requested + "_chain3" else emptySet())
             .putString(KEY_PENDING_CHAIN, if (resume) "ENABLE" else "").putInt(KEY_FAILURE_COUNT, 0)
-            .remove(KEY_FAILURE_KEYS)
+            .remove(KEY_FAILURE_KEYS).remove(KEY_FAILURE_CATEGORIES)
             .commit()) { "Could not persist reboot reconciliation [POLICY_STORE_FAILED]" }
     }
 
@@ -227,6 +281,26 @@ object ManualFirewallState {
             else FirewallUtils.loadSelectedApps(context, prefs).toSet()
         return FirewallTargets.effectiveBlockList(mode, selected.toList(), ScreenLockModeReceiver.isDeviceLocked(context),
             FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))).toSet()
+    }
+
+    private fun failures(prefs: SharedPreferences): FirewallFailureLedger {
+        val known = keys(prefs, KEY_FAILURE_KEYS)
+        val raw = prefs.getString(KEY_FAILURE_CATEGORIES, null)?.takeIf { it.length <= 1_048_576 }
+        val saved = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val categories = known.associateWith { key ->
+            val values = saved?.optJSONArray(key)
+            FirewallFailureCategories.sanitize(buildList {
+                for (i in 0 until minOf(values?.length() ?: 0, 64)) add(values?.optString(i).orEmpty())
+            }).ifEmpty { setOf("UNCLASSIFIED") }
+        }
+        return FirewallFailureLedger(categories, (prefs.getInt(KEY_FAILURE_COUNT, 0) - known.size).coerceAtLeast(0))
+    }
+
+    private fun writeFailures(editor: SharedPreferences.Editor, value: FirewallFailureLedger): SharedPreferences.Editor {
+        val categories = JSONObject()
+        value.failures.forEach { (key, codes) -> categories.put(key, JSONArray(FirewallFailureCategories.sanitize(codes).toList())) }
+        return editor.putStringSet(KEY_FAILURE_KEYS, value.failures.keys)
+            .putInt(KEY_FAILURE_COUNT, value.count).putString(KEY_FAILURE_CATEGORIES, categories.toString())
     }
 
     private fun keys(prefs: SharedPreferences, key: String): Set<String> = prefs.getStringSet(key, emptySet()).orEmpty().toSet()

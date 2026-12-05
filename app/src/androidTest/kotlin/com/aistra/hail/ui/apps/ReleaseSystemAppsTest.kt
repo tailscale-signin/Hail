@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import android.util.Log
-import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,12 +15,12 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.aistra.hail.R
+import com.aistra.hail.ui.captureResultToasts
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
-import java.util.concurrent.TimeoutException
 import java.util.regex.Pattern
 
 /** Black-box driver. The original signed APK and the optimized fork run in their own uninstrumented process. */
@@ -71,26 +70,24 @@ class ReleaseSystemAppsTest {
         assertEquals("Android override for $pkg", expected, pm.getApplicationEnabledSetting(pkg))
     }
 
-    private fun assertQuietOutcome(action: () -> Unit) {
-        var completed = false
-        try {
-            val unexpected = host.uiAutomation.executeAndWaitForEvent({
-                action()
-                assertFalse("Package-state actions do not show result snackbars",
-                    device.wait(Until.hasObject(res("snackbar_text")), 1_000))
-                assertFalse("Package-state actions do not open a result panel", device.hasObject(res("action_feedback_panel")))
-                assertFalse(device.hasObject(text(R.string.action_needs_attention)))
-                completed = true
-            }, { event ->
-                event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
-                    (event.packageName?.toString() == target || event.className?.toString() == "android.widget.Toast")
-            }, 1_000)
-            val message = unexpected.text.joinToString()
-            @Suppress("DEPRECATION")
-            unexpected.recycle()
-            fail("Unexpected package-state result toast or notification: $message")
-        } catch (timeout: TimeoutException) {
-            if (!completed) throw timeout
+    private fun assertOutcome(frozenCount: Int? = null, failures: Int = 0, action: () -> Unit) {
+        val messages = captureResultToasts(host, target) {
+            action()
+            assertFalse("Package-state actions do not show result snackbars",
+                device.wait(Until.hasObject(res("snackbar_text")), 1_000))
+            assertFalse("Package-state actions do not open a result panel", device.hasObject(res("action_feedback_panel")))
+            assertFalse(device.hasObject(text(R.string.action_needs_attention)))
+        }
+        assertEquals("Explicit freeze shows one toast; unfreeze stays silent: $messages",
+            if (frozenCount == null) 0 else 1, messages.size)
+        if (frozenCount != null) {
+            val message = messages.single()
+            assertTrue("Only newly frozen installed apps are counted: $message",
+                message.contains(context.resources.getQuantityString(R.plurals.apps_frozen_count,
+                    frozenCount, frozenCount)))
+            if (failures > 0) assertTrue("A partial freeze reports the denied targets: $message",
+                message.contains(context.resources.getQuantityString(R.plurals.freeze_feedback_failed_count,
+                    failures, failures)))
         }
     }
 
@@ -285,8 +282,10 @@ class ReleaseSystemAppsTest {
             await(res("app_name").text(pm.getApplicationInfo(packages.first(), 0).loadLabel(pm).toString()))
             if (upgrade) {
                 openStatus(serviceLabel)
-                await(text(R.string.apply_full_disable)).click()
-                expectSetting(packages.last(), disableState)
+                assertOutcome(frozenCount = 0) {
+                    await(text(R.string.apply_full_disable)).click()
+                    expectSetting(packages.last(), disableState)
+                }
                 device.pressBack()
             }
             val freezeFromHome = {
@@ -298,9 +297,25 @@ class ReleaseSystemAppsTest {
                 packages.forEach { expectSetting(it, enabled) }
             }
             if (fork) {
-                assertQuietOutcome(freezeFromHome)
-                assertQuietOutcome(freezeFromHome) // Repeating a completed freeze also stays quiet.
-                assertQuietOutcome(thawFromHome)
+                assertOutcome(frozenCount = if (upgrade) 0 else packages.size, action = freezeFromHome)
+                assertOutcome(frozenCount = 0, action = freezeFromHome)
+                assertOutcome(action = thawFromHome)
+                // Exercise the Apps context-menu caller in the optimized, uninstrumented APK.
+                await(res("nav_apps")).click()
+                menu(R.string.action_search, "action_search")
+                await(res("search_src_text")).text = packages.first()
+                assertOutcome(frozenCount = 1) {
+                    await(res("app_desc").text(packages.first())).longClick()
+                    await(text(R.string.disable_app)).click()
+                    expectSetting(packages.first(), disableState)
+                }
+                assertOutcome {
+                    await(res("app_desc").text(packages.first())).longClick()
+                    await(text(R.string.enable_app)).click()
+                    expectSetting(packages.first(), enabled)
+                }
+                device.findObject(By.desc(context.getString(androidx.appcompat.R.string.abc_toolbar_collapse_description)))?.click()
+                await(res("nav_home")).click()
             } else {
                 freezeFromHome()
                 thawFromHome()
@@ -322,7 +337,7 @@ class ReleaseSystemAppsTest {
                 setFixture(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
                 openStatus(serviceLabel)
                 await(res("report").textContains(context.getString(R.string.package_until_used)))
-                assertQuietOutcome {
+                assertOutcome(frozenCount = if (root) 1 else 0, failures = if (root) 0 else 1) {
                     await(text(R.string.disable_app)).click()
                     await(res("package_action").enabled(true))
                     if (root) expectSetting(pkg, disableState) else {
@@ -332,14 +347,14 @@ class ReleaseSystemAppsTest {
                         await(res("report").textContains(context.getString(R.string.package_until_used)))
                     }
                 }
-                if (root) assertQuietOutcome {
+                if (root) assertOutcome {
                     await(text(R.string.enable_app)).click()
                     expectSetting(pkg, enabled)
                     await(res("package_action").enabled(true))
                 }
                 device.pressBack()
                 setFixture(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
-                assertQuietOutcome {
+                assertOutcome(frozenCount = if (root) 2 else 1, failures = if (root) 0 else 1) {
                     menu(R.string.action_freeze_all, "action_freeze_all")
                     expectSetting(packages.first(), disableState)
                     if (root) expectSetting(pkg, disableState) else {

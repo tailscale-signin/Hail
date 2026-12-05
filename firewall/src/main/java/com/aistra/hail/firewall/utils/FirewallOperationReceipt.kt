@@ -27,7 +27,8 @@ data class FirewallOperationReceipt(
     val pendingBlockCount: Int = 0,
     val pendingAllowCount: Int = 0,
     val watcherRestarts: Int? = null,
-    val watcherSampleAgeMs: Long? = null
+    val watcherSampleAgeMs: Long? = null,
+    val pendingDiagnostics: FirewallPendingDiagnostics = FirewallPendingDiagnostics(unclassifiedTargets = pendingCount)
 ) {
     val canRecover: Boolean get() = !success &&
         RecoveryEligibility.canRestore(backend, manualEnabled || manualIntent,
@@ -37,7 +38,9 @@ data class FirewallOperationReceipt(
         appendLine("Hail firewall diagnostic v2")
         appendLine("Operation: ${operation.name}")
         appendLine("Backend: ${backend.takeIf { it in setOf("SHIZUKU", "LADB", "ROOT", "VPN") } ?: "UNKNOWN"}")
-        appendLine("Result: ${if (success && errors.isEmpty() && pendingCount == 0 && !pendingChain) "SUCCESS" else if (success || verifiedCount > 0) "PARTIAL" else "FAILED"}")
+        appendLine("Result: ${if (success && errors.isEmpty() && pendingCount == 0 && !pendingChain && pendingDiagnostics.outstandingFailures == 0) "SUCCESS" else if (success || verifiedCount > 0) "PARTIAL" else "FAILED"}")
+        appendLine("Current operation result: ${if (success && errors.isEmpty()) "SUCCESS" else if (success) "PARTIAL" else "FAILED"}")
+        appendLine("Error scope: CURRENT_OPERATION")
         appendLine("Protection: ${protection.name}")
         appendLine("Manual firewall enabled: $manualEnabled")
         appendLine("Manual firewall intent: $manualIntent")
@@ -51,6 +54,12 @@ data class FirewallOperationReceipt(
         appendLine("Pending app targets: ${pendingCount.coerceAtLeast(0)}")
         appendLine("Pending block targets: ${pendingBlockCount.coerceAtLeast(0)}")
         appendLine("Pending allow targets: ${pendingAllowCount.coerceAtLeast(0)}")
+        appendLine("Pending targets eligible for automatic retry: ${pendingDiagnostics.retryableTargets.coerceIn(0, pendingCount.coerceAtLeast(0))}")
+        appendLine("Pending targets without automatic retry: ${(pendingCount - pendingDiagnostics.retryableTargets).coerceIn(0, pendingCount.coerceAtLeast(0))}")
+        appendLine("Pending targets with unavailable failure reason: ${pendingDiagnostics.unclassifiedTargets.coerceIn(0, pendingCount.coerceAtLeast(0))}")
+        appendLine("Pending last-failure categories: ${FirewallFailureCategories.sanitize(pendingDiagnostics.pendingCategories).joinToString(", ")}")
+        appendLine("Outstanding saved failure records: ${pendingDiagnostics.outstandingFailures.coerceAtLeast(0)}")
+        appendLine("Outstanding saved failure categories: ${FirewallFailureCategories.sanitize(pendingDiagnostics.outstandingCategories).joinToString(", ")}")
         appendLine("Chain reconciliation pending: $pendingChain")
         appendLine("Operation duration ms: ${durationMs.coerceAtLeast(0)}")
         appendLine("Journal records: ${journalRecords?.takeIf { it >= 0 } ?: "UNKNOWN"}")
@@ -100,6 +109,12 @@ internal object FirewallFailureCategories {
         "LADB_STOP_BUSY"
     )
     private val codePattern = Regex("""\[([A-Z0-9_]+)]""")
+    private val fallbackCodes = setOf("OWNERSHIP_CONFLICT", "PERMISSION_OR_AUTH", "RECOVERY_REQUIRED",
+        "BACKEND_UNAVAILABLE", "TIMEOUT", "SNAPSHOT_UNAVAILABLE", "READBACK_FAILED", "UID_UNRESOLVED", "UNCLASSIFIED")
+
+    fun sanitize(categories: Collection<String>): Set<String> = categories.filterTo(sortedSetOf()) {
+        it in knownCodes || it in fallbackCodes
+    }
 
     fun of(errors: Collection<String>): Set<String> = errors.flatMap { error ->
         val codes = codePattern.findAll(error).map { it.groupValues[1] }.filter { it in knownCodes }.toList()

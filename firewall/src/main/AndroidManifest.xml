@@ -53,6 +53,7 @@
             </intent-filter>
         </receiver>
         <receiver android:name="com.aistra.hail.firewall.receivers.NotificationActionReceiver" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" />
+        <receiver android:name="com.aistra.hail.firewall.receivers.FirewallToggleReceiver" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" />
         <receiver android:name="com.aistra.hail.firewall.receivers.PackageChangeReceiver" android:exported="false" android:enabled="@bool/hail_fw_firewall_available">
             <intent-filter>
                 <action android:name="android.intent.action.PACKAGE_ADDED" />

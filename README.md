@@ -184,7 +184,7 @@ rename or just delete it.
 
 ## API
 
-External actions and `hail://` links show the requested operation and target for confirmation. When biometric login is enabled, actions also require device authentication. New Android 8+ launcher shortcuts, notification buttons and the Quick Settings tile use a private Hail activity. Older pinned shortcuts use the public confirmation screen.
+Valid external actions and `hail://` links execute directly, without the “Allow this Hail action?” confirmation. When biometric login is enabled, actions still require device authentication. New Android 8+ launcher shortcuts, notification buttons and the freeze Quick Settings tile use a private Hail activity. Older pinned shortcuts use the same validated public API. Explicit freeze actions show a short completion toast with the number of newly frozen apps and any failures; unfreeze actions remain quiet.
 
 ```shell
 adb shell am start -a action -e key value

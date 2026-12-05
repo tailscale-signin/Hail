@@ -8,6 +8,7 @@ import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
 import com.aistra.hail.services.AutoFreezeService
+import com.aistra.hail.ui.FreezeFeedback
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.HSystem
 import com.aistra.hail.utils.ScreenOffForegroundPolicy
@@ -34,8 +35,9 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 "triggerClockCurrent" to clockCurrent.takeIf { screenOff },
                 "elapsedSinceTriggerMs" to (nowElapsed - triggerElapsed).takeIf { clockCurrent })
         }
-        fun skip(reason: String): Result {
+        suspend fun skip(reason: String): Result {
             trace?.skipped(null, reason)
+            if (!screenOff) withContext(Dispatchers.Main.immediate) { FreezeFeedback.showSkipped() }
             return Result.success()
         }
         if (screenOff && !HailData.autoFreezeAfterLock) return@withContext skip("Auto-freeze after lock is off")
@@ -91,9 +93,11 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
             throw e
         } catch (e: Exception) {
             trace?.error("freeze_request_failed", null, e)
+            if (!screenOff) withContext(Dispatchers.Main.immediate) { FreezeFeedback.showFailure() }
             return@withContext Result.failure()
         }
         app.setAutoFreezeService()
+        if (!screenOff) withContext(Dispatchers.Main.immediate) { FreezeFeedback.show(result) }
         if (result.failed.isEmpty()) Result.success() else Result.failure()
     }
 }

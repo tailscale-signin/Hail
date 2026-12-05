@@ -1,17 +1,19 @@
 package com.aistra.hail.firewall.ui
 
 import android.content.Context
+import android.widget.Toast
+import com.aistra.hail.firewall.R
+import com.aistra.hail.firewall.utils.FirewallControlPresentation
+import com.aistra.hail.firewall.utils.FirewallControlTrace
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FirewallOperationReceipt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * A user-requested rule change finishes even when its tab is replaced or rotated.
@@ -23,12 +25,41 @@ object FirewallOperations {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val mutex = Mutex()
+    private val queue = FirewallOperationQueue(scope)
     private val mutableState = MutableStateFlow(State())
     val state = mutableState.asStateFlow()
 
     fun toggle(context: Context, enable: Boolean): Deferred<FirewallOperationReceipt> = submit(context, enable) { app ->
         FirewallUtils.toggleResult(app, app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE), enable)
+    }
+
+    /** Null means an atomic inverse of durable intent when this queued action actually runs. */
+    fun control(context: Context, source: FirewallControlTrace.Source,
+                enable: Boolean? = null): Deferred<FirewallOperationReceipt> {
+        val trace = FirewallControlTrace.begin(context, source, enable)
+        return submit(context, enable) { app ->
+            trace.started()
+            try {
+                val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+                val receipt = if (enable == null) FirewallUtils.toggleRequestedResult(app, prefs)
+                    else FirewallUtils.toggleResult(app, prefs, enable)
+                trace.completed(receipt)
+                runCatching {
+                    val state = FirewallControlPresentation.state(app, prefs).copy(busy = false)
+                    val message = listOf(FirewallControlPresentation.title(app, state),
+                        FirewallControlPresentation.detail(app, state)).filter(String::isNotBlank).joinToString(" · ")
+                    Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+                }
+                receipt
+            } catch (cancelled: CancellationException) {
+                trace.failed(true)
+                throw cancelled
+            } catch (failure: Exception) {
+                trace.failed(false)
+                runCatching { Toast.makeText(app, R.string.hail_fw_control_action_failed, Toast.LENGTH_SHORT).show() }
+                throw failure
+            }
+        }
     }
 
     fun delta(context: Context, keys: List<String>, block: Boolean): Deferred<FirewallOperationReceipt> {
@@ -53,14 +84,11 @@ object FirewallOperations {
 
     private fun submit(context: Context, enable: Boolean?, action: suspend (Context) -> FirewallOperationReceipt): Deferred<FirewallOperationReceipt> {
         val app = context.applicationContext
-        return scope.async {
-            mutableState.value = State(mutableState.value.pending + 1, enable ?: mutableState.value.requestedEnabled)
-            try {
-                mutex.withLock { action(app) }
-            } finally {
+        return queue.submit(onQueued = {
+                mutableState.value = State(mutableState.value.pending + 1, enable ?: mutableState.value.requestedEnabled)
+            }, onFinished = {
                 val remaining = (mutableState.value.pending - 1).coerceAtLeast(0)
                 mutableState.value = State(remaining, mutableState.value.requestedEnabled.takeIf { remaining > 0 })
-            }
-        }
+            }) { action(app) }
     }
 }

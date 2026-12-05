@@ -21,6 +21,7 @@ import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.HPackages
 import com.aistra.hail.utils.HUI
 import com.aistra.hail.ui.PrivateDialogBuilder
+import com.aistra.hail.ui.FreezeFeedback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -196,11 +197,13 @@ class PackageStatusDialog : DialogFragment() {
         work = lifecycleScope.launch {
             val trace = DecisionLog.change(source, disable, mode, pkg)
             try {
-                AppManager.changeFrozen(listOf(pkg), disable, mode = mode, trace = trace)
+                val result = AppManager.changeFrozen(listOf(pkg), disable, mode = mode, trace = trace)
+                if (disable) FreezeFeedback.show(result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 trace?.error("action_failed", pkg, e)
+                if (disable) FreezeFeedback.showFailure()
             }
             render()
         }

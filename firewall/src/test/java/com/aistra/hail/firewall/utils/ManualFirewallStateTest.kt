@@ -143,6 +143,8 @@ class ManualFirewallStateTest {
         assertEquals(2, legacy.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
         assertEquals(FirewallProtectionState.PARTIAL, ManualFirewallState.protection(legacy))
         ManualFirewallState.recordRetryability(legacy, emptyMap())
+        assertEquals(FirewallProtectionState.PARTIAL, ManualFirewallState.protection(legacy))
+        ManualFirewallState.recordRetryability(legacy, emptyMap(), fullyResolved = true)
         assertEquals(FirewallProtectionState.PROTECTED, ManualFirewallState.protection(legacy))
     }
 
@@ -187,6 +189,96 @@ class ManualFirewallStateTest {
         assertEquals(setOf("a"), ManualFirewallState.verifiedKeys(prefs))
         assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
         assertEquals(1, prefs.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+    }
+
+    @Test fun scopedSuccessPreservesTheOtherPendingTargetsFailureReason() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("a", "b"), emptySet(), intent = true)
+        ManualFirewallState.recordRetryability(prefs, mapOf("a" to "[UID_READBACK_UNAVAILABLE]",
+            "b" to "[UID_RULE_CONFLICT] private payload"))
+        ManualFirewallState.recordRequest(prefs, setOf("a"), emptySet())
+        ManualFirewallState.recordResults(prefs, setOf("a"), emptySet(), setOf("a"), emptySet())
+        ManualFirewallState.recordRetryability(prefs, emptyMap())
+        assertEquals(setOf("b"), ManualFirewallState.pendingBlocks(prefs))
+        assertEquals(1, prefs.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+        val evidence = ManualFirewallState.pendingDiagnostics(prefs)
+        assertEquals(setOf("UID_RULE_CONFLICT"), evidence.pendingCategories)
+        assertEquals(0, evidence.unclassifiedTargets)
+        assertEquals(0, evidence.retryableTargets)
+        assertFalse(prefs.all.values.toString().contains("private payload"))
+    }
+
+    @Test fun scopedBackendFailureCannotGrantRetriesToAnotherPermanentFailure() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("conflict"), emptySet(), intent = true)
+        ManualFirewallState.recordRetryability(prefs, mapOf("conflict" to "[UID_RULE_CONFLICT]"))
+        ManualFirewallState.recordRequest(prefs, setOf("new.request"), emptySet())
+        ManualFirewallState.recordRetryability(prefs, mapOf("_backend" to "[BACKEND_NOT_READY]"))
+        assertEquals(setOf("new.request"), ManualFirewallState.retryableKeys(prefs))
+        assertEquals(setOf("BACKEND_NOT_READY", "UID_RULE_CONFLICT"), ManualFirewallState.pendingDiagnostics(prefs).pendingCategories)
+        ManualFirewallState.recordBackendReady(prefs)
+        ManualFirewallState.recordResults(prefs, setOf("new.request"), emptySet(), setOf("new.request"), emptySet())
+        ManualFirewallState.recordRetryability(prefs, emptyMap())
+        assertEquals(setOf("UID_RULE_CONFLICT"), ManualFirewallState.pendingDiagnostics(prefs).outstandingCategories)
+    }
+
+    @Test fun stopIntentAndManualCleanupAreDurableInTheSameTransaction() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("a", "b"), emptySet(), intent = true)
+        ManualFirewallState.recordResults(prefs, setOf("a", "b"), emptySet(), setOf("a"), emptySet())
+        prefs.edit().putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, setOf("a", "automatic.only")).commit()
+        prefs.committed.clear()
+        assertEquals(false, ManualFirewallState.prepareToggle(prefs, requested = null))
+        val transaction = prefs.committed.single()
+        assertEquals(false, transaction[ManualFirewallState.KEY_INTENT])
+        assertEquals(emptySet<String>(), transaction[ManualFirewallState.KEY_REQUESTED])
+        assertEquals(emptySet<String>(), transaction[ManualFirewallState.KEY_PENDING_BLOCKS])
+        assertEquals(setOf("a", "b"), transaction[ManualFirewallState.KEY_PENDING_ALLOWS])
+        assertEquals("DISABLE", transaction[ManualFirewallState.KEY_PENDING_CHAIN])
+        assertEquals(setOf("a", "automatic.only"), transaction[MainActivity.KEY_ACTIVE_PACKAGES])
+    }
+
+    @Test fun toggleUsesCanonicalIntentAndDoesNotTrustTheRawEnabledFlag() {
+        val prefs = MemoryPreferences()
+        prefs.edit().putBoolean(MainActivity.KEY_FIREWALL_ENABLED, false).commit()
+        ManualFirewallState.recordIntent(prefs, true)
+        assertEquals(false, ManualFirewallState.prepareToggle(prefs, requested = null))
+        prefs.edit().putBoolean(MainActivity.KEY_FIREWALL_ENABLED, true).commit()
+        assertEquals(true, ManualFirewallState.prepareToggle(prefs, requested = null))
+        assertTrue(ManualFirewallState.intent(prefs))
+    }
+
+    @Test fun delayedAutomationCannotPrepareAnEnableAfterExplicitStop() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordIntent(prefs, false)
+        prefs.committed.clear()
+        assertNull(ManualFirewallState.prepareToggle(prefs, requested = true, onlyIfRequested = true))
+        assertFalse(ManualFirewallState.intent(prefs))
+        assertTrue(prefs.committed.isEmpty())
+    }
+
+    @Test fun pendingWithoutSavedCausesIsExportedAsUnclassified() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, (1..19).map { "private.app$it" }.toSet(), emptySet(), intent = true)
+        val evidence = ManualFirewallState.pendingDiagnostics(prefs)
+        assertEquals(19, evidence.unclassifiedTargets)
+        assertEquals(0, evidence.retryableTargets)
+        assertEquals(setOf("UNCLASSIFIED"), evidence.pendingCategories)
+        assertFalse(evidence.pendingCategories.contains("READBACK_FAILED"))
+        assertEquals(0, evidence.outstandingFailures)
+    }
+
+    @Test fun diagnosticTextAndAgeMetadataAreSavedTogether() {
+        val prefs = MemoryPreferences()
+        val receipt = FirewallOperationReceipt(FirewallOperationKind.DELTA, "SHIZUKU", true,
+            emptyMap(), true, true, true, false, false)
+        ManualFirewallState.recordDiagnostic(prefs, receipt, boot = 12, now = 1_000)
+        val transaction = prefs.committed.single()
+        assertEquals(12, transaction[ManualFirewallState.KEY_LAST_REPORT_BOOT])
+        assertEquals(1_000L, transaction[ManualFirewallState.KEY_LAST_REPORT_ELAPSED])
+        assertTrue((transaction[ManualFirewallState.KEY_LAST_REPORT] as String).startsWith("Hail firewall diagnostic v2"))
+        assertEquals(FirewallDiagnosticHistory(true, 250), ManualFirewallState.diagnosticHistory(prefs, 12, 1_250))
+        assertEquals(FirewallDiagnosticHistory(false, null), ManualFirewallState.diagnosticHistory(prefs, 13, 1_250))
     }
 
     private class MemoryPreferences : SharedPreferences {
