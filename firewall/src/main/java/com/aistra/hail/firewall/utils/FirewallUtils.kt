@@ -22,7 +22,6 @@ import com.aistra.hail.firewall.shell.RootShellExecutor
 import com.aistra.hail.firewall.shell.ShellExecutorProvider
 import com.aistra.hail.firewall.shell.ShellResult
 import com.aistra.hail.firewall.ui.MainActivity
-import com.aistra.hail.firewall.vpn.FirewallVpnService
 import com.aistra.hail.firewall.widgets.FirewallWidgetProvider
 import com.aistra.hail.firewall.widgets.ProfileWidgetProvider
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +31,8 @@ import kotlinx.coroutines.withContext
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import java.util.concurrent.CancellationException
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
+import com.aistra.hail.firewall.firewall.ForegroundTaskProbe
+import com.aistra.hail.firewall.shell.ShellExecutor
 
 object FirewallUtils {
 
@@ -50,7 +51,10 @@ object FirewallUtils {
         stateLock.withLock {
             val errors = linkedMapOf<String, String>()
             val backend = WorkingMode.of(context).name
+            val started = SystemClock.elapsedRealtime()
+            val before = PerUidFirewall.helperDiagnostics(context)
             val success = try {
+                ManualFirewallState.initialize(context, prefs)
                 action(errors)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -59,14 +63,37 @@ object FirewallUtils {
                 false
             }
             if (!success && errors.isEmpty()) errors["_firewall"] = "Firewall operation could not be verified"
+            runCatching { ManualFirewallState.recordRetryability(prefs, errors) }.onFailure {
+                errors["_policy"] = "Firewall retry state could not be persisted [POLICY_STORE_FAILED]"
+            }
             val snapshot = errors.toMap()
             lastOperationErrors = snapshot
-            FirewallOperationReceipt(kind, backend, success, snapshot,
+            val after = PerUidFirewall.helperDiagnostics(context)
+            val journal = PerUidFirewall.journalStatus(context)
+            val requested = ManualFirewallState.requestedKeys(prefs)
+            val verified = ManualFirewallState.verifiedKeys(prefs)
+            val pending = ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs)
+            val receipt = FirewallOperationReceipt(kind, backend, success, snapshot,
                 runCatching { loadFirewallEnabled(prefs) }.getOrDefault(true),
-                runCatching { prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) }.getOrDefault(true),
+                runCatching { ManualFirewallState.intent(prefs) }.getOrDefault(true),
                 PerUidFirewall.hasRecoveryState(context),
                 runCatching { FreezeFirewall.tracked(context).isNotEmpty() }.getOrDefault(true),
-                ForegroundTaskWatcher.isActive)
+                ForegroundTaskWatcher.isActive,
+                protection = ManualFirewallState.protection(prefs),
+                requestedCount = requested.size, verifiedCount = verified.intersect(requested).size,
+                pendingCount = pending.size, durationMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0),
+                helper = FirewallHelperDiagnostics.from(before, after),
+                journalRecords = journal.recordCount, journalPending = journal.pendingCount,
+                journalManual = journal.manualCount, journalAutomatic = journal.automaticCount,
+                pendingChain = ManualFirewallState.pendingChain(prefs).isNotEmpty(),
+                pendingBlockCount = ManualFirewallState.pendingBlocks(prefs).size,
+                pendingAllowCount = ManualFirewallState.pendingAllows(prefs).size,
+                watcherRestarts = ForegroundTaskWatcher.restartCount,
+                watcherSampleAgeMs = ForegroundTaskWatcher.lastSampleAt.takeIf { it > 0 }
+                    ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) })
+            prefs.edit().putString(ManualFirewallState.KEY_LAST_REPORT, receipt.diagnosticSummary()).apply()
+            if (kind != FirewallOperationKind.RECONCILE && ManualFirewallState.hasPending(prefs)) FirewallReconciler.request(context)
+            receipt
         }
     }
 
@@ -201,15 +228,25 @@ object FirewallUtils {
         return targets
     }
 
-    suspend fun toggleResult(context: Context, prefs: SharedPreferences, enable: Boolean): FirewallOperationReceipt =
+    suspend fun toggleResult(context: Context, prefs: SharedPreferences, enable: Boolean,
+        onlyIfRequested: Boolean = false): FirewallOperationReceipt =
         performOperation(context, prefs, if (enable) FirewallOperationKind.ENABLE else FirewallOperationKind.DISABLE) { errors ->
-            if (!requireReady(context, errors)) false
-            else if (enable) enableLocked(context, prefs, errors)
+            if (onlyIfRequested && !ManualFirewallState.intent(prefs)) return@performOperation true
+            ManualFirewallState.recordIntent(prefs, enable)
+            ManualFirewallState.recordBoot(context, prefs)
+            if (enable) enableLocked(context, prefs, errors)
             else disableLocked(context, prefs, errors)
         }
 
-    suspend fun toggle(context: Context, prefs: SharedPreferences, enable: Boolean): Boolean {
-        val receipt = toggleResult(context, prefs, enable)
+    /** Recheck intent under the mutation lock; a delayed boot callback cannot undo an explicit stop. */
+    suspend fun resumeAfterBootResult(context: Context, prefs: SharedPreferences): FirewallOperationReceipt =
+        performOperation(context, prefs, FirewallOperationKind.REAPPLY) { errors ->
+            if (!ManualFirewallState.intent(prefs) || !ManualFirewallState.autoStartAllowed(context, prefs)) true
+            else enableLocked(context, prefs, errors)
+        }
+
+    suspend fun toggle(context: Context, prefs: SharedPreferences, enable: Boolean, onlyIfRequested: Boolean = false): Boolean {
+        val receipt = toggleResult(context, prefs, enable, onlyIfRequested)
         if (!receipt.success) withContext(Dispatchers.Main) {
             Toast.makeText(context, context.getString(if (enable) R.string.hail_fw_failed_to_enable_firewall
                 else R.string.hail_fw_failed_to_disable_firewall), Toast.LENGTH_SHORT).show()
@@ -222,7 +259,7 @@ object FirewallUtils {
         performOperation(context, prefs, FirewallOperationKind.RECOVER) { errors ->
             val backend = WorkingMode.of(context).name
             val eligible = backend == expectedBackend && RecoveryEligibility.canRestore(backend,
-                loadFirewallEnabled(prefs) || prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false),
+                loadFirewallEnabled(prefs) || ManualFirewallState.intent(prefs),
                 PerUidFirewall.hasRecoveryState(context), FreezeFirewall.tracked(context).isNotEmpty(),
                 ForegroundTaskWatcher.isActive)
             if (!eligible) {
@@ -234,14 +271,14 @@ object FirewallUtils {
 
     suspend fun applyDelta(
         context: Context, prefs: SharedPreferences, keys: List<String>, block: Boolean,
-        syncSelection: Boolean = false
-    ): Boolean = deltaResult(context, prefs, keys, block, syncSelection).success
+        syncSelection: Boolean = false, onlyIfRequested: Boolean = false
+    ): Boolean = deltaResult(context, prefs, keys, block, syncSelection, onlyIfRequested).success
 
     suspend fun deltaResult(
         context: Context, prefs: SharedPreferences, keys: List<String>, block: Boolean,
-        syncSelection: Boolean = false
+        syncSelection: Boolean = false, onlyIfRequested: Boolean = false
     ): FirewallOperationReceipt = performOperation(context, prefs, FirewallOperationKind.DELTA) { errors ->
-        if (!requireReady(context, errors)) return@performOperation false
+        if (onlyIfRequested && !ManualFirewallState.intent(prefs)) return@performOperation true
         val vpn = WorkingMode.of(context) == WorkingMode.VPN
         val candidates = keys.map { AppKey.normalize(it) }.flatMap { sharedUidKeys(context, it) }.distinct()
             .filterNot { isSelfOrBackend(context, it) || (vpn && AppKey.isSecondary(it)) }
@@ -256,9 +293,18 @@ object FirewallUtils {
             errors["_firewall"] = "[NO_TARGETS] No eligible apps"
             return@performOperation false
         }
-        val protected = if (block) emptySet() else FreezeFirewall.protectedKeys(context, prefs)
         val requested = if (block && syncSelection) modeAdapted(context, prefs, targets) else targets
-        val toApply = requested.filterNot { it in protected }
+        val blocks = if (block) requested.toSet() else emptySet()
+        val allows = if (block) emptySet() else requested.toSet()
+        ManualFirewallState.recordBoot(context, prefs)
+        ManualFirewallState.recordRequest(prefs, blocks, allows, intent = if (block && syncSelection) true else null)
+        // Selection records the user's choice even when discovery or readback is temporarily unavailable.
+        if (syncSelection) writeSelection(prefs, targets, block)
+        if (block) ManualFirewallState.requestChain(prefs, true)
+        if (!requireReady(context, errors)) return@performOperation false
+        val protected = if (block) emptySet() else automaticProtectedKeys(context, prefs)
+        val cancelled = cancelUnownedUnresolvedAllows(context, allows - protected)
+        val toApply = requested.filterNot { it in protected || it in cancelled }
         val executor = ShellExecutorProvider.forContext(context)
         if (block) {
             val chain = executor.exec(FirewallCommands.CHAIN3_ENABLE)
@@ -266,22 +312,30 @@ object FirewallUtils {
                 errors["_chain3"] = detail(chain)
                 return@performOperation false
             }
+            ManualFirewallState.verifyChain(prefs)
         }
-        val results = executor.execBatch(FirewallCommands.networkingAll(toApply, !block))
-        logFailures(errors, toApply, results)
-        val applied = toApply.filterIndexed { index, _ -> results.getOrNull(index)?.isEffectivelySuccess == true }
-        writeSets(prefs, applied, targets - (toApply - applied.toSet()).toSet(), block, syncSelection)
-        if (block && syncSelection) applyFailureSelectionPolicy(prefs, toApply - applied.toSet())
+        val applied = if (block) applyPendingBlocks(context, prefs, executor, toApply.toSet(), errors) else {
+            val results = executor.execBatch(FirewallCommands.unblockAll(toApply))
+            logFailures(errors, toApply, results)
+            toApply.filterIndexed { index, _ -> results.getOrNull(index)?.isEffectivelySuccess == true }.toSet()
+        }
+        ManualFirewallState.recordResults(prefs, blocks, allows,
+            if (block) applied else emptySet(), if (block) emptySet() else applied + cancelled + allows.intersect(protected))
+        val active = (loadActivePackages(prefs) - requested.toSet()) +
+            (if (block) applied else emptySet()) + FreezeFirewall.verifiedKeys(context, prefs)
+        saveActivePackages(prefs, active)
         if (block && syncSelection && !loadFirewallEnabled(prefs) &&
             (applied.isNotEmpty() || (toApply.isEmpty() && firewallMode(prefs).allowsDynamicSelection()))) {
             saveFirewallEnabled(context, prefs, true)
         }
-        if (!block && !loadFirewallEnabled(prefs) && FreezeFirewall.tracked(context).isEmpty()) {
+        if (!block && !ManualFirewallState.intent(prefs) && FreezeFirewall.tracked(context).isEmpty()) {
+            ManualFirewallState.requestChain(prefs, false)
             val cleanup = executor.exec(FirewallCommands.CHAIN3_DISABLE)
             if (!cleanup.success) {
                 errors["_chain3"] = detail(cleanup)
                 return@performOperation false
             }
+            ManualFirewallState.verifyChain(prefs)
         }
         applied.size == toApply.size
     }
@@ -291,33 +345,31 @@ object FirewallUtils {
 
     suspend fun scopeResult(context: Context, prefs: SharedPreferences, key: String, scope: String?): FirewallOperationReceipt =
         performOperation(context, prefs, FirewallOperationKind.SCOPE) { errors ->
-            if (key in FreezeFirewall.protectedKeys(context, prefs)) {
+            val protected = automaticProtectedKeys(context, prefs)
+            if (key in protected) {
                 errors[key] = "Automatic freeze protection owns this rule"
                 return@performOperation false
             }
-            val affected = loadActivePackages(prefs).filter { AppKey.packageOf(it) == AppKey.packageOf(key) }
-            if (affected.isNotEmpty() && !requireReady(context, errors)) return@performOperation false
-            val edit = prefs.edit()
-            listOf(MainActivity.KEY_MOBILE_ONLY_APPS, MainActivity.KEY_WIFI_ONLY_APPS).forEach {
-                val keys = prefs.getStringSet(it, emptySet()).orEmpty()
-                edit.putStringSet(it, if (it == scope) keys + key else keys - key)
+            val affected = (loadActivePackages(prefs) + ManualFirewallState.requestedKeys(prefs) +
+                ManualFirewallState.pendingBlocks(prefs)).filter { AppKey.packageOf(it) == AppKey.packageOf(key) }.toSet()
+            if (affected.any { it in protected }) {
+                errors[key] = "Automatic freeze protection owns this scope"
+                return@performOperation false
             }
-            edit.apply()
+            if (affected.isNotEmpty() && !scopeChangeIsIsolated(context, prefs, affected, errors)) return@performOperation false
+            ManualFirewallState.recordBoot(context, prefs)
+            ManualFirewallState.recordScopeRequest(prefs, key, scope, affected)
             if (affected.isEmpty()) return@performOperation true
-            if (WorkingMode.of(context) == WorkingMode.VPN) {
-                val ok = FirewallVpnService.apply(context) {}
-                if (!ok) errors["_backend"] = "VPN firewall update could not be verified"
-                return@performOperation ok
-            }
+            ManualFirewallState.requestChain(prefs, true)
+            if (!requireReady(context, errors)) return@performOperation false
             val executor = ShellExecutorProvider.forContext(context)
-            val cleared = executor.execBatch(FirewallCommands.unblockAll(affected))
-            logFailures(errors, affected, cleared)
-            val unblocked = affected.filterIndexed { index, _ -> cleared.getOrNull(index)?.isEffectivelySuccess == true }
-            val blocked = executor.execBatch(FirewallCommands.blockAll(unblocked))
-            logFailures(errors, unblocked, blocked)
-            val lost = unblocked.filterIndexed { index, _ -> blocked.getOrNull(index)?.isEffectivelySuccess != true }
-            if (lost.isNotEmpty()) saveActivePackages(prefs, loadActivePackages(prefs) - lost.toSet())
-            lost.isEmpty() && unblocked.size == affected.size
+            val chain = executor.exec(FirewallCommands.CHAIN3_ENABLE)
+            if (!chain.success) { errors["_chain3"] = detail(chain); return@performOperation false }
+            ManualFirewallState.verifyChain(prefs)
+            val verified = applyPendingBlocks(context, prefs, executor, affected, errors)
+            ManualFirewallState.recordResults(prefs, affected, emptySet(), verified, emptySet())
+            saveActivePackages(prefs, (loadActivePackages(prefs) - affected) + verified + FreezeFirewall.verifiedKeys(context, prefs))
+            verified.size == affected.size
         }
 
     private fun modeAdapted(context: Context, prefs: SharedPreferences, keys: List<String>): List<String> =
@@ -328,24 +380,14 @@ object FirewallUtils {
             FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))
         )
 
-    private fun writeSets(prefs: SharedPreferences, applied: List<String>, selection: List<String>, block: Boolean, syncSelection: Boolean) {
-        val active = loadActivePackages(prefs).toMutableSet()
-        if (block) active.addAll(applied) else active.removeAll(applied.toSet())
-        val edit = prefs.edit()
-            .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active)
-            .putLong(MainActivity.KEY_FIREWALL_SAVED_ELAPSED, SystemClock.elapsedRealtime())
-            .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis())
-        if (syncSelection) {
-            val selected = (prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()) ?: emptySet()).toMutableSet()
-            if (block != (firewallMode(prefs) == FirewallMode.WHITELIST)) {
-                selected.addAll(selection)
-            } else {
-                selected.removeAll(selection.toSet())
-            }
-            edit.putStringSet(MainActivity.KEY_SELECTED_APPS, selected)
-                .putInt(MainActivity.KEY_SELECTED_COUNT, selected.size)
+    private fun writeSelection(prefs: SharedPreferences, selection: List<String>, block: Boolean) {
+        val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty().toMutableSet()
+        if (block != (firewallMode(prefs) == FirewallMode.WHITELIST)) selected.addAll(selection)
+        else selected.removeAll(selection.toSet())
+        check(prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, selected)
+            .putInt(MainActivity.KEY_SELECTED_COUNT, selected.size).commit()) {
+            "Could not persist selected apps [POLICY_STORE_FAILED]"
         }
-        edit.apply()
     }
 
     // stateLock is held by performOperation.
@@ -359,31 +401,40 @@ object FirewallUtils {
             errors["_firewall"] = "[NO_TARGETS] " + context.getString(R.string.hail_fw_no_apps_selected)
             return false
         }
-        val executor = ShellExecutorProvider.forContext(context)
-        val successful = mutableListOf<String>()
-        val stuck = mutableListOf<String>()
-        val protected = FreezeFirewall.protectedKeys(context, prefs)
-        val protectedActive = FreezeFirewall.verifiedKeys(context, prefs).intersect(protected)
-        val chainResult = executor.exec(FirewallCommands.CHAIN3_ENABLE)
-        val chainOk = chainResult.isEffectivelySuccess
-        if (!chainOk) errors["_chain3"] = detail(chainResult)
-        if (chainOk) {
-            val toBlock = modeAdapted(context, prefs, targets.block).distinct().filterNot {
-                isSelfOrBackend(context, it) || it in protectedActive
-            }
-            val toAllow = targets.allow.filterNot { isSelfOrBackend(context, it) || it in protected }
-            val stale = (loadActivePackages(prefs) - toBlock.toSet() - protected).toList()
-            val cleared = executor.execBatch(FirewallCommands.unblockAll(stale + toAllow))
-            logFailures(errors, stale + toAllow, cleared)
-            stale.forEachIndexed { index, pkg -> if (cleared.getOrNull(index)?.isEffectivelySuccess != true) stuck.add(pkg) }
-            val results = executor.execBatch(FirewallCommands.blockAll(toBlock))
-            logFailures(errors, toBlock, results)
-            toBlock.forEachIndexed { index, pkg -> if (results.getOrNull(index)?.isEffectivelySuccess == true) successful.add(pkg) }
-            applyFailureSelectionPolicy(prefs, toBlock - successful.toSet())
+        val requested = modeAdapted(context, prefs, targets.block).distinct().filterNot { isSelfOrBackend(context, it) }
+        // Persist user intent before backend discovery. A failed connection must not lose the request.
+        ManualFirewallState.requestChain(prefs, true)
+        if (!requireReady(context, errors)) {
+            ManualFirewallState.recordRequest(prefs, requested.toSet(), emptySet(), intent = true, replace = true)
+            return false
         }
-        if (chainOk && (successful.isNotEmpty() || protectedActive.any { it in targets.block } || mode.allowsDynamicSelection())) {
+        val executor = ShellExecutorProvider.forContext(context)
+        val protected = automaticProtectedKeys(context, prefs)
+        val protectedActive = FreezeFirewall.verifiedKeys(context, prefs).intersect(protected)
+        val toBlock = requested
+        val toAllow = targets.allow.filterNot { isSelfOrBackend(context, it) || it in protected }
+        val stale = ((loadActivePackages(prefs) + ManualFirewallState.requestedKeys(prefs) +
+            ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs)) -
+            requested.toSet() - protected).toList()
+        val allow = (stale + toAllow).distinct()
+        ManualFirewallState.recordRequest(prefs, requested.toSet(), allow.toSet(), intent = true, replace = true)
+        val chainResult = executor.exec(FirewallCommands.CHAIN3_ENABLE)
+        if (!chainResult.isEffectivelySuccess) {
+            errors["_chain3"] = detail(chainResult)
+            return false
+        }
+        ManualFirewallState.verifyChain(prefs)
+        val cancelled = cancelUnownedUnresolvedAllows(context, allow.toSet())
+        val toClear = allow.filterNot { it in cancelled }
+        val cleared = executor.execBatch(FirewallCommands.unblockAll(toClear))
+        logFailures(errors, toClear, cleared)
+        val verifiedAllows = toClear.filterIndexed { index, _ -> cleared.getOrNull(index)?.isEffectivelySuccess == true }.toSet() + cancelled
+        val confirmed = applyPendingBlocks(context, prefs, executor, toBlock.toSet(), errors)
+        ManualFirewallState.recordResults(prefs, requested.toSet(), allow.toSet(), confirmed, verifiedAllows)
+        // Uncertain previous rules remain in the ownership journal, but are not advertised as verified.
+        saveActivePackages(prefs, confirmed + protectedActive)
+        if (confirmed.isNotEmpty() || mode.allowsDynamicSelection()) {
             saveFirewallEnabled(context, prefs, true)
-            saveActivePackages(prefs, (successful + stuck).toSet() + protectedActive)
             if (prefs.getBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, false)) {
                 withContext(Dispatchers.Main) { FloatingButtonService.start(context) }
             }
@@ -395,34 +446,151 @@ object FirewallUtils {
     private suspend fun disableLocked(context: Context, prefs: SharedPreferences,
         errors: MutableMap<String, String>): Boolean {
         val mode = firewallMode(prefs)
-        val toUnblock = loadActivePackages(prefs).toMutableList()
+        val toUnblock = (loadActivePackages(prefs) + ManualFirewallState.requestedKeys(prefs) +
+            ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs)).toMutableSet()
         if (mode.requiresForegroundDetection()) {
-            val currentFgApp = prefs.getString(MainActivity.KEY_SMART_FOREGROUND_APP, null)
-            if (!currentFgApp.isNullOrEmpty() && !toUnblock.contains(currentFgApp)) toUnblock.add(currentFgApp)
+            prefs.getString(MainActivity.KEY_SMART_FOREGROUND_APP, null)?.takeIf { it.isNotEmpty() }?.let(toUnblock::add)
         }
-        val executor = ShellExecutorProvider.forContext(context)
         toUnblock.addAll(prefs.getStringSet(ForegroundDetectionService.KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty())
+        // Cancel pending denies before a reconnect can replay them, even if cleanup is unavailable.
+        ManualFirewallState.recordRequest(prefs, emptySet(), toUnblock, intent = false, replace = true)
+        ManualFirewallState.requestChain(prefs, false)
+        if (!requireReady(context, errors)) return false
+        val executor = ShellExecutorProvider.forContext(context)
         val tracked = FreezeFirewall.tracked(context)
         val protected = FreezeFirewall.protectedKeys(context, prefs).toMutableSet()
-        // Pending automatic ownership must also prevent global chain cleanup.
         tracked.forEach { protected.addAll(sharedUidKeys(context, it)); protected.add(it) }
         val keepAutomatic = tracked.isNotEmpty()
         val targets = if (keepAutomatic || WorkingMode.of(context) == WorkingMode.VPN)
-            toUnblock.distinct().filterNot { isSelfOrBackend(context, it) || it in protected } else emptyList()
+            toUnblock.filterNot { isSelfOrBackend(context, it) || it in protected } else emptyList()
         val results = executor.execBatch(FirewallCommands.unblockAll(targets))
         logFailures(errors, targets, results)
         val chainResult = if (keepAutomatic) ShellResult(0, "", "") else executor.exec(FirewallCommands.CHAIN3_DISABLE)
         val chainOk = chainResult.success
         if (!chainOk) errors["_chain3"] = detail(chainResult)
+        else ManualFirewallState.verifyChain(prefs)
+        val verifiedAllows = if (!keepAutomatic && chainOk) toUnblock else
+            targets.filterIndexed { index, _ -> results.getOrNull(index)?.isEffectivelySuccess == true }.toSet() + protected.intersect(toUnblock)
+        ManualFirewallState.recordResults(prefs, emptySet(), toUnblock, emptySet(), verifiedAllows)
         val ok = chainOk && targets.indices.all { results.getOrNull(it)?.isEffectivelySuccess == true }
         if (ok) {
             prefs.edit().putString(MainActivity.KEY_SMART_FOREGROUND_APP, "")
                 .putString(ForegroundDetectionService.KEY_PROTECTION_ERROR, "")
                 .putStringSet(ForegroundDetectionService.KEY_TEMPORARY_PACKAGES, emptySet()).apply()
             saveFirewallEnabled(context, prefs, false)
-            saveActivePackages(prefs, FreezeFirewall.verifiedKeys(context, prefs).intersect(protected))
         }
+        saveActivePackages(prefs, FreezeFirewall.verifiedKeys(context, prefs).intersect(protected))
         return ok
+    }
+
+    /** Retry only outstanding targets, with current ownership checks; never replay a complete enable. */
+    suspend fun reconcileResult(context: Context, prefs: SharedPreferences, retryableOnly: Boolean = false): FirewallOperationReceipt =
+        performOperation(context, prefs, FirewallOperationKind.RECONCILE) { errors ->
+            val candidates = if (retryableOnly) ManualFirewallState.retryableKeys(prefs)
+                else ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs)
+            val requestedBlocks = if (ManualFirewallState.intent(prefs)) ManualFirewallState.pendingBlocks(prefs).intersect(candidates)
+                .intersect(ManualFirewallState.requestedKeys(prefs)) else emptySet()
+            val block = retryTargetsForCurrentPolicy(context, prefs, requestedBlocks)
+            val allow = ManualFirewallState.pendingAllows(prefs).intersect(candidates)
+            val pendingChain = ManualFirewallState.pendingChain(prefs).takeIf { !retryableOnly || "_chain3" in candidates }.orEmpty()
+            if (block.isEmpty() && allow.isEmpty() && pendingChain.isEmpty()) return@performOperation true
+            if (!requireReady(context, errors)) return@performOperation false
+            prefs.edit().putBoolean(ManualFirewallState.KEY_RECONCILING, true).apply()
+            try {
+                val protected = automaticProtectedKeys(context, prefs)
+                val executor = ShellExecutorProvider.forContext(context)
+                if (block.isNotEmpty() || (pendingChain == "ENABLE" && ManualFirewallState.intent(prefs))) {
+                    val chain = executor.exec(FirewallCommands.CHAIN3_ENABLE)
+                    if (!chain.success) { errors["_chain3"] = detail(chain); return@performOperation false }
+                    ManualFirewallState.verifyChain(prefs)
+                }
+                val cancelled = cancelUnownedUnresolvedAllows(context, allow - protected)
+                val safeAllow = allow.filterNot { it in protected || it in cancelled || isSelfOrBackend(context, it) }
+                val clearResults = executor.execBatch(FirewallCommands.unblockAll(safeAllow))
+                logFailures(errors, safeAllow, clearResults)
+                val cleared = safeAllow.filterIndexed { index, _ -> clearResults.getOrNull(index)?.isEffectivelySuccess == true }.toSet() + allow.intersect(protected) + cancelled
+                val blocks = block.filterNot { isSelfOrBackend(context, it) }.toSet()
+                val verified = applyPendingBlocks(context, prefs, executor, blocks, errors)
+                ManualFirewallState.recordResults(prefs, block, allow, verified, cleared)
+                val current = (loadActivePackages(prefs) - block - allow) + verified + FreezeFirewall.verifiedKeys(context, prefs)
+                saveActivePackages(prefs, current)
+                if (ManualFirewallState.intent(prefs) && (verified.isNotEmpty() ||
+                    (pendingChain == "ENABLE" && firewallMode(prefs).allowsDynamicSelection() &&
+                        ManualFirewallState.requestedKeys(prefs).isEmpty()))) saveFirewallEnabled(context, prefs, true)
+                if (!ManualFirewallState.intent(prefs) && ManualFirewallState.pendingBlocks(prefs).isEmpty() &&
+                    ManualFirewallState.pendingAllows(prefs).isEmpty()) {
+                    if (FreezeFirewall.tracked(context).isEmpty()) {
+                        ManualFirewallState.requestChain(prefs, false)
+                        val cleanup = executor.exec(FirewallCommands.CHAIN3_DISABLE)
+                        if (!cleanup.success) { errors["_chain3"] = detail(cleanup); return@performOperation false }
+                    }
+                    ManualFirewallState.verifyChain(prefs)
+                    saveFirewallEnabled(context, prefs, false)
+                }
+                errors.isEmpty()
+            } finally {
+                prefs.edit().putBoolean(ManualFirewallState.KEY_RECONCILING, false).apply()
+            }
+        }
+
+    private suspend fun automaticProtectedKeys(context: Context, prefs: SharedPreferences): Set<String> {
+        val protected = FreezeFirewall.protectedKeys(context, prefs).toMutableSet()
+        FreezeFirewall.tracked(context).forEach { protected.addAll(sharedUidKeys(context, it)); protected.add(it) }
+        return protected
+    }
+
+    /** Only a complete ownership journal can prove a never-resolved request needs no cleanup. */
+    private suspend fun cancelUnownedUnresolvedAllows(context: Context, allows: Set<String>): Set<String> =
+        allows.filterTo(linkedSetOf()) { key ->
+            PerUidFirewall.resolveUidChecked(context, key) == null && PerUidFirewall.hasOwnedRuleForKey(context, key) == false
+        }
+
+    private suspend fun applyPendingBlocks(context: Context, prefs: SharedPreferences, executor: ShellExecutor,
+        targets: Set<String>, errors: MutableMap<String, String>): Set<String> {
+        val scoped = targets.intersect(ManualFirewallState.pendingScopes(prefs))
+        val protected = if (scoped.isEmpty()) emptySet() else automaticProtectedKeys(context, prefs)
+        val isolated = scoped.filterTo(linkedSetOf()) { key -> scopeChangeIsIsolated(context, prefs, setOf(key), errors) }
+        val clearTargets = (isolated - protected).toList()
+        scoped.intersect(protected).forEach { errors[it] = "Automatic freeze protection owns this scope" }
+        val cleared = executor.execBatch(FirewallCommands.unblockAll(clearTargets))
+        logFailures(errors, clearTargets, cleared)
+        val ready = (targets - scoped) + clearTargets.filterIndexed { index, _ -> cleared.getOrNull(index)?.isEffectivelySuccess == true }
+        val blockTargets = ready.toList()
+        val results = executor.execBatch(FirewallCommands.blockAll(blockTargets))
+        logFailures(errors, blockTargets, results)
+        return blockTargets.filterIndexed { index, _ -> results.getOrNull(index)?.isEffectivelySuccess == true }.toSet()
+    }
+
+    /** Clearing a UID during a scope change cannot release another manual alias's policy. */
+    private suspend fun scopeChangeIsIsolated(context: Context, prefs: SharedPreferences, targets: Set<String>,
+        errors: MutableMap<String, String>): Boolean {
+        val claims = ManualFirewallState.requestedKeys(prefs) + ManualFirewallState.verifiedKeys(prefs) +
+            ManualFirewallState.pendingBlocks(prefs) + loadActivePackages(prefs)
+        var isolated = true
+        for (key in targets) {
+            val aliases = PerUidFirewall.foregroundGroup(context, key)
+            if (aliases.isEmpty()) {
+                errors[key] = "Shared UID group could not be verified [UID_READBACK_UNAVAILABLE]"
+                isolated = false
+            } else if (!FirewallScopePolicy.isIsolated(aliases.toSet(), targets, claims)) {
+                errors[key] = "A sibling app still owns this UID scope [UID_RULE_CONFLICT]"
+                isolated = false
+            }
+        }
+        return isolated
+    }
+
+    private suspend fun retryTargetsForCurrentPolicy(context: Context, prefs: SharedPreferences, targets: Set<String>): Set<String> {
+        if (targets.isEmpty()) return targets
+        var current = modeAdapted(context, prefs, targets.toList()).toSet()
+        if (firewallMode(prefs).requiresForegroundDetection()) {
+            val temporary = prefs.getStringSet(ForegroundDetectionService.KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty()
+            val exemptions = temporary.flatMap { sharedUidKeys(context, it) }.toMutableSet()
+            val foreground = ForegroundTaskProbe.query(context)
+            if (foreground != null && PerUidFirewall.canTemporarilyAllow(context, foreground)) exemptions.addAll(sharedUidKeys(context, foreground))
+            current = current - exemptions
+        }
+        return current
     }
 
     private suspend fun sharedUidKeys(context: Context, key: String): List<String> =
@@ -441,18 +609,11 @@ object FirewallUtils {
         }
     }
 
-    private fun applyFailureSelectionPolicy(prefs: SharedPreferences, failed: List<String>) {
-        if (failed.isEmpty() || (prefs.getBoolean(MainActivity.KEY_SKIP_ERROR_DIALOG, false) &&
-                prefs.getBoolean(MainActivity.KEY_KEEP_ERROR_APPS_SELECTED, false))) return
-        val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty()
-        val next = if (firewallMode(prefs) == FirewallMode.WHITELIST) selected + failed else selected - failed.toSet()
-        prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, next).putInt(MainActivity.KEY_SELECTED_COUNT, next.size).apply()
-    }
-
     /** Changing an active backend is not a reconnect. Keep its ownership intact. */
     fun backendChangeLocked(context: Context, prefs: SharedPreferences): Boolean = runCatching {
         prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) ||
-            loadFirewallEnabled(prefs) || FreezeFirewall.owners(prefs).isNotEmpty() ||
+            loadFirewallEnabled(prefs) || ManualFirewallState.intent(prefs) || ManualFirewallState.hasPending(prefs) ||
+            FreezeFirewall.owners(prefs).isNotEmpty() ||
             PerUidFirewall.hasRecoveryState(context) || ForegroundTaskWatcher.isActive
     }.getOrDefault(true)
 

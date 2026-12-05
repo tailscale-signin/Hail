@@ -9,14 +9,18 @@ object RootForegroundWatchSession {
     private const val TAG = "RootForegroundWatch"
     private const val WATCH_COMMAND = "fg-watch"
 
-    @Volatile
-    private var process: Process? = null
+    private class Session(val owner: Any, val process: Process)
+    private val sessionLock = Any()
+    private var session: Session? = null
 
-    fun start(dexPath: String, onLine: (String) -> Unit): Boolean {
-        stop()
-        return try {
+    fun start(dexPath: String, owner: Any, onLine: (String) -> Unit): Boolean = synchronized(sessionLock) {
+        stopLocked()
+        var created: Session? = null
+        try {
             val started = ProcessBuilder("su").start()
-            process = started
+            val current = Session(owner, started)
+            created = current
+            session = current
             BufferedWriter(OutputStreamWriter(started.outputStream)).apply {
                 write(
                     "CLASSPATH=$dexPath exec app_process / " +
@@ -29,7 +33,13 @@ object RootForegroundWatchSession {
                     started.inputStream.bufferedReader().forEachLine(onLine)
                 } catch (_: Exception) {
                 } finally {
-                    if (process === started) process = null
+                    val notify = synchronized(sessionLock) {
+                        if (session !== current) false
+                        else { session = null; true }
+                    }
+                    // Only this reader's process is closed, even if a replacement is live.
+                    runCatching { started.destroy() }
+                    if (notify) onLine("Error: root foreground stream ended [WATCHER_STREAM_CLOSED]")
                 }
             }.apply {
                 isDaemon = true
@@ -38,13 +48,18 @@ object RootForegroundWatchSession {
             true
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to start root foreground watch", t)
-            process = null
+            if (session === created) session = null
+            runCatching { created?.process?.destroy() }
             false
         }
     }
 
-    fun stop() {
-        process?.destroy()
-        process = null
+    fun stop(owner: Any? = null) = synchronized(sessionLock) { stopLocked(owner) }
+
+    private fun stopLocked(owner: Any? = null) {
+        val current = session ?: return
+        if (owner != null && current.owner !== owner) return
+        session = null
+        current.process.destroy()
     }
 }

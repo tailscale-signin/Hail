@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SystemDaemon {
@@ -49,6 +50,22 @@ public class SystemDaemon {
     private static final String FW_GET_COMMAND = "fw-uid-get";
     private static final String FW_GET_BATCH_COMMAND = "fw-uid-get-batch";
     private static final String FW_CHECKED_COMMAND = "fw-uid-checked";
+    private static final String FW_CAPABILITIES_COMMAND = "fw-capabilities";
+    private static final String FW_METRICS_COMMAND = "fw-verification-metrics";
+    // Absolute retry checkpoints. Successful reads never wait; only outstanding
+    // mismatches are read again and no mutation is replayed by this policy.
+    private static final long[] READBACK_RETRY_AT_MS = {25, 75, 150};
+    private static final long READBACK_ADMISSION_BUDGET_MS = 250;
+    // Correlates counters only within this helper process; it is not an identity or credential.
+    private static final long metricInstance = java.util.concurrent.ThreadLocalRandom.current()
+            .nextLong(1L, 1_000_000_000_000_000_000L);
+    private static final AtomicLong metricReads = new AtomicLong();
+    private static final AtomicLong metricSnapshots = new AtomicLong();
+    private static final AtomicLong metricWrites = new AtomicLong();
+    private static final AtomicLong metricRetries = new AtomicLong();
+    private static final AtomicLong metricVerified = new AtomicLong();
+    private static final AtomicLong metricUnverified = new AtomicLong();
+    private static final AtomicLong metricElapsedMs = new AtomicLong();
     public static final int UID_BATCH_LIMIT = 128;
     private static final String FW_LEASE_COMMAND = "fw-uid-lease";
     private static final String FW_PACKAGE_COMMAND = "fw-package-uid";
@@ -300,7 +317,11 @@ public class SystemDaemon {
             if (command.trim().equalsIgnoreCase("ping")) {
                 result = "pong";
             } else if (command.trim().equals("fw-daemon-info")) {
-                result = "OK HAIL-FIREWALL 3";
+                result = "OK HAIL-FIREWALL 4";
+            } else if (command.trim().equals(FW_CAPABILITIES_COMMAND)) {
+                result = firewallCapabilities();
+            } else if (command.trim().equals(FW_METRICS_COMMAND)) {
+                result = firewallVerificationMetrics();
             } else if (command.trim().equals("fw-stop-idle")) {
                 result = requestIdleStop();
             } else if (command.trim().startsWith(FW_UID_RULES_COMMAND + " ")) {
@@ -387,22 +408,86 @@ public class SystemDaemon {
             requireFirewallPlatform();
             Object service = connectivityService();
             if (service == null) return "Error (code 1): connectivity service unavailable";
-            // AIDL's concrete Stub.Proxy is private. Invoke public-interface
-            // Methods so access checks do not depend on that implementation.
-            Method getter = Class.forName("android.net.IConnectivityManager").getMethod("getFirewallChainEnabled", int.class);
-            // Resolve/read before mutating: OEMs without readback are unsupported.
-            getter.invoke(service, FIREWALL_CHAIN_OEM_DENY_3);
-            Class.forName("android.net.IConnectivityManager")
-                    .getMethod("setFirewallChainEnabled", int.class, boolean.class)
-                    .invoke(service, FIREWALL_CHAIN_OEM_DENY_3, enabled);
-            if (!Boolean.valueOf(enabled).equals(getter.invoke(service, FIREWALL_CHAIN_OEM_DENY_3))) {
-                return "Error (code 1): firewall chain readback did not match";
-            }
+            // Use public AIDL interface Methods, never private Stub.Proxy Methods.
+            Class<?> contract = Class.forName("android.net.IConnectivityManager");
+            Method getter = contract.getMethod("getFirewallChainEnabled", int.class);
+            Method setter = contract.getMethod("setFirewallChainEnabled", int.class, boolean.class);
+            setChainEnabledVerified(enabled, new ChainAccess() {
+                public boolean read() throws Exception { return (Boolean) getter.invoke(service, FIREWALL_CHAIN_OEM_DENY_3); }
+                public void write(boolean value) throws Exception { setter.invoke(service, FIREWALL_CHAIN_OEM_DENY_3, value); }
+            });
             return "OK";
         } catch (Throwable t) {
             Throwable cause = (t.getCause() != null) ? t.getCause() : t;
             logE("setFirewallChainEnabled failed", cause);
-            return "Error (code 1): " + cause;
+            return "Error (code 1): " + t;
+        }
+    }
+
+    public interface ChainAccess {
+        boolean read() throws Exception;
+        void write(boolean enabled) throws Exception;
+        default long monotonicNanos() { return System.nanoTime(); }
+        default void awaitReadback(long millis) throws InterruptedException { Thread.sleep(millis); }
+    }
+
+    /** One chain mutation, followed by bounded read-only settling. */
+    public static void setChainEnabledVerified(boolean enabled, ChainAccess access) throws Exception {
+        long started = access.monotonicNanos();
+        long verificationStarted = started;
+        int attempts = 0;
+        boolean verified = false;
+        try {
+            try {
+                metricReads.incrementAndGet();
+                if (access.read() == enabled) { verified = true; return; }
+            } catch (Exception unavailable) {
+                if (unavailable instanceof InterruptedException) Thread.currentThread().interrupt();
+                throw new IllegalStateException("stage=PREFLIGHT expected=" + (enabled ? 1 : 0)
+                        + " observed=UNKNOWN attempts=1 elapsedMs=" + elapsedMs(started, access.monotonicNanos())
+                        + " [UID_CHAIN_READBACK] [UID_READBACK_UNAVAILABLE]", unavailable);
+            }
+            Exception writeFailure = null;
+            try {
+                metricWrites.incrementAndGet();
+                access.write(enabled);
+            } catch (Exception failure) { writeFailure = failure; }
+            verificationStarted = access.monotonicNanos();
+            boolean observed = !enabled;
+            for (int retry = 0; retry <= READBACK_RETRY_AT_MS.length; retry++) {
+                if (retry > 0) {
+                    long elapsed = elapsedMs(verificationStarted, access.monotonicNanos());
+                    if (elapsed >= READBACK_ADMISSION_BUDGET_MS) break;
+                    long wait = READBACK_RETRY_AT_MS[retry - 1] - elapsed;
+                    if (wait > 0) access.awaitReadback(wait);
+                    if (elapsedMs(verificationStarted, access.monotonicNanos()) >= READBACK_ADMISSION_BUDGET_MS) break;
+                    metricRetries.incrementAndGet();
+                }
+                attempts++;
+                try {
+                    metricReads.incrementAndGet();
+                    observed = access.read();
+                } catch (Exception unavailable) {
+                    if (unavailable instanceof InterruptedException) Thread.currentThread().interrupt();
+                    throw new IllegalStateException("stage=CHAIN_VERIFY expected=" + (enabled ? 1 : 0)
+                            + " observed=UNKNOWN attempts=" + attempts
+                            + " elapsedMs=" + elapsedMs(verificationStarted, access.monotonicNanos())
+                            + " [UID_CHAIN_READBACK] [UID_RULE_UNCERTAIN]", unavailable);
+                }
+                if (observed == enabled) { verified = true; return; }
+            }
+            throw new IllegalStateException("stage=CHAIN_VERIFY expected=" + (enabled ? 1 : 0)
+                    + " observed=" + (observed ? 1 : 0) + " attempts=" + attempts
+                    + " elapsedMs=" + elapsedMs(verificationStarted, access.monotonicNanos()) + " [UID_CHAIN_READBACK]", writeFailure);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("stage=CHAIN_VERIFY expected=" + (enabled ? 1 : 0)
+                    + " observed=UNKNOWN attempts=" + attempts
+                    + " elapsedMs=" + elapsedMs(verificationStarted, access.monotonicNanos())
+                    + " [UID_VERIFY_INTERRUPTED] [UID_RULE_UNCERTAIN]", interrupted);
+        } finally {
+            (verified ? metricVerified : metricUnverified).incrementAndGet();
+            metricElapsedMs.addAndGet(elapsedMs(started, access.monotonicNanos()));
         }
     }
 
@@ -473,40 +558,125 @@ public class SystemDaemon {
 
     private static void applyVerifiedUidRule(Object service, Method setter, int chain, int uid, int rule) throws Exception {
         validateRule(chain, uid, rule);
-        if (readUidRule(service, chain, uid) == rule) return;
+        long started = System.nanoTime();
+        boolean verified = false;
         try {
-            if (chain == FIREWALL_CHAIN_METERED_DENY_ADMIN && android.os.Build.VERSION.SDK_INT < 35) {
-                Class.forName("android.net.IConnectivityManager").getMethod("updateMeteredNetworkDenyList", int.class, boolean.class)
-                        .invoke(service, uid, rule == FIREWALL_RULE_DENY);
-            } else {
-                setter.invoke(service, chain, uid, rule);
+            try {
+                if (readUidRule(service, chain, uid) == rule) { verified = true; return; }
+            } catch (Exception unavailable) {
+                throw new IllegalStateException("stage=PREFLIGHT expected=" + rule
+                        + " observed=UNKNOWN attempts=1 elapsedMs=" + elapsedMs(started, System.nanoTime())
+                        + " [UID_READBACK_UNAVAILABLE]", unavailable);
             }
-        } catch (Exception failure) {
-            // A missing owner-map row may mean an idempotent allow, but an
-            // exception alone is never proof that a requested rule took effect.
-            if (readUidRule(service, chain, uid) != rule) throw failure;
+            Exception writeFailure = null;
+            try {
+                metricWrites.incrementAndGet();
+                writeUidRule(service, setter, chain, uid, rule);
+            } catch (Exception failure) {
+                // The write may already have completed. Read only; never replay it.
+                writeFailure = failure;
+            }
+            RuleBatchAccess access = ruleBatchAccess(service, setter);
+            BatchReadback after = verifyRuleBatch(android.os.Build.VERSION.SDK_INT,
+                    new int[]{chain}, new int[]{uid}, new int[]{rule}, new boolean[]{true}, access);
+            if (after.errors[0] != null || after.values[0] != rule) {
+                String detail = verificationFailure(after, 0, rule);
+                if (writeFailure != null) detail += " [UID_WRITE_REPLY_UNCERTAIN]";
+                throw new IllegalStateException(detail, writeFailure);
+            }
+            verified = true;
+        } finally {
+            (verified ? metricVerified : metricUnverified).incrementAndGet();
+            metricElapsedMs.addAndGet(elapsedMs(started, System.nanoTime()));
         }
-        if (readUidRule(service, chain, uid) != rule) {
-            throw new IllegalStateException("Firewall rule readback did not match for UID " + uid);
+    }
+
+    private static void writeUidRule(Object service, Method setter, int chain, int uid, int rule) throws Exception {
+        if (chain == FIREWALL_CHAIN_METERED_DENY_ADMIN && android.os.Build.VERSION.SDK_INT < 35) {
+            Class.forName("android.net.IConnectivityManager").getMethod("updateMeteredNetworkDenyList", int.class, boolean.class)
+                    .invoke(service, uid, rule == FIREWALL_RULE_DENY);
+        } else {
+            Method writer = setter != null ? setter : Class.forName("android.net.IConnectivityManager")
+                    .getMethod("setUidFirewallRule", int.class, int.class, int.class);
+            writer.invoke(service, chain, uid, rule);
         }
     }
 
     private static int readUidRule(Object service, int chain, int uid) throws Exception {
         validateRule(chain, uid, 0);
         if (chain == FIREWALL_CHAIN_METERED_DENY_ADMIN && android.os.Build.VERSION.SDK_INT < 35) {
-            String snapshot = firewallSnapshot();
-            if (!snapshot.startsWith("OK ")) throw new IllegalStateException(snapshot);
-            for (String entry : snapshot.split(";")) {
-                if (entry.equals(chain + ":" + uid)) return FIREWALL_RULE_DENY;
-            }
-            return 0;
+            metricSnapshots.incrementAndGet();
+            return ruleFromSnapshot(firewallSnapshot(), chain, uid);
         }
+        try {
+            metricReads.incrementAndGet();
+            return readUidRuleDirect(service, chain, uid);
+        } catch (Exception failure) {
+            if (!canUseIndependentSnapshot(failure)) throw failure;
+            metricSnapshots.incrementAndGet();
+            // A complete, strictly parsed dump must stand on its own. This path
+            // cannot call the failed privileged getter again while parsing rows.
+            return ruleFromSnapshot(firewallSnapshot(false), chain, uid);
+        }
+    }
+
+    private static int readUidRuleDirect(Object service, int chain, int uid) throws Exception {
         Object value = Class.forName("android.net.IConnectivityManager").getMethod("getUidFirewallRule", int.class, int.class)
                 .invoke(service, chain, uid);
         int result = ((Number) value).intValue();
         if (result == 0 || result == 1) return 0; // Default/ALLOW on a deny-list chain.
         if (result == FIREWALL_RULE_DENY) return result;
-        throw new IllegalStateException("Unknown firewall rule " + result);
+        throw new IllegalStateException("Unknown firewall rule [UID_BATCH_READBACK]");
+    }
+
+    /** Only compatibility failures qualify. Permission and dead Binder errors stay failures. */
+    public static boolean canUseIndependentSnapshot(Throwable failure) {
+        Throwable cause = failure;
+        for (int i = 0; i < 8; i++) {
+            if (cause instanceof SecurityException || cause instanceof RemoteException
+                    || cause instanceof InterruptedException || cause instanceof java.util.concurrent.CancellationException) return false;
+            if (cause.getCause() == null || cause.getCause() == cause) break;
+            cause = cause.getCause();
+        }
+        return cause instanceof NoSuchMethodException || cause instanceof UnsupportedOperationException
+                || (cause.getMessage() != null && cause.getMessage().toLowerCase(Locale.ROOT).contains(UID_OWNER_MAP_MISSING));
+    }
+
+    private static int ruleFromSnapshot(String snapshot, int chain, int uid) {
+        Set<String> targets = meteredTargets(snapshot);
+        return targets.contains(chain + ":" + uid) ? FIREWALL_RULE_DENY : 0;
+    }
+
+    /** Runtime method discovery is a hint, never proof of permission or working OEM enforcement. */
+    public static String firewallCapabilities() {
+        try {
+            return firewallCapabilities(android.os.Build.VERSION.SDK_INT, Class.forName("android.net.IConnectivityManager"));
+        } catch (Exception failure) {
+            return "Error: connectivity capability discovery unavailable [UID_CAPABILITY_UNAVAILABLE]";
+        }
+    }
+
+    public static String firewallCapabilities(int sdk, Class<?> contract) {
+        return "OK HAIL-FIREWALL-CAPABILITIES 1 sdk=" + sdk
+                + " uidReadMethod=" + methodFlag(contract, "getUidFirewallRule", int.class, int.class)
+                + " uidWriteMethod=" + methodFlag(contract, "setUidFirewallRule", int.class, int.class, int.class)
+                + " chainReadMethod=" + methodFlag(contract, "getFirewallChainEnabled", int.class)
+                + " chainWriteMethod=" + methodFlag(contract, "setFirewallChainEnabled", int.class, boolean.class)
+                + " meteredWriteMethod=" + methodFlag(contract, "updateMeteredNetworkDenyList", int.class, boolean.class)
+                + " boundedReadback=1";
+    }
+
+    private static int methodFlag(Class<?> contract, String name, Class<?>... args) {
+        try { contract.getMethod(name, args); return 1; }
+        catch (NoSuchMethodException | SecurityException missing) { return 0; }
+    }
+
+    /** Monotonic helper-wide counters contain no UIDs, packages, dump text or exception messages. */
+    public static String firewallVerificationMetrics() {
+        return "OK HAIL-FIREWALL-METRICS 1 instance=" + metricInstance + " reads=" + metricReads.get()
+                + " snapshots=" + metricSnapshots.get() + " writes=" + metricWrites.get()
+                + " retries=" + metricRetries.get() + " verified=" + metricVerified.get()
+                + " unverified=" + metricUnverified.get() + " elapsedMs=" + metricElapsedMs.get();
     }
 
     public static String getUidRule(int chain, int uid) {
@@ -622,7 +792,9 @@ public class SystemDaemon {
         }
     }
 
-    public static String firewallSnapshot() {
+    public static String firewallSnapshot() { return firewallSnapshot(true); }
+
+    private static String firewallSnapshot(boolean allowPrivilegedReadback) {
         Process process = null;
         try {
             requireFirewallPlatform();
@@ -660,7 +832,7 @@ public class SystemDaemon {
             if (truncated.get()) return "Error: firewall snapshot exceeded output limit [SNAPSHOT_TOO_LARGE]";
             if (process.exitValue() != 0) return "Error: firewall snapshot process failed [SNAPSHOT_PROCESS_EXIT]";
             return normalizeTrafficSnapshot(dump, android.os.Build.VERSION.SDK_INT,
-                    SystemDaemon::readSnapshotUidRule);
+                    allowPrivilegedReadback ? SystemDaemon::readSnapshotUidRule : null);
         } catch (Throwable t) {
             return "Error (code 1): " + t;
         } finally {
@@ -1195,28 +1367,30 @@ public class SystemDaemon {
     public interface RuleBatchAccess {
         int read(int chain, int uid) throws Exception;
         String snapshot() throws Exception;
+        /** Must not depend on the getter that failed. Production uses the strict dump parser. */
+        default String independentSnapshot() throws Exception { return snapshot(); }
         void write(int chain, int uid, int rule) throws Exception;
         default void afterVerified(int chain, int uid) throws Exception { }
+        default long monotonicNanos() { return System.nanoTime(); }
+        default void awaitReadback(long millis) throws InterruptedException { Thread.sleep(millis); }
     }
 
     private static RuleBatchAccess ruleBatchAccess() throws Exception {
         requireFirewallPlatform();
         final Object service = connectivityService();
         if (service == null) throw new IllegalStateException("connectivity service unavailable");
-        final Method setter = Class.forName("android.net.IConnectivityManager")
-                .getMethod("setUidFirewallRule", int.class, int.class, int.class);
+        // Reads and legacy metered writes must not require the unrelated modern setter.
+        // Resolve the actual writer only if that target needs a mutation.
+        return ruleBatchAccess(service, null);
+    }
+
+    private static RuleBatchAccess ruleBatchAccess(final Object service, final Method setter) {
         return new RuleBatchAccess() {
-            public int read(int chain, int uid) throws Exception { return readUidRule(service, chain, uid); }
+            public int read(int chain, int uid) throws Exception { return readUidRuleDirect(service, chain, uid); }
             public String snapshot() { return firewallSnapshot(); }
-            public void afterVerified(int chain, int uid) {
-                foregroundLeases.remove(chain + ":" + uid);
-            }
-            public void write(int chain, int uid, int rule) throws Exception {
-                if (chain == FIREWALL_CHAIN_METERED_DENY_ADMIN && android.os.Build.VERSION.SDK_INT < 35) {
-                    Class.forName("android.net.IConnectivityManager").getMethod("updateMeteredNetworkDenyList", int.class, boolean.class)
-                            .invoke(service, uid, rule == FIREWALL_RULE_DENY);
-                } else setter.invoke(service, chain, uid, rule);
-            }
+            public String independentSnapshot() { return firewallSnapshot(false); }
+            public void afterVerified(int chain, int uid) { foregroundLeases.remove(chain + ":" + uid); }
+            public void write(int chain, int uid, int rule) throws Exception { writeUidRule(service, setter, chain, uid, rule); }
         };
     }
 
@@ -1236,44 +1410,75 @@ public class SystemDaemon {
     private static final class BatchReadback {
         final int[] values;
         final String[] errors;
-        BatchReadback(int size) { values = new int[size]; errors = new String[size]; }
+        final int[] attempts;
+        long elapsedMs;
+        BatchReadback(int size) {
+            values = new int[size]; errors = new String[size]; attempts = new int[size];
+        }
     }
 
     private static Set<String> meteredTargets(String snapshot) {
-        if (snapshot == null) throw new IllegalStateException("Missing metered snapshot [UID_BATCH_SNAPSHOT]");
+        if (snapshot == null) throw new IllegalStateException("Missing rule snapshot [UID_BATCH_SNAPSHOT]");
         String[] fields = snapshot.split(";", -1);
         if (!fields[0].equals("OK 0") && !fields[0].equals("OK 1")) {
-            throw new IllegalStateException("Metered snapshot could not be verified [UID_BATCH_SNAPSHOT]");
+            StringBuilder codes = new StringBuilder();
+            java.util.regex.Matcher matches = java.util.regex.Pattern.compile("\\[SNAPSHOT_[A-Z0-9_]+\\]").matcher(snapshot);
+            for (int count = 0; count < 4 && matches.find(); count++) codes.append(' ').append(matches.group());
+            throw new IllegalStateException("Rule snapshot could not be verified [UID_BATCH_SNAPSHOT]" + codes);
         }
         Set<String> targets = new HashSet<>();
         for (int i = 1; i < fields.length; i++) {
             if (!fields[i].matches("(?:9|12):[0-9]+") || !targets.add(fields[i])) {
-                throw new IllegalStateException("Malformed metered snapshot [UID_BATCH_SNAPSHOT]");
+                throw new IllegalStateException("Malformed rule snapshot [UID_BATCH_SNAPSHOT]");
             }
             if (Long.parseLong(fields[i].substring(fields[i].indexOf(':') + 1)) > Integer.MAX_VALUE) {
-                throw new IllegalStateException("Invalid metered snapshot UID [UID_BATCH_SNAPSHOT]");
+                throw new IllegalStateException("Invalid snapshot UID [UID_BATCH_SNAPSHOT]");
             }
         }
         return targets;
     }
 
     private static BatchReadback readRuleBatch(int sdk, int[] chains, int[] uids, RuleBatchAccess access) {
+        boolean[] requested = new boolean[uids.length];
+        Arrays.fill(requested, true);
+        return readRuleBatch(sdk, chains, uids, access, requested);
+    }
+
+    private static BatchReadback readRuleBatch(int sdk, int[] chains, int[] uids, RuleBatchAccess access, boolean[] requested) {
         BatchReadback result = new BatchReadback(uids.length);
-        Set<String> metered = null;
-        String snapshotError = null;
-        boolean snapshotRead = false;
+        Set<String> metered = null, independent = null;
+        String snapshotError = null, independentError = null;
+        boolean snapshotRead = false, independentRead = false;
         for (int i = 0; i < uids.length; i++) {
+            if (!requested[i]) continue;
+            result.attempts[i]++;
             try {
                 if (uids[i] % 100000 < 10000) throw new IllegalArgumentException("Unsupported system UID");
                 if (chains[i] == FIREWALL_CHAIN_METERED_DENY_ADMIN && sdk < 35) {
                     if (!snapshotRead) {
                         snapshotRead = true;
+                        metricSnapshots.incrementAndGet();
                         try { metered = meteredTargets(access.snapshot()); }
                         catch (Exception failure) { snapshotError = batchErrorDetail(failure); }
                     }
                     if (snapshotError != null) throw new IllegalStateException(snapshotError);
                     result.values[i] = metered.contains(chains[i] + ":" + uids[i]) ? FIREWALL_RULE_DENY : 0;
-                } else result.values[i] = access.read(chains[i], uids[i]);
+                } else {
+                    try {
+                        metricReads.incrementAndGet();
+                        result.values[i] = access.read(chains[i], uids[i]);
+                    } catch (Exception failure) {
+                        if (!canUseIndependentSnapshot(failure)) throw failure;
+                        if (!independentRead) {
+                            independentRead = true;
+                            metricSnapshots.incrementAndGet();
+                            try { independent = meteredTargets(access.independentSnapshot()); }
+                            catch (Exception unavailable) { independentError = batchErrorDetail(unavailable); }
+                        }
+                        if (independentError != null) throw new IllegalStateException(independentError);
+                        result.values[i] = independent.contains(chains[i] + ":" + uids[i]) ? FIREWALL_RULE_DENY : 0;
+                    }
+                }
                 if (result.values[i] != 0 && result.values[i] != FIREWALL_RULE_DENY) {
                     throw new IllegalStateException("Unknown firewall rule [UID_BATCH_READBACK]");
                 }
@@ -1282,16 +1487,72 @@ public class SystemDaemon {
         return result;
     }
 
+    private static long elapsedMs(long started, long now) {
+        return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(now - started));
+    }
+
+    /**
+     * At most four post-write observations. Retry only readable mismatches; a
+     * denied/unsupported read is not evidence that the write failed. The 250 ms
+     * admission budget bounds added settling work, not a platform Binder call.
+     */
+    private static BatchReadback verifyRuleBatch(int sdk, int[] chains, int[] uids, int[] rules,
+            boolean[] eligible, RuleBatchAccess access) {
+        long started = access.monotonicNanos();
+        BatchReadback result = readRuleBatch(sdk, chains, uids, access, eligible);
+        for (long checkpoint : READBACK_RETRY_AT_MS) {
+            boolean[] pending = new boolean[uids.length];
+            int count = 0;
+            for (int i = 0; i < uids.length; i++) {
+                pending[i] = eligible[i] && result.errors[i] == null && result.values[i] != rules[i];
+                if (pending[i]) count++;
+            }
+            if (count == 0) break;
+            long elapsed = elapsedMs(started, access.monotonicNanos());
+            if (elapsed >= READBACK_ADMISSION_BUDGET_MS) break;
+            try {
+                long wait = checkpoint - elapsed;
+                if (wait > 0) access.awaitReadback(wait);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                for (int i = 0; i < uids.length; i++) if (pending[i]) {
+                    result.errors[i] = "Readback interrupted [UID_VERIFY_INTERRUPTED]";
+                }
+                break;
+            }
+            if (elapsedMs(started, access.monotonicNanos()) >= READBACK_ADMISSION_BUDGET_MS) break;
+            metricRetries.addAndGet(count);
+            BatchReadback retry = readRuleBatch(sdk, chains, uids, access, pending);
+            for (int i = 0; i < uids.length; i++) if (pending[i]) {
+                result.values[i] = retry.values[i];
+                result.errors[i] = retry.errors[i];
+                result.attempts[i] += retry.attempts[i];
+            }
+        }
+        result.elapsedMs = elapsedMs(started, access.monotonicNanos());
+        return result;
+    }
+
+    private static String verificationFailure(BatchReadback observed, int index, int expected) {
+        String fields = "stage=VERIFY expected=" + expected
+                + " observed=" + (observed.errors[index] == null ? observed.values[index] : "UNKNOWN")
+                + " attempts=" + observed.attempts[index] + " elapsedMs=" + observed.elapsedMs;
+        return observed.errors[index] != null
+                ? fields + " [UID_RULE_UNCERTAIN]: " + observed.errors[index]
+                : fields + " [UID_BATCH_READBACK]";
+    }
+
     /** Exposed with an injected access boundary so snapshot reuse and conflicts are testable on the JVM. */
     public static String[] readUidRuleBatch(int sdk, int[] chains, int[] uids, RuleBatchAccess access) {
         validateRuleBatch(chains, uids);
         BatchReadback read = readRuleBatch(sdk, chains, uids, access);
         String[] results = new String[uids.length];
-        for (int i = 0; i < uids.length; i++) results[i] = batchReply(chains[i], uids[i], read.values[i], read.errors[i]);
+        for (int i = 0; i < uids.length; i++) results[i] = batchReply(chains[i], uids[i], read.values[i],
+                read.errors[i] == null ? null : "stage=PREFLIGHT observed=UNKNOWN [UID_READBACK_UNAVAILABLE]: " + read.errors[i]);
         return results;
     }
 
-    /** Fresh expected-state checks precede writes; one fresh post-snapshot verifies all metered outcomes. */
+    /** One fresh batch of expected-state checks precedes the writes; fresh post-readback verifies outcomes. */
     public static String[] applyUidRuleBatch(int sdk, int[] chains, int[] uids, int[] expected, int[] rules, RuleBatchAccess access) {
         validateRuleBatch(chains, uids);
         if (expected == null || rules == null || expected.length != uids.length || rules.length != uids.length) {
@@ -1302,37 +1563,50 @@ public class SystemDaemon {
                 throw new IllegalArgumentException("Unknown checked UID rule");
             }
         }
+        long started = access.monotonicNanos();
         BatchReadback before = readRuleBatch(sdk, chains, uids, access);
         boolean[] eligible = new boolean[uids.length];
         String[] failures = new String[uids.length];
         for (int i = 0; i < uids.length; i++) {
-            if (before.errors[i] != null) { failures[i] = before.errors[i]; continue; }
+            if (before.errors[i] != null) {
+                failures[i] = "stage=PREFLIGHT observed=UNKNOWN [UID_READBACK_UNAVAILABLE]: " + before.errors[i];
+                continue;
+            }
             if (before.values[i] != expected[i]) {
-                failures[i] = "Rule changed after preflight; external state preserved [UID_RULE_CONFLICT]";
+                failures[i] = "stage=PREFLIGHT expected=" + expected[i] + " observed=" + before.values[i]
+                        + " [UID_RULE_CONFLICT]";
                 continue;
             }
             eligible[i] = true;
             try {
-                if (before.values[i] != rules[i]) access.write(chains[i], uids[i], rules[i]);
+                if (before.values[i] != rules[i]) {
+                    metricWrites.incrementAndGet();
+                    access.write(chains[i], uids[i], rules[i]);
+                }
             } catch (Exception failure) { failures[i] = batchErrorDetail(failure); }
         }
-        BatchReadback after = readRuleBatch(sdk, chains, uids, access);
+        BatchReadback after = verifyRuleBatch(sdk, chains, uids, rules, eligible, access);
         String[] results = new String[uids.length];
         for (int i = 0; i < uids.length; i++) {
             if (eligible[i]) {
-                if (after.errors[i] != null) failures[i] = after.errors[i] + " [UID_RULE_UNCERTAIN]";
-                else if (after.values[i] == rules[i]) {
+                if (after.errors[i] == null && after.values[i] == rules[i]) {
                     try {
-                        // Keep expiry protection until fresh readback confirms the normal rule,
-                        // including a successful idempotent restoration that required no write.
+                        // Expiry remains intact until fresh readback confirms even an idempotent restore.
                         access.afterVerified(chains[i], uids[i]);
                         failures[i] = null;
-                    } catch (Exception failure) { failures[i] = batchErrorDetail(failure) + " [UID_RULE_UNCERTAIN]"; }
+                    } catch (Exception failure) {
+                        failures[i] = "stage=LEASE_RELEASE [UID_RULE_UNCERTAIN]: " + batchErrorDetail(failure);
+                    }
+                } else {
+                    String writeFailure = failures[i];
+                    failures[i] = verificationFailure(after, i, rules[i]);
+                    if (writeFailure != null) failures[i] += " [UID_WRITE_REPLY_UNCERTAIN]: " + writeFailure;
                 }
-                else if (failures[i] == null) failures[i] = "Rule readback did not match [UID_BATCH_READBACK]";
             }
+            (failures[i] == null ? metricVerified : metricUnverified).incrementAndGet();
             results[i] = batchReply(chains[i], uids[i], rules[i], failures[i]);
         }
+        metricElapsedMs.addAndGet(elapsedMs(started, access.monotonicNanos()));
         return results;
     }
 
@@ -1450,7 +1724,7 @@ public class SystemDaemon {
                     } catch (Throwable t) {
                         Throwable cause = (t.getCause() != null) ? t.getCause() : t;
                         logE("setUidFirewallRule failed for uid " + uid, cause);
-                        response = "Error (code 1): " + cause;
+                        response = "Error (code 1): " + t;
                     }
                 }
             }
@@ -1668,7 +1942,11 @@ public class SystemDaemon {
                 } else if (command.startsWith(FW_CHECKED_COMMAND + " ")) {
                     result = ruleBatchCommand(command.substring(FW_CHECKED_COMMAND.length() + 1), true);
                 } else if ("fw-daemon-info".equals(command)) {
-                    result = "OK HAIL-FIREWALL 3";
+                    result = "OK HAIL-FIREWALL 4";
+                } else if (FW_CAPABILITIES_COMMAND.equals(command)) {
+                    result = firewallCapabilities();
+                } else if (FW_METRICS_COMMAND.equals(command)) {
+                    result = firewallVerificationMetrics();
                 } else if (command.startsWith(FW_LEASE_COMMAND + " ")) {
                     result = setLeasedUidRules(command.substring(FW_LEASE_COMMAND.length() + 1));
                 } else if (command.startsWith(FW_PACKAGE_COMMAND + " ")) {

@@ -19,7 +19,8 @@ import kotlinx.coroutines.Job
 data class HomeRow(val info: AppInfo, val application: ApplicationInfo?, val label: String,
                    val state: AppInfo.State, val pinned: Boolean, val whitelisted: Boolean,
                    val selected: Boolean, val grayscale: Boolean, val fontSize: Float,
-                   val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false, val iconVersion: Long = 0)
+                   val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false, val iconVersion: Long = 0,
+                   val firewallPending: Boolean = false)
 
 class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
     data class Changes(val appearance: Boolean, val label: Boolean, val firewall: Boolean)
@@ -52,11 +53,13 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
                 if (oldItem.copy(application = newItem.application, state = newItem.state,
                         selected = newItem.selected, whitelisted = newItem.whitelisted,
                         grayscale = newItem.grayscale, firewallBlocked = newItem.firewallBlocked,
+                        firewallPending = newItem.firewallPending,
                         pinned = newItem.pinned, risk = newItem.risk) != newItem) return null
                 val appearance = oldItem.state != newItem.state || oldItem.grayscale != newItem.grayscale
                 return Changes(appearance, appearance || oldItem.selected != newItem.selected ||
                     oldItem.whitelisted != newItem.whitelisted,
-                    oldItem.firewallBlocked != newItem.firewallBlocked || oldItem.state != newItem.state)
+                    oldItem.firewallBlocked != newItem.firewallBlocked ||
+                        oldItem.firewallPending != newItem.firewallPending || oldItem.state != newItem.state)
             }
         }
 
@@ -131,7 +134,13 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
             }
             root.isSelected = row.selected
         }
-        if (changes.firewall) appFirewallBadge.isVisible = row.firewallBlocked && !row.state.unavailable
+        if (changes.firewall) {
+            appFirewallBadge.isVisible = row.firewallPending || (row.firewallBlocked && !row.state.unavailable)
+            appFirewallBadge.setImageResource(if (row.firewallPending) com.aistra.hail.R.drawable.ic_firewall_pending
+                else com.aistra.hail.R.drawable.ic_firewall_badge)
+            appFirewallBadge.contentDescription = root.context.getString(if (row.firewallPending)
+                com.aistra.hail.R.string.firewall_pending_description else com.aistra.hail.R.string.firewall_badge_description)
+        }
     }
 
     override fun onViewRecycled(holder: ViewHolder) {

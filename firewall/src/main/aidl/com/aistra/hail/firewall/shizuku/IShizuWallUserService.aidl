@@ -18,4 +18,6 @@ interface IShizuWallUserService {
     String finishForegroundLeases() = 12;
     String[] getUidFirewallRules(in int[] chains, in int[] uids) = 13;
     String[] setUidFirewallRulesChecked(in int[] chains, in int[] uids, in int[] expected, in int[] rules) = 14;
+    String getFirewallCapabilities() = 15;
+    String getFirewallVerificationMetrics() = 16;
 }

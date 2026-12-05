@@ -138,12 +138,15 @@ class PackageStatusDialog : DialogFragment() {
             PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> R.string.package_retained_setting_until_used
             else -> null
         }
-        // A pending/unverified automatic deny is not an active firewall shield. Report it
-        // only on explicit inspection, without interrupting a freeze with a result panel.
+        // Explain a pending change on inspection without interrupting freeze completion.
         val firewallUnverified = withContext(Dispatchers.IO) {
             val context = com.aistra.hail.HailApp.app
             val firewall = com.aistra.hail.firewall.utils.FreezeFirewall
-            pkg in firewall.tracked(context) && pkg !in firewall.activeKeys(context)
+            val firewallPrefs = context.getSharedPreferences(
+                com.aistra.hail.firewall.ui.MainActivity.PREF_NAME, android.content.Context.MODE_PRIVATE)
+            (pkg in firewall.tracked(context) && pkg !in firewall.activeKeys(context)) ||
+                pkg in com.aistra.hail.firewall.utils.ManualFirewallState.pendingBlocks(firewallPrefs) ||
+                pkg in com.aistra.hail.firewall.utils.ManualFirewallState.pendingAllows(firewallPrefs)
         }
         binding.report.text = listOfNotNull(pkg, getString(R.string.package_user_mode, HPackages.myUserId, modeName),
             shizukuUid?.let { getString(if (it == 0) R.string.package_shizuku_root else R.string.package_shizuku_uid, it) },
@@ -158,7 +161,7 @@ class PackageStatusDialog : DialogFragment() {
             if (method == HailData.MODE_SHIZUKU_DISABLE && shizukuUid == 2000 &&
                 setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED) getString(R.string.package_until_used_shell) else null,
             if (enabled != null && method == null) getString(R.string.package_native_guidance) else null,
-            if (firewallUnverified) getString(R.string.freeze_firewall_unverified) else null,
+            if (firewallUnverified) getString(R.string.firewall_pending_description) else null,
             message).joinToString("\n\n")
         alert.getButton(DialogInterface.BUTTON_POSITIVE).isVisible = record != null
         binding.removeFromHome.isVisible = enabled == null && HailData.isChecked(pkg)

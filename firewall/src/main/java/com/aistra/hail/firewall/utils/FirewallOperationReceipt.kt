@@ -1,6 +1,6 @@
 package com.aistra.hail.firewall.utils
 
-enum class FirewallOperationKind { ENABLE, DISABLE, DELTA, SCOPE, REAPPLY, RECOVER }
+enum class FirewallOperationKind { ENABLE, DISABLE, DELTA, SCOPE, REAPPLY, RECOVER, RECONCILE }
 
 /** The operation owns its errors; callers never read another operation's shared error state. */
 data class FirewallOperationReceipt(
@@ -12,22 +12,54 @@ data class FirewallOperationReceipt(
     val manualIntent: Boolean,
     val recoveryRecords: Boolean,
     val automaticProtection: Boolean,
-    val watcherActive: Boolean
+    val watcherActive: Boolean,
+    val protection: FirewallProtectionState = if (manualEnabled) FirewallProtectionState.PARTIAL else FirewallProtectionState.DISABLED,
+    val requestedCount: Int = 0,
+    val verifiedCount: Int = 0,
+    val pendingCount: Int = 0,
+    val durationMs: Long = 0,
+    val helper: FirewallHelperDiagnostics = FirewallHelperDiagnostics(),
+    val journalRecords: Int? = null,
+    val journalPending: Int? = null,
+    val journalManual: Int? = null,
+    val journalAutomatic: Int? = null,
+    val pendingChain: Boolean = false,
+    val pendingBlockCount: Int = 0,
+    val pendingAllowCount: Int = 0,
+    val watcherRestarts: Int? = null,
+    val watcherSampleAgeMs: Long? = null
 ) {
     val canRecover: Boolean get() = !success &&
         RecoveryEligibility.canRestore(backend, manualEnabled || manualIntent,
             recoveryRecords, automaticProtection, watcherActive)
 
     fun diagnosticSummary(): String = buildString {
-        appendLine("Hail firewall diagnostic v1")
+        appendLine("Hail firewall diagnostic v2")
         appendLine("Operation: ${operation.name}")
         appendLine("Backend: ${backend.takeIf { it in setOf("SHIZUKU", "LADB", "ROOT", "VPN") } ?: "UNKNOWN"}")
-        appendLine("Result: ${if (success && errors.isEmpty()) "SUCCESS" else if (success) "PARTIAL" else "FAILED"}")
+        appendLine("Result: ${if (success && errors.isEmpty() && pendingCount == 0 && !pendingChain) "SUCCESS" else if (success || verifiedCount > 0) "PARTIAL" else "FAILED"}")
+        appendLine("Protection: ${protection.name}")
         appendLine("Manual firewall enabled: $manualEnabled")
         appendLine("Manual firewall intent: $manualIntent")
         appendLine("Ownership/recovery records present or unreadable: $recoveryRecords")
         appendLine("Automatic protection present or pending: $automaticProtection")
         appendLine("Foreground watcher active: $watcherActive")
+        appendLine("Foreground watcher restarts: ${watcherRestarts?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        appendLine("Foreground watcher sample age ms: ${watcherSampleAgeMs?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        appendLine("Requested app targets: ${requestedCount.coerceAtLeast(0)}")
+        appendLine("Verified app targets: ${verifiedCount.coerceAtLeast(0)}")
+        appendLine("Pending app targets: ${pendingCount.coerceAtLeast(0)}")
+        appendLine("Pending block targets: ${pendingBlockCount.coerceAtLeast(0)}")
+        appendLine("Pending allow targets: ${pendingAllowCount.coerceAtLeast(0)}")
+        appendLine("Chain reconciliation pending: $pendingChain")
+        appendLine("Operation duration ms: ${durationMs.coerceAtLeast(0)}")
+        appendLine("Journal records: ${journalRecords?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        appendLine("Journal pending records: ${journalPending?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        appendLine("Journal manual claims: ${journalManual?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        appendLine("Journal automatic claims: ${journalAutomatic?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        helper.appendTo(this)
+        val verification = FirewallVerificationDetails.sanitized(errors.values)
+        appendLine("Failed verification: ${verification.joinToString("; ").ifEmpty { "UNKNOWN" }}")
         appendLine("Error count: ${errors.size}")
         append("Categories: ${FirewallFailureCategories.of(errors.values).joinToString(", ")}")
     }
@@ -43,7 +75,7 @@ internal object RecoveryEligibility {
 /** Export only a fixed vocabulary, never arbitrary exception messages, package keys or log lines. */
 internal object FirewallFailureCategories {
     private val knownCodes = setOf(
-        "NO_TARGETS", "BACKEND_NOT_READY", "RECOVERY_REFUSED", "OPERATION_EXCEPTION", "PROFILE_SCAN_UNAVAILABLE",
+        "NO_TARGETS", "BACKEND_NOT_READY", "RECOVERY_REFUSED", "OPERATION_EXCEPTION", "PROFILE_SCAN_UNAVAILABLE", "POLICY_STORE_FAILED",
         "SNAPSHOT_TIMEOUT", "SNAPSHOT_READ_INCOMPLETE", "SNAPSHOT_PERMISSION", "SNAPSHOT_TOO_LARGE",
         "SNAPSHOT_PROCESS_EXIT", "SNAPSHOT_SERVICE_MISSING", "SNAPSHOT_CONFIG_READ",
         "SNAPSHOT_DUPLICATE_CONFIG", "SNAPSHOT_CONFIG_FORMAT", "SNAPSHOT_DUPLICATE_OR_UNORDERED_MAP",
@@ -62,6 +94,7 @@ internal object FirewallFailureCategories {
         "ROOT_HELPER_START", "ROOT_REPLY_PENDING", "ROOT_WRITE_UNCERTAIN", "LADB_REPLY_UNCERTAIN",
         "UID_BATCH_SNAPSHOT", "UID_BATCH_READBACK", "UID_RULE_CONFLICT", "UID_RULE_UNCERTAIN",
         "UID_BATCH_REPLY_UNCERTAIN", "SHIZUKU_REPLY_UNCERTAIN",
+        "UID_READBACK_UNAVAILABLE", "UID_WRITE_REPLY_UNCERTAIN", "UID_CAPABILITY_UNAVAILABLE", "UID_CHAIN_READBACK", "UID_VERIFY_INTERRUPTED",
         "LADB_AUTH_MISSING", "LADB_READ_TIMEOUT", "LADB_REPLY_TOO_LARGE", "LADB_ENDPOINT_OCCUPIED",
         "LADB_SETUP_FAILED", "LADB_STOP_RECOVERY", "LADB_STOP_LEGACY", "LADB_STOP_UNCONFIRMED",
         "LADB_STOP_BUSY"

@@ -60,6 +60,10 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
         SystemDaemon.setUidRulesChecked(chains, uids, expected, rules)
     }
 
+    override fun getFirewallCapabilities(): String = privileged { SystemDaemon.firewallCapabilities() }
+
+    override fun getFirewallVerificationMetrics(): String = privileged { SystemDaemon.firewallVerificationMetrics() }
+
     override fun getFirewallSnapshot(): String = privileged { SystemDaemon.firewallSnapshot() }
 
     override fun getFirewallChainState(): String = privileged { SystemDaemon.firewallChainState() }
@@ -130,13 +134,18 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
             else SystemDaemon.applyUidRule(service, method, chain, uid, rule)
             null
         } catch (t: Throwable) {
-            val cause = t.cause ?: t
+            var cause = t
+            repeat(8) {
+                val next = cause.cause
+                if (next != null && next !== cause) cause = next
+            }
             if (cause is DeadObjectException) {
                 cachedService = null
                 cachedMethod = null
             }
             Log.w(TAG, "setUidFirewallRule failed for uid $uid", cause)
-            cause.toString()
+            // Keep the typed stage/readback evidence on the outer exception.
+            t.toString()
         }
     }
 

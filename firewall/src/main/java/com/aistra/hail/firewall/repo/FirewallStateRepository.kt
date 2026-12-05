@@ -6,6 +6,10 @@ import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.services.ForegroundDetectionService
 import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.utils.FirewallProtectionState
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.FreezeFirewall
+import com.aistra.hail.firewall.utils.ManualFirewallState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -19,7 +23,13 @@ data class FirewallState(
     val activeProfileId: String? = null,
     val mobileOnlyApps: Set<String> = emptySet(),
     val wifiOnlyApps: Set<String> = emptySet(),
-    val foregroundProtectionError: String = ""
+    val foregroundProtectionError: String = "",
+    val manualIntent: Boolean = enabled,
+    val requestedPackages: Set<String> = emptySet(),
+    val verifiedPackages: Set<String> = emptySet(),
+    val pendingBlocks: Set<String> = emptySet(),
+    val pendingAllows: Set<String> = emptySet(),
+    val protectionState: FirewallProtectionState = FirewallProtectionState.DISABLED
 )
 
 class FirewallStateRepository(private val context: Context) {
@@ -41,7 +51,12 @@ class FirewallStateRepository(private val context: Context) {
             key == MainActivity.KEY_MOBILE_ONLY_APPS ||
             key == MainActivity.KEY_WIFI_ONLY_APPS ||
             key == MainActivity.KEY_WORKING_MODE ||
-            key == ForegroundDetectionService.KEY_PROTECTION_ERROR
+            key == ForegroundDetectionService.KEY_PROTECTION_ERROR ||
+            key in setOf(ManualFirewallState.KEY_INTENT, ManualFirewallState.KEY_REQUESTED,
+                ManualFirewallState.KEY_VERIFIED, ManualFirewallState.KEY_PENDING_BLOCKS,
+                ManualFirewallState.KEY_PENDING_ALLOWS, ManualFirewallState.KEY_PENDING_CHAIN,
+                ManualFirewallState.KEY_FAILURE_COUNT, ManualFirewallState.KEY_RECONCILING,
+                ManualFirewallState.KEY_BOOT)
         ) {
             _state.value = loadState()
         }
@@ -52,8 +67,8 @@ class FirewallStateRepository(private val context: Context) {
     }
 
     private fun loadState(): FirewallState {
-        val enabled = prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
-        val active = prefs.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()) ?: emptySet()
+        val enabled = FirewallUtils.loadFirewallEnabled(prefs)
+        val active = FreezeFirewall.activeKeys(context)
         val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()) ?: emptySet()
         return FirewallState(
             enabled = enabled,
@@ -66,7 +81,13 @@ class FirewallStateRepository(private val context: Context) {
             activeProfileId = prefs.getString(MainActivity.KEY_ACTIVE_PROFILE_ID, null),
             mobileOnlyApps = PerUidFirewall.mobileOnlyKeys(context),
             wifiOnlyApps = PerUidFirewall.wifiOnlyKeys(context),
-            foregroundProtectionError = prefs.getString(ForegroundDetectionService.KEY_PROTECTION_ERROR, "") ?: ""
+            foregroundProtectionError = prefs.getString(ForegroundDetectionService.KEY_PROTECTION_ERROR, "") ?: "",
+            manualIntent = ManualFirewallState.intent(prefs),
+            requestedPackages = ManualFirewallState.requestedKeys(prefs),
+            verifiedPackages = ManualFirewallState.verifiedKeys(prefs),
+            pendingBlocks = ManualFirewallState.pendingBlocks(prefs),
+            pendingAllows = ManualFirewallState.pendingAllows(prefs),
+            protectionState = ManualFirewallState.protection(prefs)
         )
     }
 

@@ -44,7 +44,7 @@ class FirewallHelperMigrationTest {
     private val context = instrumentation.targetContext
     private val prefs = context.getSharedPreferences(FirewallSettings.PREF_NAME, Context.MODE_PRIVATE)
     private val legacyVersion = 4607
-    private val currentVersion = 4709
+    private val currentVersion = 4710
 
     private fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
         instrumentation.uiAutomation.executeShellCommand(command)

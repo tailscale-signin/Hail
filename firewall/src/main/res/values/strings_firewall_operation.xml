@@ -8,4 +8,12 @@
     <string name="hail_fw_restore_owned_rules_confirm">Restore only rules recorded as owned by Hail? The operation will be refused if manual or automatic protection, the backend, or foreground recovery state has changed.</string>
     <string name="hail_fw_owned_restore_verified">Hail-owned firewall restoration verified</string>
     <string name="hail_fw_operation_backend_setup">Backend setup</string>
+    <string name="hail_fw_status_protected">Protected</string>
+    <string name="hail_fw_status_partial">Partial</string>
+    <string name="hail_fw_status_recovering">Recovering</string>
+    <string name="hail_fw_status_failed">Failed</string>
+    <string name="hail_fw_status_disabled">Disabled</string>
+    <string name="hail_fw_status_details">Manual firewall: %1$s · %2$d/%3$d verified · %4$d pending</string>
+    <string name="hail_fw_status_report_unavailable">No verification report is available yet. Enable the firewall to verify the requested rules.</string>
+    <string name="hail_fw_retry_pending_rules">Retry pending rules</string>
 </resources>

@@ -184,7 +184,13 @@ object ShizukuUserServiceManager {
     fun peek(): IShizuWallUserService? = alive()
 
     internal fun supportsUidBatches(helper: IShizuWallUserService): Boolean =
-        service?.asBinder() == helper.asBinder() && serviceVersion == HelperMigrationPolicy.CURRENT_VERSION
+        service?.asBinder() == helper.asBinder() && HelperMigrationPolicy.supportsUidBatches(serviceVersion)
+
+    internal fun supportsDiagnostics(helper: IShizuWallUserService): Boolean =
+        service?.asBinder() == helper.asBinder() && HelperMigrationPolicy.supportsDiagnostics(serviceVersion)
+
+    internal fun protocolVersion(helper: IShizuWallUserService): Int? =
+        serviceVersion.takeIf { service?.asBinder() == helper.asBinder() }
 
     private fun alive(): IShizuWallUserService? =
         service?.takeIf { authorized() && runCatching { it.asBinder().pingBinder() }.getOrDefault(false) }
