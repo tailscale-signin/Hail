@@ -7,7 +7,6 @@ import androidx.work.WorkerParameters
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
-import com.aistra.hail.ui.FreezeFeedback
 import com.aistra.hail.services.AutoFreezeService
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.HSystem
@@ -87,15 +86,13 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val result = try {
             AppManager.changeFrozen(packages, true, includeLabel = false, mode = mode,
                 source = if (screenOff) "auto_freeze" else "manual_auto_freeze", trace = trace,
-                admissionCheck = if (screenOff) ({ currentScreenOff() }) else null)
+                admissionCheck = if (screenOff) ({ currentScreenOff() }) else null, installedOnly = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             trace?.error("freeze_request_failed", null, e)
-            if (!screenOff) withContext(Dispatchers.Main.immediate) { FreezeFeedback.show(0) }
             return@withContext Result.failure()
         }
-        if (!screenOff) withContext(Dispatchers.Main.immediate) { FreezeFeedback.show(result) }
         app.setAutoFreezeService()
         if (result.failed.isEmpty()) Result.success() else Result.failure()
     }

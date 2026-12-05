@@ -478,11 +478,7 @@ class SettingsFragment : MainFragment(), MenuProvider {
                     }
                     BackupViewModel.State.Busy -> CircularProgressIndicator()
                     BackupViewModel.State.Saved -> Text(stringResource(R.string.backup_saved))
-                    is BackupViewModel.State.Restored -> Column {
-                        Text(stringResource(R.string.backup_restored))
-                        if (current.changed != null) Text(stringResource(R.string.unfreeze_counts_not_installed,
-                            current.changed, current.unchanged, current.notInstalled, current.unavailable, current.failed))
-                    }
+                    is BackupViewModel.State.Restored -> Text(stringResource(R.string.backup_restored))
                     else -> Text(stringResource(R.string.backup_failed))
                 }
             },

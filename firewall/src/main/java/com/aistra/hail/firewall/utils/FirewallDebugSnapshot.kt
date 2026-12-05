@@ -1,0 +1,137 @@
+package com.aistra.hail.firewall.utils
+
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import com.aistra.hail.firewall.WorkingMode
+import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
+import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.ui.MainActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Aggregate export evidence. Exporting a log must never bind a helper or change a rule. */
+object FirewallDebugSnapshot {
+    private const val KEY_AUTOMATIC_REPORT = "firewall_automatic_diagnostic_v1"
+
+    fun recordAutomatic(context: Context, result: FreezeFirewallReconcileResult) {
+        // Diagnostics are best effort and cannot change a completed firewall outcome.
+        runCatching {
+            val report = JSONObject().apply {
+                put("checked", result.checked)
+                put("verified", result.verified)
+                put("pending", result.pending)
+                put("released", result.released)
+                put("failures", result.errors.size)
+                put("categories", JSONArray(result.categories.toList().sorted()))
+                put("elapsedRealtimeMs", SystemClock.elapsedRealtime())
+                put("boot", Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1))
+            }
+            context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+                .edit().putString(KEY_AUTOMATIC_REPORT, report.toString()).apply()
+        }.onFailure { Log.w("FirewallDebugSnapshot", "Could not retain automatic verification summary", it) }
+    }
+
+    suspend fun capture(context: Context): JSONObject {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+            return JSONObject().put("available", false).put("reason", "UNSUPPORTED_ANDROID")
+        return try {
+            // A busy firewall operation must not indefinitely delay sharing a diagnostic.
+            withTimeoutOrNull(1_500L) {
+                withContext(Dispatchers.IO) {
+                    FirewallUtils.stateLock.withLock {
+                        val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+                        val now = SystemClock.elapsedRealtime()
+                        val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+                        val manualCurrentBoot = boot >= 0 && prefs.getInt(ManualFirewallState.KEY_BOOT, -2) == boot
+                        val requested = ManualFirewallState.requestedKeys(prefs)
+                        val journal = PerUidFirewall.savedJournalStatus(context)
+                        JSONObject().apply {
+                            put("schema", 1)
+                            put("available", true)
+                            put("snapshotKind", "SAVED_STATE")
+                            put("freshNetworkVerification", false)
+                            put("backend", WorkingMode.of(context).name)
+                            put("capturedElapsedRealtimeMs", now)
+                            put("manual", JSONObject().apply {
+                                put("intent", ManualFirewallState.intent(prefs))
+                                put("enabled", FirewallUtils.loadFirewallEnabled(prefs))
+                                put("protection", ManualFirewallState.protection(prefs).name)
+                                put("verifiedCurrentBoot", manualCurrentBoot)
+                                put("requested", requested.size)
+                                put("verified", if (manualCurrentBoot)
+                                    ManualFirewallState.verifiedKeys(prefs).intersect(requested).size else 0)
+                                put("activeVerified", if (manualCurrentBoot)
+                                    ManualFirewallState.verifiedKeys(prefs).intersect(requested)
+                                        .intersect(FirewallUtils.loadActivePackages(prefs)).size else 0)
+                                put("pendingBlocks", ManualFirewallState.pendingBlocks(prefs).size)
+                                put("pendingAllows", ManualFirewallState.pendingAllows(prefs).size)
+                                put("pendingScopes", ManualFirewallState.pendingScopes(prefs).size)
+                                put("pendingChain", ManualFirewallState.pendingChain(prefs))
+                            })
+                            put("automatic", JSONObject().apply {
+                                put("tracked", FreezeFirewall.tracked(context).size)
+                                put("owners", FreezeFirewall.owners(prefs).size)
+                                put("verified", FreezeFirewall.verifiedKeys(context, prefs).intersect(FreezeFirewall.owners(prefs)).size)
+                                put("pending", FreezeFirewall.retryKeys(context).size)
+                            })
+                            put("journal", JSONObject().apply {
+                                put("readable", journal.readable)
+                                put("savedBoot", journal.savedBoot ?: JSONObject.NULL)
+                                put("currentBoot", boot >= 0 && journal.savedBoot == boot)
+                                put("records", journal.recordCount.takeIf { it >= 0 } ?: JSONObject.NULL)
+                                put("pending", journal.pendingCount.takeIf { it >= 0 } ?: JSONObject.NULL)
+                                put("manual", journal.manualCount.takeIf { it >= 0 } ?: JSONObject.NULL)
+                                put("automatic", journal.automaticCount.takeIf { it >= 0 } ?: JSONObject.NULL)
+                            })
+                            put("watcher", JSONObject().apply {
+                                put("active", ForegroundTaskWatcher.isActive)
+                                put("stale", ForegroundTaskWatcher.isStale(now))
+                                put("restarts", ForegroundTaskWatcher.restartCount)
+                                put("sampleAgeMs", ForegroundTaskWatcher.lastSampleAt.takeIf { it > 0 && it <= now }
+                                    ?.let { now - it } ?: JSONObject.NULL)
+                            })
+                            // This report is produced by the receipt's fixed-vocabulary sanitizer.
+                            // It contains capabilities and failure stages, never package/UID lists.
+                            prefs.getString(ManualFirewallState.KEY_LAST_REPORT, null)
+                                ?.takeIf { it.startsWith("Hail firewall diagnostic v2\n") && it.length <= 16_384 }
+                                ?.let { put("lastManualDiagnostic", it) }
+                            prefs.getString(KEY_AUTOMATIC_REPORT, null)?.takeIf { it.length <= 4096 }?.let { saved ->
+                                runCatching { JSONObject(saved) }.getOrNull()?.let { report ->
+                                    put("lastAutomaticVerification", JSONObject().apply {
+                                        put("historical", true)
+                                        val currentBoot = boot >= 0 && report.optInt("boot", -2) == boot
+                                        put("currentBoot", currentBoot)
+                                        val at = report.optLong("elapsedRealtimeMs", -1)
+                                        put("ageMs", if (currentBoot && at in 0L..now) now - at else JSONObject.NULL)
+                                        listOf("checked", "verified", "pending", "released", "failures").forEach { key ->
+                                            put(key, report.optInt(key, -1).takeIf { it >= 0 } ?: JSONObject.NULL)
+                                        }
+                                        val categories = report.optJSONArray("categories")
+                                        put("categories", JSONArray(buildList {
+                                            for (i in 0 until minOf(categories?.length() ?: 0, 32)) {
+                                                val value = categories?.optString(i).orEmpty()
+                                                if (value.matches(Regex("[A-Z_]{1,64}"))) add(value)
+                                            }
+                                        }))
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+            } ?: JSONObject().put("available", false).put("reason", "STATE_BUSY")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            JSONObject().put("available", false).put("reason", "STATE_UNREADABLE")
+        }
+    }
+}

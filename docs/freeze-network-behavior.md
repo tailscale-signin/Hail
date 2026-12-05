@@ -4,11 +4,13 @@
 
 Hail's Disable modes apply Android's disabled setting for the current user, then verify that the installed app is disabled and force-stopped. Shell-backed Shizuku uses `DISABLED_USER`; root-backed Shizuku uses `DISABLED`. The verification also covers apps that were already disabled, so a repeated freeze repairs a missing stopped state instead of assuming that the prior operation is sufficient.
 
-For an ordinary app, this prevents its normal activities, services, receivers and providers from starting and ends the app's processes. A process that has stopped cannot continue its own network connections. This network effect follows from stopping execution; An ordinary freeze does not add an independent firewall rule. The separate Firewall tab can independently block networking while an app remains enabled; see [Firewall behavior](firewall-feature-parity.md).
+For an ordinary app, this prevents its normal activities, services, receivers and providers from starting and ends the app's processes. A process that has stopped cannot continue its own network connections. On supported UID backends, a confirmed installed-package transition also requests a separately journaled automatic firewall rule. Package freezing and network verification have independent outcomes: successful freezing does not prove that the firewall request succeeded. The separate Firewall tab can independently block networking while an app remains enabled; see [Firewall behavior](firewall-feature-parity.md).
 
 Enabling restores component eligibility. Launching the app resumes its ordinary execution and network use. Hail preserves the app's data, permissions and network-policy settings. Android can cancel pending intents when an app is force-stopped, so previously scheduled work is not a snapshot that Hail restores automatically.
 
-Freeze completion counts only targeted installed apps whose requested state was confirmed. An uncertain or failed result is excluded from the count and retained in the optional diagnostic log.
+Freeze and unfreeze actions complete without result dialogs, count overlays, snackbars, or toasts. Actual package state remains visible in the app and uncertain or failed results remain in the optional diagnostic log. Auto Freeze runs directly, honors its configured exclusions, and skips retained packages that are uninstalled in the current profile. Explicit per-app controls can still change a retained system package's stored setting without reinstalling it.
+
+Automatic firewall reconciliation reads the current owned UID rules and their required chain state. Cached verification from earlier in the boot is not proof that a rule is still enforced. Unreadable or conflicting observations remain pending, with bounded recovery for transient failures. The normal debug export includes saved firewall state and historical verification receipts, clearly separated from fresh network testing.
 
 ## System-package limits
 
@@ -16,7 +18,7 @@ Disabled and stopped package flags do not prove that every operation associated 
 
 The described component restriction applies specifically to Disable modes. Suspend and Force Stop modes retain their separate Android semantics.
 
-Android's metered-background-data policy is not a complete network block. Modern hidden connectivity APIs can manage UID firewall rules, but their chains are shared with Android and OEM policy, and a UID can represent multiple packages. Hail does not enable a shared debugging firewall chain or revoke app permissions as part of an ordinary freeze. That would require separate ownership, conflict and restoration handling to avoid changing unrelated apps or leaving restrictions after re-enable.
+Android's metered-background-data policy is not a complete network block. Modern hidden connectivity APIs can manage UID firewall rules, but their chains are shared with Android and OEM policy, and a UID can represent multiple packages. Hail's automatic network protection uses the durable UID ownership journal and conflict/restoration checks. Thawing removes only the automatic claim; an independently requested manual block remains. An explicit per-app firewall removal is preserved rather than reacquired merely because the app remains frozen.
 
 ## Release verification
 
@@ -32,4 +34,4 @@ This establishes behavior for the tested ordinary app and Android image. It is n
 - [NetworkPolicyManager policy and derived-rule constants](https://android.googlesource.com/platform/frameworks/base/+/master/core/java/android/net/NetworkPolicyManager.java)
 - [ConnectivityService UID firewall and shared debugging-chain commands](https://android.googlesource.com/platform/packages/modules/Connectivity/+/refs/heads/main/service/src/com/android/server/ConnectivityService.java)
 
-Reviewed for Hail 1.13.9 on 2026-11-28.
+Updated for Hail 1.13.23 on 2026-12-05. Physical ASUS verification remains outstanding.

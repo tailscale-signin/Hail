@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,9 +13,9 @@ SPEC.loader.exec_module(CHECKER)
 
 
 class FirewallEngineResultsTest(unittest.TestCase):
-    def records(self, *, altered=None, omit=None, duplicate=None, finish=True, classname=None):
+    def records(self, *, altered=None, omit=None, duplicate=None, finish=True, classname=None, names=None):
         lines = []
-        for name in CHECKER.EXPECTED:
+        for name in CHECKER.EXPECTED if names is None else names:
             if name == omit:
                 continue
             for code in (1, (altered or {}).get(name, 0)):
@@ -27,13 +28,13 @@ class FirewallEngineResultsTest(unittest.TestCase):
             lines.append("INSTRUMENTATION_CODE: -1")
         return "\n".join(lines)
 
-    def verify(self, text):
+    def verify(self, text, suite="ci"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "runner.txt"
             log.write_text(text)
             with contextlib.redirect_stderr(io.StringIO()):
-                return CHECKER.check(log, root / "report")
+                return CHECKER.check(log, root / "report", suite)
 
     def test_complete_live_scenarios_pass(self):
         self.assertTrue(self.verify(self.records()))
@@ -52,6 +53,41 @@ class FirewallEngineResultsTest(unittest.TestCase):
 
     def test_same_method_names_from_another_class_cannot_pass(self):
         self.assertFalse(self.verify(self.records(classname="example.UnrelatedTest")))
+
+    def test_physical_subset_cannot_pass_default_ci_gate(self):
+        physical = self.records(omit=CHECKER.CI_ONLY)
+        self.assertFalse(self.verify(physical))
+        self.assertTrue(self.verify(physical, "physical-device"))
+        self.assertEqual(8, len(CHECKER.EXPECTED))
+        self.assertEqual(7, len(CHECKER.PHYSICAL_EXPECTED))
+
+    def test_physical_profile_still_requires_every_completion_once(self):
+        required = CHECKER.PHYSICAL_EXPECTED[-1]
+        self.assertFalse(self.verify(self.records(names=CHECKER.PHYSICAL_EXPECTED, omit=required), "physical-device"))
+        self.assertFalse(self.verify(self.records(names=CHECKER.PHYSICAL_EXPECTED, duplicate=required), "physical-device"))
+        self.assertFalse(self.verify(self.records(names=CHECKER.PHYSICAL_EXPECTED, altered={required: -3}), "physical-device"))
+
+    def test_physical_profile_rejects_a_ci_only_case(self):
+        self.assertFalse(self.verify(self.records(), "physical-device"))
+        started = self.records(omit=CHECKER.CI_ONLY, finish=False) + "\n" + "\n".join((
+            f"INSTRUMENTATION_STATUS: class={CHECKER.CLASS}",
+            f"INSTRUMENTATION_STATUS: test={CHECKER.CI_ONLY}",
+            "INSTRUMENTATION_STATUS_CODE: 1", "INSTRUMENTATION_CODE: -1"))
+        self.assertFalse(self.verify(started, "physical-device"))
+
+    def test_physical_evidence_names_the_unperformed_case(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "runner.txt"
+            log.write_text(self.records(omit=CHECKER.CI_ONLY))
+            self.assertTrue(CHECKER.check(log, root / "report", "physical-device"))
+            evidence = json.loads((root / "report/engine-results.json").read_text())
+            self.assertEqual("physical-device", evidence["suite"])
+            self.assertEqual(7, len(evidence["cases"]))
+            self.assertEqual([{"class": CHECKER.CLASS, "method": CHECKER.CI_ONLY,
+                              "reason": CHECKER.CI_ONLY_REASON}], evidence["notRunCases"])
+            self.assertFalse(evidence["physicalNetworkTrafficValidated"])
+            self.assertFalse(evidence["shizukuServerDeathValidated"])
 
 
 if __name__ == "__main__":

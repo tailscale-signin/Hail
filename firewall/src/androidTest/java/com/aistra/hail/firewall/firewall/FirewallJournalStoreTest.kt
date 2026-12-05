@@ -41,11 +41,19 @@ class FirewallJournalStoreTest {
             JSONObject().put("uid", 10001).put("chain", 9).put("baseline", 0).put("last", 2)
                 .put("pending", 0).put("leased", true).put("keys", JSONArray(listOf("example.app"))))).toString()
         val original = store()
+        val savedLegacy = legacy
+        val inspected = checkNotNull(original.peek())
+        assertEquals(5, inspected.boot)
+        assertEquals(owned(0), inspected.records[first])
+        assertFalse(migrated)
+        assertEquals(savedLegacy, legacy)
+        assertFalse(file.exists())
         val imported = original.load(5)
         assertTrue(migrated)
         assertNull(legacy)
         assertTrue(imported.chainOwned)
         assertEquals(owned(0), imported.records[first])
+        assertEquals(imported, original.peek())
         original.close()
         val reopened = store()
         val pending = reopened.load(5)
@@ -81,7 +89,13 @@ class FirewallJournalStoreTest {
 
     @Test fun newBootDoesNotReuseOldKernelOwnership() {
         val journal = store()
-        journal.save(journal.load(5), true, mapOf(first to owned(0)))
+        assertNull(journal.peek())
+        assertFalse(file.exists())
+        val previous = journal.save(journal.load(5), true, mapOf(first to owned(0)))
+        journal.close()
+        // An export after reboot still reports the old boot and retains every recovery row.
+        assertEquals(previous, journal.peek())
+        assertEquals(previous, store().peek())
         val rebooted = journal.load(6)
         assertFalse(rebooted.chainOwned)
         assertTrue(rebooted.records.isEmpty())
@@ -92,8 +106,12 @@ class FirewallJournalStoreTest {
         journal.load(5)
         journal.close()
         assertTrue(SQLiteDatabase.deleteDatabase(file))
+        assertThrows(IllegalStateException::class.java) { store().peek() }
+        assertFalse(file.exists())
         assertThrows(IllegalStateException::class.java) { store().load(5) }
         file.writeText("invalid ownership database")
+        assertThrows(Exception::class.java) { store().peek() }
+        assertEquals("invalid ownership database", file.readText())
         assertThrows(Exception::class.java) { store().load(5) }
         assertTrue(file.exists())
         assertEquals("invalid ownership database", file.readText())

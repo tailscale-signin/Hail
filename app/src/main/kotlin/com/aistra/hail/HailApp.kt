@@ -151,7 +151,14 @@ class HailApp : Application() {
                 // arriving after consumption can require a trailing scan.
                 val request = firewallReconcileRequests.awaitBatch() ?: break
                 try {
-                    AppManager.reconcileFreezeFirewall(request.packages)
+                    var retry = AppManager.reconcileFreezeFirewall(request.packages)?.retryable.orEmpty()
+                    // Transient readback failures receive bounded, scoped retries. This is
+                    // event-driven recovery, not permanent polling or a full rule replay.
+                    for (backoff in listOf(250L, 1_000L, 3_000L)) {
+                        if (retry.isEmpty()) break
+                        kotlinx.coroutines.delay(backoff)
+                        retry = AppManager.reconcileFreezeFirewall(retry, includePending = false)?.retryable.orEmpty()
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

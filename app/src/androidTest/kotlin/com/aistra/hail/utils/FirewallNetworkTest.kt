@@ -125,6 +125,131 @@ class FirewallNetworkTest {
         }
     }
 
+    @Test fun automaticReconcileInvalidatesExternallyClearedRule() = runBlocking {
+        fixtureSession {
+            try {
+                AppManager.changeFrozen(listOf(target), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+                assertTrue(target in FreezeFirewall.owners(context))
+                assertTrue(target in FreezeFirewall.activeKeys(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                // A second writer changes the live rule after Hail cached successful verification.
+                shell("cmd connectivity set-package-networking-enabled true $target")
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                val receipt = FreezeFirewall.reconcile(context, setOf(target), emptySet())
+                assertEquals(0, receipt.verified)
+                assertEquals(1, receipt.pending)
+                assertTrue("Foreign drift is reported as an ownership conflict", "UID_RULE_CONFLICT" in receipt.categories)
+                assertTrue("Ownership remains available for safe restoration", target in FreezeFirewall.owners(context))
+                assertFalse("An old verified badge cannot survive failed live readback", target in FreezeFirewall.activeKeys(context))
+                assertEquals("Reconciliation does not overwrite another writer", 0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertTrue("A permanent ownership conflict is not automatically retried", receipt.retryable.isEmpty())
+            } finally {
+                AppManager.changeFrozen(listOf(target), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                FreezeFirewall.disableExplicitly(context, target)
+            }
+        }
+    }
+
+    @Test fun automaticReconcileRepairsDisabledChainWithoutReplayingUidWrites() = runBlocking {
+        // Changing the shared chain directly is restricted to the disposable CI emulator.
+        assumeTrue(InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
+        fixtureSession {
+            try {
+                AppManager.changeFrozen(listOf(target), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+                assertTrue(target in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                val helper = requireNotNull(ShizukuUserServiceManager.obtain(context))
+                fun writes(): Long = Regex("(?:^|\\s)writes=([0-9]+)(?=\\s|$)")
+                    .find(helper.firewallVerificationMetrics)?.groupValues?.get(1)?.toLong()
+                    ?: error("The current helper must expose verification counters")
+                val before = FirewallUtils.stateLock.withLock {
+                    shell("cmd connectivity set-chain3-enabled false")
+                    assertEquals(false, PerUidFirewall.chainEnabled(context))
+                    writes()
+                }
+                val receipt = FreezeFirewall.reconcile(context, setOf(target), emptySet())
+                assertTrue(receipt.errors.toString(), receipt.errors.isEmpty())
+                assertEquals(1, receipt.verified)
+                assertEquals(0, receipt.pending)
+                assertEquals(true, PerUidFirewall.chainEnabled(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertTrue(target in FreezeFirewall.activeKeys(context))
+                assertEquals("Only the chain is written; unchanged UID rules are read back", before + 1, writes())
+            } finally {
+                AppManager.changeFrozen(listOf(target), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                FreezeFirewall.disableExplicitly(context, target)
+            }
+        }
+    }
+
+    @Test fun automaticReconcileUnknownStateDoesNotAcquireAndHonorsExplicitRelease() = runBlocking {
+        fixtureSession {
+            try {
+                AppManager.changeFrozen(listOf(target), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+                assertTrue(target in FreezeFirewall.activeKeys(context))
+                // Model an earlier acquisition queued before its package state became unreadable.
+                FirewallUtils.stateLock.withLock {
+                    assertTrue(prefs.edit().putStringSet("freeze_firewall_pending", setOf(control)).commit())
+                }
+                val unknown = FreezeFirewall.reconcile(context, emptySet(), emptySet(), setOf(target, control))
+                assertEquals(0, unknown.verified)
+                assertEquals(2, unknown.pending)
+                assertTrue("PACKAGE_STATE_UNAVAILABLE" in unknown.categories)
+                assertFalse(target in FreezeFirewall.activeKeys(context))
+                assertFalse(control in FreezeFirewall.owners(context))
+                assertEquals("Unknown metadata never grants permission for a new deny", 0, PerUidFirewall.readRule(context, controlUid, 9))
+                // Model process death after the explicit release intent was durably written.
+                FirewallUtils.stateLock.withLock {
+                    assertTrue(prefs.edit().putStringSet("freeze_firewall_pending_releases_v2", setOf(target)).commit())
+                    ManualFirewallState.recordRequest(prefs, emptySet(), setOf(target))
+                }
+                val released = FreezeFirewall.reconcile(context, emptySet(), emptySet(), setOf(target))
+                assertTrue(released.errors.toString(), released.errors.isEmpty())
+                assertEquals(1, released.released)
+                assertEquals(0, released.pending)
+                assertFalse(target in FreezeFirewall.tracked(context))
+                assertEquals("The explicit release wins despite uncertain package metadata", 0, PerUidFirewall.readRule(context, targetUid, 9))
+            } finally {
+                FreezeFirewall.disableExplicitly(context, control)
+                AppManager.changeFrozen(listOf(target), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                FreezeFirewall.disableExplicitly(context, target)
+            }
+        }
+    }
+
+    @Test fun focusTrackerWritesUpdateManualVerificationLedger() = runBlocking {
+        fixtureSession {
+            prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.FOCUS_TRACKER.name)
+                .putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target)).commit()
+            // Focus Tracker has no initial deny set. Its first service-driven deny must
+            // enter the manual ledger rather than updating only the legacy active set.
+            launch(control, hostTraffic = false)
+            val enabled = FirewallUtils.toggleResult(context, prefs, true)
+            assertTrue(enabled.diagnosticSummary(), enabled.success && enabled.errors.isEmpty())
+            waitFor("A dynamic deny is recorded and shown as verified") {
+                PerUidFirewall.readRule(context, targetUid, 9) == 2 &&
+                    target in ManualFirewallState.requestedKeys(prefs) &&
+                    target in ManualFirewallState.verifiedKeys(prefs) &&
+                    target in FreezeFirewall.activeKeys(context)
+            }
+            assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+            openHail()
+            waitFor("A live Focus Tracker exemption removes the active deny badge") {
+                PerUidFirewall.readRule(context, targetUid, 9) == 0 && target !in FreezeFirewall.activeKeys(context)
+            }
+            launch(control, hostTraffic = false)
+            waitFor("Leaving Hail restores both the real deny and manual verification") {
+                PerUidFirewall.readRule(context, targetUid, 9) == 2 &&
+                    target in ManualFirewallState.verifiedKeys(prefs) && target in FreezeFirewall.activeKeys(context)
+            }
+            assertRuleResults(PerUidFirewall.verifyOwnedRules(context, listOf(target)))
+            assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+            assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
+            assertTrue(ManualFirewallState.intent(prefs))
+            assertEquals(setOf(target), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+        }
+    }
+
     @Test fun foregroundWatcherRestartsAfterItsStreamStops() = runBlocking {
         fixtureSession {
             prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.SMART_FOREGROUND.name)

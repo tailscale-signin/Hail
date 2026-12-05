@@ -60,11 +60,13 @@ pathlib.Path(path).write_text(json.dumps({
     'schemaVersion': 1, 'startedAtUtc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
     'api': int(api), 'manufacturer': manufacturer, 'model': model, 'buildFingerprint': fingerprint,
     'sourceRevision': revision, 'invocation': 'explicit-device-policy-test',
+    'acceptanceSuite': 'physical-device',
     'physicalNetworkTrafficValidated': False, 'shizukuServerDeathValidated': False,
 }, indent=2) + '\n')
 PY
 "${engine_adb[@]}" shell dumpsys package com.aistra.hail.debug > "$engine_report/debug-package.txt"
-echo "Running four UID policy acceptance cases on the selected device."
+echo "Running seven UID policy acceptance cases on the selected device."
+echo "Shared-chain fault injection is CI-only and will be recorded as not run."
 echo "The debug app and two fixture packages are modified temporarily; keep the device unlocked."
 echo "Allow Shizuku access for Hail Debug if Android displays its permission dialog."
 engine_class=com.aistra.hail.utils.FirewallNetworkTest
@@ -72,8 +74,11 @@ engine_cases="$engine_class#partialActivationPreservesSelectionAndPendingRequest
 engine_cases+=",$engine_class#reconciliationCompletesPendingChangesAndPreservesOtherRules"
 engine_cases+=",$engine_class#foregroundWatcherRestartsAfterItsStreamStops"
 engine_cases+=",$engine_class#freezingOwnsOnlyTheAutomaticRuleAndThawPreservesManualRules"
+engine_cases+=",$engine_class#focusTrackerWritesUpdateManualVerificationLedger"
+engine_cases+=",$engine_class#automaticReconcileInvalidatesExternallyClearedRule"
+engine_cases+=",$engine_class#automaticReconcileUnknownStateDoesNotAcquireAndHonorsExplicitRelease"
 engine_status=0
-timeout 6m "${engine_adb[@]}" shell am instrument -w -r -e class "$engine_cases" \
+timeout 10m "${engine_adb[@]}" shell am instrument -w -r -e class "$engine_cases" \
     -e hailFirewallDeviceValidation true \
     com.aistra.hail.debug.test/androidx.test.runner.AndroidJUnitRunner \
     > "$engine_log" 2>&1 || engine_status=$?
@@ -81,7 +86,8 @@ cat "$engine_log"
 timeout 10s "${engine_adb[@]}" logcat -d -s HailFirewall:V HailFirewallDaemon:V PerUidFirewall:V \
     ForegroundTaskWatcher:V ForegroundDetection:V ShizukuUserService:V \
     > "$engine_report/firewall-log.txt" 2>&1 || true
-python3 .github/scripts/check-firewall-engine-results.py "$engine_log" --report "$engine_report" || engine_status=1
+python3 .github/scripts/check-firewall-engine-results.py "$engine_log" --report "$engine_report" \
+    --suite physical-device || engine_status=1
 if [[ $engine_status != 0 ]]; then
     echo "Device acceptance failed or was interrupted. Follow the cleanup steps in the validation guide." >&2
 fi

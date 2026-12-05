@@ -60,6 +60,60 @@ object PerUidFirewall {
     suspend fun setForegroundRules(context: Context, rules: List<Pair<String, Int>>, expectedForeground: String? = null): List<RuleOutcome> =
         setRulesInternal(context, rules, temporary = true, expectedForeground = expectedForeground)
 
+    /**
+     * Revalidate cached protection without changing rules or claiming foreign ownership.
+     * Results preserve input order; shared UIDs are observed once for each required chain.
+     * A UID deny on OEM_DENY_3 is effective only while that chain remains enabled.
+     */
+    suspend fun verifyOwnedRules(context: Context, keys: List<String>): List<RuleOutcome> = withContext(Dispatchers.IO) {
+        if (keys.isEmpty()) return@withContext emptyList()
+        if (Build.VERSION.SDK_INT < 33 || WorkingMode.of(context) == WorkingMode.VPN) {
+            return@withContext keys.map { RuleOutcome(false, "UID verification is unavailable [UID_CAPABILITY_UNAVAILABLE]") }
+        }
+        mutationLock.withLock {
+            try {
+                val backend = WorkingMode.of(context)
+                val mobileOnly = mobileOnlyKeys(context)
+                val perCopy = MultiUserApps.isEnabled(context)
+                val prepared = keys.map { key ->
+                    prepare(context, key, RULE_DENY, chainsFor(mobileOnly, perCopy, false, key, RULE_DENY))
+                }
+                val batch = prepared.filterIsInstance<Prepared.Applicable>().flatMap { it.rules }
+                    .distinctBy { it.uid to it.chain }
+                if (batch.isEmpty()) return@withLock prepared.map { outcomeOf(it, emptyMap()) }
+                val journal = FirewallJournal(context)
+                val needsChain = batch.any { it.chain == CHAIN_OEM_DENY_3 }
+                val before = if (needsChain) chainEnabledResult(context) else Result.success(true)
+                val observations = readRules(context, batch)
+                val after = if (needsChain) chainEnabledResult(context) else Result.success(true)
+                val chainError = if (needsChain) FirewallRuleVerification.chainError(before, after) else null
+                val values = batch.mapIndexed { index, rule ->
+                    (rule.uid to rule.chain) to observations.values[index]
+                }.toMap()
+                if (WorkingMode.of(context) != backend || observations.backend != backend) {
+                    return@withLock keys.map { RuleOutcome(false, "Backend changed during verification [UID_READBACK_UNAVAILABLE]") }
+                }
+                prepared.map { app ->
+                    when (app) {
+                        is Prepared.Skipped -> app.outcome
+                        is Prepared.Applicable -> {
+                            val error = app.rules.firstNotNullOfOrNull { rule ->
+                                if (rule.chain == CHAIN_OEM_DENY_3 && chainError != null) chainError
+                                else FirewallRuleVerification.ruleError(journal.records[rule.uid to rule.chain], app.key,
+                                    checkNotNull(values[rule.uid to rule.chain]))
+                            }
+                            if (error == null) OK else RuleOutcome(false, error)
+                        }
+                    }
+                }
+            } catch (cancelled: java.util.concurrent.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                keys.map { RuleOutcome(false, FirewallRuleVerification.unavailableError(failure)) }
+            }
+        }
+    }
+
     private suspend fun setRulesInternal(context: Context, rules: List<Pair<String, Int>>, temporary: Boolean,
         expectedForeground: String? = null): List<RuleOutcome> = withContext(Dispatchers.IO) {
         if (rules.isEmpty()) return@withContext emptyList()
@@ -86,7 +140,19 @@ object PerUidFirewall {
             app.rules.map { (it.uid to it.chain) to app.key }
         }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
         val applied = mutationLock.withLock {
-            withContext(NonCancellable) { applyOwned(context, batch, keys, expectedTask) }
+            withContext(NonCancellable) {
+                val outcomes = applyOwned(context, batch, keys, expectedTask)
+                // A verified UID row is not effective protection if another writer disabled
+                // the shared chain. Preserve the journal and return an unverified outcome.
+                val requiresChain = batch.indices.any { index ->
+                    batch[index].chain == CHAIN_OEM_DENY_3 && batch[index].rule == RULE_DENY && outcomes[index].success
+                }
+                val chainError = if (requiresChain) chainEnabledResult(context).let { FirewallRuleVerification.chainError(it, it) } else null
+                outcomes.mapIndexed { index, outcome ->
+                    if (chainError != null && outcome.success && batch[index].chain == CHAIN_OEM_DENY_3 && batch[index].rule == RULE_DENY)
+                        RuleOutcome(false, chainError) else outcome
+                }
+            }
         }
         val resultPerTarget = batch.mapIndexed { index, rule ->
             (rule.uid to rule.chain) to applied.getOrElse(index) { RuleOutcome(false, NO_RESULT_ERROR) }
@@ -187,7 +253,29 @@ object PerUidFirewall {
     }
 
     data class JournalStatus(val recordCount: Int, val pendingCount: Int, val verifiedCount: Int,
-        val manualCount: Int, val automaticCount: Int, val readable: Boolean)
+        val manualCount: Int, val automaticCount: Int, val readable: Boolean, val savedBoot: Int? = null)
+
+    /** Export historical counts without creating/migrating/resetting any ownership evidence. */
+    suspend fun savedJournalStatus(context: Context): JournalStatus = withContext(Dispatchers.IO) {
+        mutationLock.withLock {
+            try {
+                val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+                val manual = com.aistra.hail.firewall.utils.ManualFirewallState.let {
+                    it.requestedKeys(prefs) + it.verifiedKeys(prefs) + it.pendingBlocks(prefs) + it.pendingAllows(prefs)
+                }
+                val automatic = com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context)
+                val snapshot = FirewallJournal.peek(context)
+                val records = snapshot?.records?.values.orEmpty()
+                JournalStatus(records.size, records.count { it.pending != null }, records.count { it.pending == null },
+                    records.count { it.keys.any(manual::contains) }, records.count { it.keys.any(automatic::contains) },
+                    true, snapshot?.boot)
+            } catch (cancelled: java.util.concurrent.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                JournalStatus(-1, -1, -1, -1, -1, false)
+            }
+        }
+    }
 
     /** Counts describe durable records, not a fresh claim that kernel enforcement is active. */
     suspend fun journalStatus(context: Context): JournalStatus = withContext(Dispatchers.IO) {
@@ -293,6 +381,8 @@ object PerUidFirewall {
                 else chunk.map { Result.failure<Int>(checkNotNull(read.exceptionOrNull())) }
             }
             Observations(mode, checked, values)
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
         } catch (failure: Exception) {
             Observations(mode, false, rules.map { Result.failure(failure) })
         }

@@ -66,11 +66,12 @@ object FreezeFirewall {
     }
 
     private fun saveVerifiedState(context: Context, prefs: SharedPreferences, verified: Set<String>, active: Set<String>,
-                                  newOwners: Set<String>? = null): Boolean {
+                                  newOwners: Set<String>? = null, newPending: Set<String>? = null): Boolean {
         val currentBoot = boot(context)
         if (currentBoot < 0) return false
         return prefs.edit()
             .apply { newOwners?.let { putStringSet(KEY_OWNERS, it.toSet()) } }
+            .apply { newPending?.let { putStringSet(KEY_PENDING, it.toSet()) } }
             .putInt(KEY_BOOT, currentBoot)
             .putStringSet(KEY_VERIFIED, verified.toSet())
             .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active.toSet())
@@ -87,7 +88,7 @@ object FreezeFirewall {
     private fun unsupported(context: Context): String? = when {
         Build.VERSION.SDK_INT < 33 -> "Automatic UID firewall requires Android 13 or newer"
         WorkingMode.of(context) == WorkingMode.VPN -> "Automatic freeze firewall requires a verified UID backend (Shizuku, root or wireless debugging)"
-        !FirewallUtils.checkBackendReady(context, showToast = false) -> "Firewall backend is not ready"
+        !FirewallUtils.checkBackendReady(context, showToast = false) -> "Firewall backend is not ready [BACKEND_NOT_READY]"
         else -> null
     }
 
@@ -133,8 +134,8 @@ object FreezeFirewall {
                 val currentPackages = remainingPackages - releases(prefs)
                 val candidates = if (frozen) currentPackages else currentPackages.intersect(oldOwners + oldPending)
                 if (candidates.isEmpty()) return@withLock emptyMap()
-                // A pending request has not mutated the kernel and does not lock backend settings.
-                // Thawing cancels it even when Shizuku is unavailable.
+                // Thawing cancels acquisition debt even when the backend is unavailable.
+                // Any owner already persisted for that request still needs verified cleanup.
                 if (!frozen && oldPending.any { it in candidates } &&
                     !prefs.edit().putStringSet(KEY_PENDING, oldPending - candidates).commit())
                     return@withLock candidates.associateWith { "Could not cancel pending firewall rules" }
@@ -149,10 +150,17 @@ object FreezeFirewall {
                             val aliases = aliasesByPackage.getOrPut(pkg) { group(context, pkg) }
                             FreezeFirewallPolicy.needsOwner(aliases, oldOwners, existing)
                         }
-                        if (!prefs.edit().putStringSet(KEY_PENDING, (oldPending - work) + needsRule).commit())
+                        val changingAliases = needsRule.flatMap { aliasesByPackage.getValue(it) }.toSet()
+                        if (!prefs.edit().putStringSet(KEY_PENDING, (oldPending - work) + needsRule)
+                                .putStringSet(KEY_VERIFIED, verifiedKeys(context, prefs) - changingAliases)
+                                .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, FirewallUtils.loadActivePackages(prefs) - changingAliases)
+                                .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis()).commit())
                             return@withLock needsRule.associateWith { "Could not persist pending firewall rules" }
                         if (needsRule.isEmpty()) return@withLock emptyMap()
-                        unsupported(context)?.let { detail -> return@withLock needsRule.associateWith { detail } }
+                        unsupported(context)?.let { detail ->
+                            ManualFirewallState.invalidateVerification(prefs, changingAliases)
+                            return@withLock needsRule.associateWith { detail }
+                        }
                         changeLocked(context, prefs, needsRule, true, aliasesByPackage)
                     } else {
                         unsupported(context)?.let { detail -> return@withLock work.associateWith { detail } }
@@ -194,14 +202,17 @@ object FreezeFirewall {
                 FreezeFirewallPolicy.needsOwner(aliases, oldOwners, active)
             }
             if (acquire.isEmpty()) {
-                prefs.edit().putStringSet(KEY_PENDING, pending(prefs) - packages).apply()
+                prefs.edit().putStringSet(KEY_PENDING, pending(prefs) - (packages - errors.keys)).apply()
                 return errors
             }
+            // Keep acquisition debt until a fresh deny and its saved evidence both succeed.
+            // Losing the backend after ownership is saved must not erase an authorized retry.
             if (!prefs.edit().putStringSet(KEY_OWNERS, oldOwners + acquire)
-                    .putStringSet(KEY_PENDING, pending(prefs) - packages).commit()) {
+                    .putStringSet(KEY_PENDING, pending(prefs) + acquire).commit()) {
                 return errors + acquire.associateWith { "Could not persist automatic firewall ownership" }
             }
             if (!PerUidFirewall.setChainEnabled(context, true)) {
+                ManualFirewallState.invalidateVerification(prefs, acquire.flatMap { groups.getValue(it) }.toSet())
                 return errors + acquire.associateWith { PerUidFirewall.lastError.ifBlank { "Firewall chain could not be enabled" } }
             }
             val rules = acquire.toList()
@@ -213,7 +224,9 @@ object FreezeFirewall {
                     verified = verified + groups.getValue(pkg)
                 } else errors[pkg] = outcome.error
             }
-            if (!saveVerifiedState(context, prefs, verified, active)) {
+            ManualFirewallState.invalidateVerification(prefs, errors.keys.flatMap { groups[it].orEmpty() }.toSet())
+            if (!saveVerifiedState(context, prefs, verified, active,
+                    newPending = pending(prefs) - (acquire - errors.keys))) {
                 acquire.forEach { errors.putIfAbsent(it, "Could not persist verified firewall state") }
             }
             return errors
@@ -225,6 +238,11 @@ object FreezeFirewall {
             // Other frozen siblings and active manual policies both retain the UID deny.
             FreezeFirewallPolicy.mayRelease(aliases, remaining, manual)
         }.toList()
+        val releasingAliases = release.flatMap { groups.getValue(it) }.toSet()
+        verified = verified - releasingAliases
+        active = active - releasingAliases
+        if (!saveVerifiedState(context, prefs, verified, active))
+            return errors + eligible.associateWith { "Could not persist pending firewall cleanup [POLICY_STORE_FAILED]" }
         val results = PerUidFirewall.setRules(context, release.map { it to PerUidFirewall.RULE_DEFAULT })
         release.forEachIndexed { i, pkg ->
             val outcome = results[i]
@@ -250,11 +268,158 @@ object FreezeFirewall {
         return errors
     }
 
-    /** Only retry previously recorded ownership; never claim externally frozen or manually unblocked apps. */
-    suspend fun reconcile(context: Context, frozen: Set<String>, thawed: Set<String>) {
-        if (thawed.isNotEmpty()) onTransition(context, thawed, false).forEach { (key, error) -> Log.w(TAG, "$key: $error") }
-        val retry = frozen.intersect(retryKeys(context))
-        if (retry.isNotEmpty()) onTransition(context, retry, true).forEach { (key, error) -> Log.w(TAG, "$key: $error") }
+    /**
+     * Recheck effective network rules for every owned candidate, even if its cached badge was verified.
+     * Package readback, network readback and new acquisition are separate decisions. An unknown
+     * package state never acquires protection, while an explicit pending release remains authorized.
+     */
+    suspend fun reconcile(context: Context, frozen: Set<String>, thawed: Set<String>,
+                          unknown: Set<String> = emptySet()): FreezeFirewallReconcileResult = withContext(Dispatchers.IO) {
+        val previousActive = activeKeys(context)
+        val requested = frozen + thawed + unknown
+        val original = tracked(context).intersect(requested)
+        val errors = linkedMapOf<String, String>()
+        val checked = linkedSetOf<String>()
+        val fresh = linkedSetOf<String>()
+        val considered = original.toMutableSet()
+        val releaseRequests = releases(prefs(context)).intersect(requested)
+        for (key in releaseRequests) {
+            checked.add(key)
+            disableExplicitly(context, key)?.let { errors[key] = it }
+        }
+        val stateTargets = FreezeFirewallPolicy.reconcileTargets(tracked(context), frozen, thawed, unknown,
+            releases(prefs(context)) + releaseRequests)
+        if (stateTargets.thawed.isNotEmpty()) {
+            checked.addAll(stateTargets.thawed)
+            errors.putAll(onTransition(context, stateTargets.thawed, false))
+        }
+        val acquire = FirewallUtils.stateLock.withLock {
+            val prefs = prefs(context)
+            val targets = FreezeFirewallPolicy.reconcileTargets(tracked(context), stateTargets.frozen, emptySet(),
+                stateTargets.unknown, releases(prefs))
+            val aliases = mutableMapOf<String, Set<String>>()
+            suspend fun aliasesFor(keys: Set<String>): Set<String> = keys.flatMap { key ->
+                aliases.getOrPut(key) { group(context, key) }
+            }.toSet()
+            val touched = targets.frozen + targets.unknown
+            val touchedAliases = aliasesFor(touched)
+            if (!invalidateEvidence(context, prefs, touchedAliases)) {
+                touched.forEach { errors[it] = "Could not persist pending network verification [POLICY_STORE_FAILED]" }
+                return@withLock emptySet<String>()
+            }
+            targets.unknown.forEach { errors[it] = "Package state could not be confirmed [PACKAGE_STATE_UNAVAILABLE]" }
+            val owned = targets.frozen.intersect(owners(prefs))
+            checked.addAll(owned)
+            val unavailable = unsupported(context)
+            var observations = if (unavailable == null) verifyOwned(context, owned) else
+                owned.associateWith { PerUidFirewall.RuleOutcome(false, unavailable) }
+            val chainErrors = observations.values.map { it.error }.filter { "[UID_CHAIN_READBACK]" in it }
+            if (chainErrors.isNotEmpty()) {
+                // A disabled/unreadable shared chain invalidates all automatic evidence, including
+                // apps outside a scoped package event. Repair the chain once, then read the owned
+                // rules again; unchanged UIDs are never replayed just to recover the chain.
+                val allOwners = owners(prefs) - releases(prefs)
+                val allAliases = aliasesFor(allOwners)
+                considered.addAll(allOwners)
+                if (!invalidateEvidence(context, prefs, allAliases)) {
+                    allOwners.forEach { errors[it] = "Could not invalidate shared chain evidence [POLICY_STORE_FAILED]" }
+                    return@withLock emptySet<String>()
+                }
+                val permanentFailure = chainErrors.firstOrNull { !FirewallRetryPolicy.mayRetry(listOf(it)) }
+                if (permanentFailure != null) {
+                    // A permission/capability failure must not become a chain mutation or lose
+                    // its permanent category when invalidation expands to other owners.
+                    observations = (allOwners - targets.unknown - stateTargets.thawed).associateWith {
+                        PerUidFirewall.RuleOutcome(false, permanentFailure)
+                    }
+                } else if (!FreezeFirewallPolicy.mayRestoreChain(allOwners, targets.frozen, chainErrors)) {
+                    // A scoped event cannot reactivate rules for owners whose current package
+                    // state was not checked. The bounded trailing pass receives these keys.
+                    observations = (allOwners - targets.unknown - stateTargets.thawed).associateWith {
+                        PerUidFirewall.RuleOutcome(false, "Confirm all owned package states before shared chain recovery [UID_CHAIN_READBACK]")
+                    }
+                } else {
+                    val repair = PerUidFirewall.setChainEnabledOutcome(context, true)
+                    observations = if (repair.success) {
+                        checked.addAll(allOwners)
+                        verifyOwned(context, allOwners)
+                    } else allOwners.associateWith {
+                        val detail = repair.error.ifBlank { "Chain recovery remains unverified" }
+                        PerUidFirewall.RuleOutcome(false, "$detail [UID_CHAIN_READBACK]")
+                    }
+                }
+            }
+            observations.forEach { (key, result) ->
+                if (result.success) fresh.add(key) else errors[key] = result.error
+            }
+            val confirmedAliases = aliasesFor(fresh)
+            if (!saveVerifiedState(context, prefs, verifiedKeys(context, prefs) + confirmedAliases,
+                    FirewallUtils.loadActivePackages(prefs) + confirmedAliases,
+                    newPending = pending(prefs) - fresh)) {
+                fresh.forEach { errors[it] = "Could not persist network verification [POLICY_STORE_FAILED]" }
+                fresh.clear()
+            }
+            val failedAliases = aliasesFor(observations.filterValues { !it.success }.keys + targets.unknown)
+            ManualFirewallState.invalidateVerification(prefs, failedAliases)
+            if (!prefs.edit().putStringSet(MainActivity.KEY_ACTIVE_PACKAGES,
+                    FirewallUtils.loadActivePackages(prefs) - failedAliases).commit()) {
+                (observations.keys + targets.unknown).forEach { errors[it] = "Could not invalidate network evidence [POLICY_STORE_FAILED]" }
+                return@withLock emptySet<String>()
+            }
+            if (observations.values.any { "[UID_CHAIN_READBACK]" in it.error })
+                ManualFirewallState.invalidateVerification(prefs, ManualFirewallState.verifiedKeys(prefs))
+            // Only persisted acquisition debt can authorize another deny attempt. Invalidating
+            // a completed owner's cached evidence never creates new mutation authority.
+            if (observations.values.any { "[UID_CHAIN_READBACK]" in it.error }) return@withLock emptySet<String>()
+            val acquisition = FreezeFirewallPolicy.acquisitionCandidates(targets.frozen, pending(prefs), fresh)
+            val outsideOwners = owners(prefs) - targets.frozen - releases(prefs)
+            if (acquisition.isNotEmpty() && outsideOwners.isNotEmpty() && PerUidFirewall.chainEnabled(context) != true) {
+                val allOwners = owners(prefs) - releases(prefs)
+                invalidateEvidence(context, prefs, aliasesFor(allOwners))
+                considered.addAll(allOwners)
+                (allOwners + acquisition - targets.unknown).forEach {
+                    errors[it] = "Confirm all owned package states before shared chain recovery [UID_CHAIN_READBACK]"
+                }
+                return@withLock emptySet<String>()
+            }
+            acquisition
+        }
+        if (acquire.isNotEmpty()) {
+            checked.addAll(acquire)
+            val applied = onTransition(context, acquire, true)
+            acquire.forEach { key ->
+                if (key in applied) errors[key] = applied.getValue(key) else errors.remove(key)
+            }
+            FirewallUtils.stateLock.withLock {
+                val prefs = prefs(context)
+                fresh.addAll((acquire - applied.keys).intersect(owners(prefs)).intersect(verifiedKeys(context, prefs)))
+            }
+        }
+        val result = FirewallUtils.stateLock.withLock {
+            val prefs = prefs(context)
+            val remaining = tracked(context).intersect(considered)
+            val verified = fresh.intersect(owners(prefs)).intersect(verifiedKeys(context, prefs)) - releases(prefs)
+            FreezeFirewallReconcileResult(checked.size, verified.size, (remaining - verified).size,
+                (original - remaining).size, errors.filterKeys { it in remaining }.toMap())
+        }
+        if (previousActive != activeKeys(context)) FirewallUtils.notifyProfileSurfaces(context)
+        result
+    }
+
+    private suspend fun verifyOwned(context: Context, keys: Set<String>): Map<String, PerUidFirewall.RuleOutcome> {
+        val ordered = keys.toList()
+        val results = PerUidFirewall.verifyOwnedRules(context, ordered)
+        return ordered.mapIndexed { index, key -> key to results.getOrElse(index) {
+            PerUidFirewall.RuleOutcome(false, "No network verification result [UID_READBACK_UNAVAILABLE]")
+        } }.toMap()
+    }
+
+    private fun invalidateEvidence(context: Context, prefs: SharedPreferences, aliases: Set<String>): Boolean {
+        val active = FirewallUtils.loadActivePackages(prefs)
+        // Clearing an automatic observation must not manufacture a missing manual rule and
+        // acquire a new freeze owner for a UID already protected by an independent manual claim.
+        val manual = ManualFirewallState.verifiedKeys(prefs).intersect(active)
+        return saveVerifiedState(context, prefs, verifiedKeys(context, prefs) - aliases, active - (aliases - manual))
     }
 
     /** An explicit Home action revokes this app's automatic and manual block, not the global firewall. */
@@ -275,7 +440,10 @@ object FreezeFirewall {
             if (otherProtected) return@withLock "Another app sharing this UID has an active firewall rule. Disable that rule first."
             // Persist the user override before any mutation. Ownership stays until restoration
             // verifies, while a delayed automatic event may only retry this release.
-            if (!prefs.edit().putStringSet(KEY_RELEASES, releases(prefs) + pkg).commit())
+            if (!prefs.edit().putStringSet(KEY_RELEASES, releases(prefs) + pkg)
+                    .putStringSet(KEY_VERIFIED, verifiedKeys(context, prefs) - aliases)
+                    .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active - aliases)
+                    .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis()).commit())
                 return@withLock "Could not persist firewall removal intent"
             ManualFirewallState.recordRequest(prefs, emptySet(), aliases)
             if (WorkingMode.of(context) == WorkingMode.VPN) {

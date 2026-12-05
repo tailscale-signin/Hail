@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,6 +21,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.TimeoutException
 import java.util.regex.Pattern
 
 /** Black-box driver. The original signed APK and the optimized fork run in their own uninstrumented process. */
@@ -67,6 +69,29 @@ class ReleaseSystemAppsTest {
             SystemClock.sleep(100)
         }
         assertEquals("Android override for $pkg", expected, pm.getApplicationEnabledSetting(pkg))
+    }
+
+    private fun assertQuietOutcome(action: () -> Unit) {
+        var completed = false
+        try {
+            val unexpected = host.uiAutomation.executeAndWaitForEvent({
+                action()
+                assertFalse("Package-state actions do not show result snackbars",
+                    device.wait(Until.hasObject(res("snackbar_text")), 1_000))
+                assertFalse("Package-state actions do not open a result panel", device.hasObject(res("action_feedback_panel")))
+                assertFalse(device.hasObject(text(R.string.action_needs_attention)))
+                completed = true
+            }, { event ->
+                event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                    (event.packageName?.toString() == target || event.className?.toString() == "android.widget.Toast")
+            }, 1_000)
+            val message = unexpected.text.joinToString()
+            @Suppress("DEPRECATION")
+            unexpected.recycle()
+            fail("Unexpected package-state result toast or notification: $message")
+        } catch (timeout: TimeoutException) {
+            if (!completed) throw timeout
+        }
     }
 
     private fun setFixture(pkg: String, setting: Int) {
@@ -264,11 +289,22 @@ class ReleaseSystemAppsTest {
                 expectSetting(packages.last(), disableState)
                 device.pressBack()
             }
-            menu(R.string.action_freeze_all, "action_freeze_all")
-            packages.forEach { expectSetting(it, disableState) }
-            if (fork) menu(R.string.action_freeze_all, "action_freeze_all")
-            menu(R.string.action_unfreeze_all, "action_unfreeze_all")
-            packages.forEach { expectSetting(it, enabled) }
+            val freezeFromHome = {
+                menu(R.string.action_freeze_all, "action_freeze_all")
+                packages.forEach { expectSetting(it, disableState) }
+            }
+            val thawFromHome = {
+                menu(R.string.action_unfreeze_all, "action_unfreeze_all")
+                packages.forEach { expectSetting(it, enabled) }
+            }
+            if (fork) {
+                assertQuietOutcome(freezeFromHome)
+                assertQuietOutcome(freezeFromHome) // Repeating a completed freeze also stays quiet.
+                assertQuietOutcome(thawFromHome)
+            } else {
+                freezeFromHome()
+                thawFromHome()
+            }
             if (distribution == "upstream" && !root) {
                 val pkg = packages.last()
                 setFixture(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
@@ -286,27 +322,30 @@ class ReleaseSystemAppsTest {
                 setFixture(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
                 openStatus(serviceLabel)
                 await(res("report").textContains(context.getString(R.string.package_until_used)))
-                await(text(R.string.disable_app)).click()
-                if (root) {
-                    expectSetting(pkg, disableState)
+                assertQuietOutcome {
+                    await(text(R.string.disable_app)).click()
+                    await(res("package_action").enabled(true))
+                    if (root) expectSetting(pkg, disableState) else {
+                        assertFalse("Freeze attempts do not append an outcome report",
+                            device.hasObject(res("report").textContains("Shell cannot change component state")))
+                        expectSetting(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
+                        await(res("report").textContains(context.getString(R.string.package_until_used)))
+                    }
+                }
+                if (root) assertQuietOutcome {
                     await(text(R.string.enable_app)).click()
                     expectSetting(pkg, enabled)
-                } else {
-                    await(res("snackbar_text").text(context.resources.getQuantityString(R.plurals.apps_frozen_count, 0, 0)))
-                    assertFalse("Freeze attempts do not append an outcome report",
-                        device.hasObject(res("report").textContains("Shell cannot change component state")))
-                    expectSetting(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
+                    await(res("package_action").enabled(true))
                 }
                 device.pressBack()
                 setFixture(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
-                menu(R.string.action_freeze_all, "action_freeze_all")
-                expectSetting(packages.first(), disableState)
-                if (root) expectSetting(pkg, disableState) else {
-                    await(res("snackbar_text").text(context.resources.getQuantityString(R.plurals.apps_frozen_count, 1, 1)))
-                    expectSetting(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
-                    assertFalse("Freeze outcomes use only the brief count overlay", device.hasObject(res("action_feedback_panel")))
-                    assertFalse("Freeze outcomes do not open a dialog", device.hasObject(By.res("android", "button1")))
-                    assertFalse(device.hasObject(text(R.string.action_needs_attention)))
+                assertQuietOutcome {
+                    menu(R.string.action_freeze_all, "action_freeze_all")
+                    expectSetting(packages.first(), disableState)
+                    if (root) expectSetting(pkg, disableState) else {
+                        expectSetting(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
+                        assertFalse("Freeze outcomes do not open a dialog", device.hasObject(By.res("android", "button1")))
+                    }
                 }
                 exportLog(if (root) "root" else "shell")
             }
