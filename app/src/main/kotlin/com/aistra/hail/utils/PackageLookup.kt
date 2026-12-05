@@ -12,7 +12,7 @@ class PackageLookup(private val mode: String, private val trace: DecisionTrace? 
     private val local by lazy { HPackages.packagesForUser() }
     val shizuku by lazy {
         if (mode == HailData.MODE_SHIZUKU_DISABLE && HShizuku.isAuthorized(trace))
-            runCatching { HShizuku.Packages() }.onFailure { trace?.error("binder_open_failed", null, it) }.getOrNull() else null
+            runCatching { HShizuku.packageService() }.onFailure { trace?.error("binder_open_failed", null, it) }.getOrNull() else null
     }
     private val root by lazy { if (mode == HailData.MODE_SU_DISABLE) HShell.installedEnabledStates(trace, isCancelled) else null }
     val disableSetting: Int? get() = when (mode) {

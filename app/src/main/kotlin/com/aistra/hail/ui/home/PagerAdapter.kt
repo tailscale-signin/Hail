@@ -23,6 +23,22 @@ data class HomeRow(val info: AppInfo, val application: ApplicationInfo?, val lab
 
 class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
     data class Changes(val appearance: Boolean, val label: Boolean, val firewall: Boolean)
+    private object PendingPayload
+    private var pendingPackages: Set<String> = emptySet()
+
+    /** Do not change the frozen icon/state until authoritative readback arrives. */
+    fun setPendingPackages(packages: Set<String>) {
+        if (pendingPackages == packages) return
+        val changed = (pendingPackages - packages) + (packages - pendingPackages)
+        pendingPackages = packages.toSet()
+        currentList.forEachIndexed { index, row ->
+            if (row.info.packageName in changed) notifyItemChanged(index, PendingPayload)
+        }
+    }
+
+    private fun bindPending(holder: ViewHolder, row: HomeRow) {
+        holder.binding.appIcon.alpha = if (row.info.packageName in pendingPackages) 0.65f else 1f
+    }
 
     companion object {
         val DIFF = object : DiffUtil.ItemCallback<HomeRow>() {
@@ -79,14 +95,18 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
             appAvailability.setText(com.aistra.hail.R.string.package_unavailable)
         }
         bindChanges(holder, row, Changes(appearance = true, label = true, firewall = true))
+        bindPending(holder, row)
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
-        val changes = payloads.filterIsInstance<Changes>()
-        if (changes.size != payloads.size || changes.isEmpty()) return onBindViewHolder(holder, position)
         val row = getItem(position)
+        if (payloads.isEmpty() || payloads.any { it !is Changes && it !== PendingPayload })
+            return onBindViewHolder(holder, position)
+        val changes = payloads.filterIsInstance<Changes>()
         holder.bound = row
-        bindChanges(holder, row, Changes(changes.any { it.appearance }, changes.any { it.label }, changes.any { it.firewall }))
+        if (changes.isNotEmpty()) bindChanges(holder, row, Changes(changes.any { it.appearance },
+            changes.any { it.label }, changes.any { it.firewall }))
+        bindPending(holder, row)
     }
 
     private fun bindChanges(holder: ViewHolder, row: HomeRow, changes: Changes) = with(holder.binding) {

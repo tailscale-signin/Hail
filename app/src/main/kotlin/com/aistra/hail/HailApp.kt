@@ -19,6 +19,7 @@ import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.AppMetadataRepository
 import com.aistra.hail.app.FreezeReconcileRequests
 import com.aistra.hail.app.HailData
+import com.aistra.hail.app.LauncherChangeSignals
 import com.aistra.hail.services.AutoFreezeService
 import com.aistra.hail.shortcut.ShortcutBatchController
 import com.aistra.hail.shortcut.ShortcutPinStaging
@@ -115,6 +116,7 @@ class HailApp : Application() {
         ContextCompat.registerReceiver(this, object : android.content.BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val pkg = intent.data?.schemeSpecificPart ?: return
+                LauncherChangeSignals.changed(pkg)
                 if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context))
                     scheduleFreezeFirewallReconcile(setOf(pkg))
             }

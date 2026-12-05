@@ -85,7 +85,7 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         // before passing the filtered list to the existing freeze/disable/stop implementation.
         if (screenOff && !currentScreenOff()) return@withContext skip("Screen-off session ended before freeze")
         val result = try {
-            AppManager.changeFrozen(packages, true, includeLabel = false, mode = mode, trace = trace)
+            AppManager.changeFrozen(packages, true, includeLabel = false, mode = mode, source = "auto_freeze", trace = trace)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

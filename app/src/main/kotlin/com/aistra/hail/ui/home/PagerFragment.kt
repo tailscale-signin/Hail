@@ -72,6 +72,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     private var _binding: FragmentPagerBinding? = null
     private val binding get() = _binding!!
     private lateinit var pagerAdapter: PagerAdapter
+    private val launchingPackages = mutableSetOf<String>()
     private var listJob: Job? = null
     private var queryJob: Job? = null
     private var metadata: AppMetadataRepository.Snapshot? = null
@@ -151,6 +152,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 actions.state.collect { state ->
                     val completed = state.completed != observedActionCompletions
                     observedActionCompletions = state.completed
+                    pagerAdapter.setPendingPackages(state.pendingPackages + launchingPackages)
                     // A replacement view observes completion too; the action's original binding
                     // is deliberately not used to deliver feedback or refresh the new view.
                     if (completed && activeOperations == 0) updateCurrentList(origin = "action_complete")
@@ -631,6 +633,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     }
 
     private fun launchApp(packageName: String) {
+        if (!launchingPackages.add(packageName)) return
+        pagerAdapter.setPendingPackages(activity.homeActions.state.value.pendingPackages + launchingPackages)
         val mode = HailData.workingMode
         val trace = DecisionLog.begin("home", "launch", mode, packageName)
         binding.root.showActionFeedback(null)
@@ -656,6 +660,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             } catch (e: RuntimeException) {
                 trace?.error("launch_failed", packageName, e)
                 _binding?.root?.showActionFeedback(e.localizedMessage ?: getString(R.string.activity_not_found))
+            } finally {
+                launchingPackages.remove(packageName)
+                if (_binding != null) pagerAdapter.setPendingPackages(
+                    activity.homeActions.state.value.pendingPackages + launchingPackages)
             }
         }
     }
@@ -694,7 +702,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     }
                     return@launch
                 }
-                val result = AppManager.changeFrozen(packages, frozen, mode = mode, trace = trace)
+                val result = AppManager.changeFrozen(packages, frozen, includeLabel = false, mode = mode, source = source, trace = trace)
                 if (removeAfter) {
                     val removable = packages.filter { result.reachedTarget(it, frozen) }
                     if (removable.isNotEmpty()) {
@@ -726,6 +734,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }
         if (job == null) trace?.event("action_joined", null, "packages" to packages.distinct().size,
             "reason" to "Identical Home action is already in flight")
+        pagerAdapter.setPendingPackages(host.homeActions.state.value.pendingPackages + launchingPackages)
         updateActionControls()
     }
 
@@ -888,6 +897,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     }
 
     override fun onDestroyView() {
+        launchingPackages.clear()
         queryJob?.cancel()
         listJob?.cancel()
         baseRows = null

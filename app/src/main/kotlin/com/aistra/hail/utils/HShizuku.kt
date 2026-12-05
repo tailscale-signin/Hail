@@ -30,6 +30,36 @@ object HShizuku {
     private fun asInterface(className: String, serviceName: String): Any =
         asInterface(className, SystemServiceHelper.getSystemService(serviceName))
 
+    private data class CachedPackages(val server: IBinder, val service: Packages)
+    private data class CachedActivityManager(val server: IBinder, val service: Any)
+    private var cachedPackages: CachedPackages? = null
+    private var cachedActivityManager: CachedActivityManager? = null
+
+    /** Proxies are reusable; package observations remain fresh and operation-scoped. */
+    @Synchronized
+    internal fun packageService(): Packages {
+        val server = requireNotNull(Shizuku.getBinder())
+        check(server.isBinderAlive) { "Shizuku is disconnected" }
+        cachedPackages?.takeIf { it.server == server }?.let { return it.service }
+        return Packages().also { cachedPackages = CachedPackages(server, it) }
+    }
+
+    @Synchronized
+    private fun activityManager(): Any {
+        val server = requireNotNull(Shizuku.getBinder())
+        check(server.isBinderAlive) { "Shizuku is disconnected" }
+        cachedActivityManager?.takeIf { it.server == server }?.let { return it.service }
+        return asInterface("android.app.IActivityManager", Context.ACTIVITY_SERVICE).also {
+            cachedActivityManager = CachedActivityManager(server, it)
+        }
+    }
+
+    @Synchronized
+    internal fun invalidateCachedServices() {
+        cachedPackages = null
+        cachedActivityManager = null
+    }
+
     val lockScreen
         get() = runCatching {
             val input = asInterface("android.hardware.input.IInputManager", Context.INPUT_SERVICE)
@@ -50,7 +80,7 @@ object HShizuku {
         }
 
     fun forceStopApp(packageName: String, trace: DecisionTrace? = null): Boolean = runCatching {
-        asInterface("android.app.IActivityManager", Context.ACTIVITY_SERVICE).let {
+        activityManager().let {
             if (HTarget.P) HiddenApiBypass.invoke(
                 it::class.java, it, "forceStopPackage", packageName, HPackages.myUserId
             ) else it::class.java.getMethod(
@@ -88,7 +118,7 @@ object HShizuku {
             "setApplicationEnabledSetting", String::class.java, Int::class.java, Int::class.java,
             Int::class.java, String::class.java
         ) }
-        private var batchUsable = HTarget.T
+        @Volatile private var batchUsable = HTarget.T
         val disableSetting by lazy {
             if (isRoot) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
         }

@@ -33,8 +33,16 @@ data class FreezeResult(
 }
 
 internal object FreezeBatch {
+    internal fun nextBatchLimit(current: Int, elapsedMs: Long): Int = when {
+        elapsedMs > 300L -> (current / 2).coerceAtLeast(16)
+        elapsedMs < 80L -> (current * 2).coerceAtMost(64)
+        else -> current
+    }
+
     fun run(packages: Collection<String>, self: String, frozen: Boolean,
-            state: (String) -> AppInfo.State, trace: DecisionTrace? = null, apply: (List<String>) -> Set<String>): FreezeResult {
+            state: (String) -> AppInfo.State, trace: DecisionTrace? = null,
+            adaptive: Boolean = false, nanoTime: () -> Long = System::nanoTime,
+            apply: (List<String>) -> Set<String>): FreezeResult {
         val pending = mutableListOf<String>()
         val changed = linkedSetOf<String>()
         val unchanged = linkedSetOf<String>()
@@ -71,13 +79,25 @@ internal object FreezeBatch {
                 }
             }
         }
-        for (batch in pending.chunked(64)) {
+        var offset = 0
+        var limit = 64
+        while (offset < pending.size) {
+            val end = (offset + limit).coerceAtMost(pending.size)
+            // Single targets do not allocate a chunk list or a secondary batch.
+            val batch = if (offset == 0 && end == pending.size) pending else pending.subList(offset, end)
             trace?.event("batch_dispatched", null, "size" to batch.size)
+            val started = if (adaptive) nanoTime() else 0L
             val succeeded = apply(batch)
             for (pkg in batch) {
                 val success = pkg in succeeded
                 if (success) changed.add(pkg) else failed.add(pkg)
                 trace?.event("outcome", pkg, "result" to if (success) "changed" else "failed")
+            }
+            offset = end
+            if (adaptive && offset < pending.size) {
+                val elapsedMs = ((nanoTime() - started).coerceAtLeast(0L)) / 1_000_000L
+                limit = nextBatchLimit(limit, elapsedMs)
+                trace?.event("batch_tuned", null, "elapsedMs" to elapsedMs, "nextLimit" to limit)
             }
         }
         return FreezeResult(changed, unchanged, missing, failed, notInstalled = notInstalled)

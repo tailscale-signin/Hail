@@ -10,7 +10,8 @@ import kotlinx.coroutines.launch
 internal class HomeActionGate {
     data class Request(val packages: Set<String>, val frozen: Boolean, val mode: String, val user: Int,
                        val removeAfter: Boolean = false)
-    data class State(val active: Int = 0, val completed: Long = 0)
+    data class State(val active: Int = 0, val completed: Long = 0,
+                     val pendingPackages: Set<String> = emptySet())
     private class Entry(val request: Request, var running: Boolean = true)
 
     private val entries = mutableListOf<Entry>()
@@ -34,7 +35,8 @@ internal class HomeActionGate {
             if (wouldJoin(captured)) return null
             Entry(captured).also {
                 entries.add(it)
-                current.value = current.value.copy(active = current.value.active + 1)
+                current.value = current.value.copy(active = current.value.active + 1,
+                    pendingPackages = pendingPackages())
             }
         }
         return try {
@@ -49,11 +51,14 @@ internal class HomeActionGate {
         }
     }
 
+    private fun pendingPackages(): Set<String> =
+        entries.filter { it.running }.flatMapTo(linkedSetOf()) { it.request.packages }
+
     @Synchronized private fun complete(entry: Entry) {
         if (!entry.running) return
         entry.running = false
         // Keep a completed later intent until earlier work finishes; it must still break a match.
         while (entries.firstOrNull()?.running == false) entries.removeAt(0)
-        current.value = State(current.value.active - 1, current.value.completed + 1)
+        current.value = State(current.value.active - 1, current.value.completed + 1, pendingPackages())
     }
 }

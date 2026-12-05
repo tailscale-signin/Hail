@@ -120,25 +120,28 @@ object FreezeFirewall {
                 if (candidates.isEmpty()) return@withLock emptyMap()
                 // A pending request has not mutated the kernel and does not lock backend settings.
                 // Thawing cancels it even when Shizuku is unavailable.
-                if (!frozen && !prefs.edit().putStringSet(KEY_PENDING, oldPending - candidates).commit())
+                if (!frozen && oldPending.any { it in candidates } &&
+                    !prefs.edit().putStringSet(KEY_PENDING, oldPending - candidates).commit())
                     return@withLock candidates.associateWith { "Could not cancel pending firewall rules" }
                 val work = if (frozen) candidates else candidates.intersect(oldOwners)
                 if (work.isEmpty()) return@withLock emptyMap()
+                // Share UID alias resolution only inside this verified ownership transaction.
+                val aliasesByPackage = mutableMapOf<String, Set<String>>()
                 try {
                     if (frozen) {
                         val existing = activeKeys(context)
                         val needsRule = work.filterTo(linkedSetOf()) { pkg ->
-                            val aliases = group(context, pkg)
+                            val aliases = aliasesByPackage.getOrPut(pkg) { group(context, pkg) }
                             FreezeFirewallPolicy.needsOwner(aliases, oldOwners, existing)
                         }
                         if (!prefs.edit().putStringSet(KEY_PENDING, (oldPending - work) + needsRule).commit())
                             return@withLock needsRule.associateWith { "Could not persist pending firewall rules" }
                         if (needsRule.isEmpty()) return@withLock emptyMap()
                         unsupported(context)?.let { detail -> return@withLock needsRule.associateWith { detail } }
-                        changeLocked(context, prefs, needsRule, true)
+                        changeLocked(context, prefs, needsRule, true, aliasesByPackage)
                     } else {
                         unsupported(context)?.let { detail -> return@withLock work.associateWith { detail } }
-                        changeLocked(context, prefs, work, false)
+                        changeLocked(context, prefs, work, false, aliasesByPackage)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -149,13 +152,14 @@ object FreezeFirewall {
             }
         }
 
-    private suspend fun changeLocked(context: Context, prefs: SharedPreferences, packages: Set<String>, frozen: Boolean): Map<String, String> {
+    private suspend fun changeLocked(context: Context, prefs: SharedPreferences, packages: Set<String>, frozen: Boolean,
+                                     aliasesByPackage: MutableMap<String, Set<String>>): Map<String, String> {
         val errors = linkedMapOf<String, String>()
         val oldOwners = owners(prefs)
         var active = activeKeys(context)
         var verified = verifiedKeys(context, prefs)
         val manualEnabled = FirewallUtils.loadFirewallEnabled(prefs)
-        val groups = packages.associateWith { group(context, it) }
+        val groups = packages.associateWith { pkg -> aliasesByPackage.getOrPut(pkg) { group(context, pkg) } }
         val manual = manualTargets(context, prefs)
         val eligible = packages.filterTo(linkedSetOf()) { pkg ->
             val aliases = groups.getValue(pkg)
@@ -218,7 +222,7 @@ object FreezeFirewall {
             return errors + eligible.associateWith { "Could not persist firewall cleanup" }
         }
         // Transferring a deny to a manual policy does not leave a phantom automatic rule.
-        val retainedAliases = remaining.flatMap { group(context, it) }.toSet()
+        val retainedAliases = remaining.flatMap { pkg -> aliasesByPackage.getOrPut(pkg) { group(context, pkg) } }.toSet()
         verified = verified.intersect(retainedAliases)
         if (!saveVerifiedState(context, prefs, verified, active)) {
             eligible.forEach { errors.putIfAbsent(it, "Could not persist verified firewall cleanup") }

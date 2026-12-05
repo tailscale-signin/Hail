@@ -8,12 +8,9 @@ import android.content.ActivityNotFoundException
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import com.aistra.hail.HailApp.Companion.app
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import com.aistra.hail.R
 import com.aistra.hail.BuildConfig
 import com.aistra.hail.utils.*
@@ -38,7 +35,7 @@ object AppManager {
             }
         }
 
-    private val mutations = Mutex()
+    private val mutations = PriorityMutationGate()
     private val changed = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val changes = changed.asSharedFlow()
 
@@ -122,9 +119,10 @@ object AppManager {
                              trace: DecisionTrace? = DecisionLog.change(source, frozen, mode)): FreezeResult {
         trace?.event("queued", null, "packages" to packages.size, "freeze" to frozen)
         val touched = linkedSetOf<String>()
-        var refreshed = false
+        val refreshPackages = linkedSetOf<String>()
+        var labelInfo: ApplicationInfo? = null
         return try {
-            mutations.withLock {
+            val result = mutations.withLock(PriorityMutationGate.priority(source, frozen, packages.size), packages.toSet()) {
                 trace?.event("mutation_started", null, "packages" to packages.size)
                 withContext(Dispatchers.IO) {
                     val mutationJob = currentCoroutineContext().job
@@ -178,6 +176,7 @@ object AppManager {
                             }
                         },
                         trace = trace,
+                        adaptive = true,
                         apply = { batch ->
                             mutationJob.ensureActive()
                             touched += batch
@@ -247,15 +246,11 @@ object AppManager {
                             failures.forEach { (pkg, detail) -> trace?.event("freeze_firewall_failed", pkg, "detail" to detail) }
                         }
                     } else emptyMap()
-                    val refreshPackages = touched + repaired + unconfirmed
-                    if (refreshPackages.isNotEmpty()) {
-                        AppMetadataRepository.invalidate(refreshPackages)
-                        changed.tryEmit(Unit)
-                        app.setAutoFreezeService()
-                    }
-                    refreshed = true
+                    refreshPackages.addAll(touched)
+                    refreshPackages.addAll(repaired)
+                    refreshPackages.addAll(unconfirmed)
                     val single = result.changed.singleOrNull() ?: result.unchanged.singleOrNull()
-                    val label = single?.let { pkg -> runCatching { infoByPackage[pkg]?.loadLabel(app.packageManager)?.toString() }.getOrNull() }
+                    labelInfo = single?.let(infoByPackage::get)
                     val failed = result.failed.singleOrNull()
                     val failureMessage = if (failed != null && failed in unconfirmed && result.changed.isEmpty() &&
                         result.unchanged.isEmpty() && result.missing.isEmpty() && result.notInstalled.isEmpty()) partialMessage
@@ -268,11 +263,16 @@ object AppManager {
                     trace?.event("batch_result", null, "changed" to result.changed.size, "unchanged" to result.unchanged.size,
                         "missing" to result.missing.size, "notInstalled" to result.notInstalled.size, "failed" to result.failed.size,
                         "retainedSettings" to checks.retained.size)
-                    result.copy(singleLabel = label, failureMessage = failureMessage, failureReasons = failureReasons,
+                    result.copy(failureMessage = failureMessage, failureReasons = failureReasons,
                         retainedSettings = checks.retained, firewallFailures = firewallFailures,
                         previouslyFrozen = previouslyFrozen.toSet())
                 }
             }
+            // Resource loading is presentation work, not part of the serialized Android mutation.
+            val info = labelInfo
+            if (info != null) result.copy(singleLabel = withContext(Dispatchers.IO) {
+                runCatching { info.loadLabel(app.packageManager).toString() }.getOrNull()
+            }) else result
         } catch (e: CancellationException) {
             trace?.event("cancelled")
             throw e
@@ -281,8 +281,9 @@ object AppManager {
             throw e
         } finally {
             // Cancellation or an uncertain backend response can still leave Android changed.
-            if (!refreshed && touched.isNotEmpty()) {
-                AppMetadataRepository.invalidate(touched)
+            refreshPackages.addAll(touched)
+            if (refreshPackages.isNotEmpty()) {
+                AppMetadataRepository.invalidate(refreshPackages)
                 changed.tryEmit(Unit)
                 app.setAutoFreezeService()
             }
@@ -316,7 +317,7 @@ object AppManager {
                     val thawed = linkedSetOf<String>()
                     // Prefer the authoritative current-user enabled setting over cached ApplicationInfo
                     // flags, which may still reflect the previous state when a package broadcast arrives.
-                    val privileged = if (HShizuku.isAuthorized()) runCatching { HShizuku.Packages() }.getOrNull() else null
+                    val privileged = if (HShizuku.isAuthorized()) runCatching { HShizuku.packageService() }.getOrNull() else null
                     targets.forEach { pkg ->
                         currentCoroutineContext().ensureActive()
                         val setting = if (privileged != null) runCatching { privileged.setting(pkg) }.getOrNull()
@@ -431,7 +432,7 @@ object AppManager {
             trace?.event("launch_policy", pkg, "reason" to "Android clears force-stop when the app starts")
         } else {
             trace?.event("launch_policy", pkg, "reason" to "Unfreeze before looking for a launcher activity")
-            val result = changeFrozen(listOf(pkg), false, includeLabel = false, mode = mode, trace = trace)
+            val result = changeFrozen(listOf(pkg), false, includeLabel = false, mode = mode, source = "launch", trace = trace)
             if (pkg in result.missing || pkg in result.notInstalled || pkg in result.retainedSettings)
                 throw PackageManager.NameNotFoundException(app.getString(R.string.app_not_installed))
             if (pkg in result.failed) throw IllegalStateException(resultMessage(result, false))
@@ -443,7 +444,7 @@ object AppManager {
             trace?.event("launcher_lookup", pkg, "found" to (intent != null))
             if (intent == null && (thawed || mode == HailData.MODE_ISLAND_HIDE)) {
                 for (waitMs in listOf(20L, 40L, 70L, 120L, 250L)) {
-                    delay(waitMs)
+                    LauncherChangeSignals.await(pkg, waitMs)
                     intent = app.packageManager.getLaunchIntentForPackage(pkg)
                     trace?.event("launcher_retry", pkg, "delayMs" to waitMs, "found" to (intent != null))
                     if (intent != null) break
