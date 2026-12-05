@@ -24,6 +24,7 @@ object FirewallReconciler {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initialized = AtomicBoolean(false)
     private val gate = FirewallReconciliationGate()
+    val isRunning: Boolean get() = gate.isRunning()
 
     fun initialize(context: Context) {
         if (!initialized.compareAndSet(false, true)) return

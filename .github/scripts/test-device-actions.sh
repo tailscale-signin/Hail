@@ -28,6 +28,12 @@ mkdir -p "$report"
 exec > >(tee "$report/setup.log") 2>&1
 keytool -genkeypair -keystore "$fixture_dir/test.p12" -storetype PKCS12 -storepass android -keypass android -alias fixture -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Hail CI Fixture"
 bash .github/scripts/install-candidate-apks.sh "$report"
+# Notification-control scenarios exercise Android's actual published notifications.
+# Fresh installs on Android 13+ deny this runtime permission by default even while
+# foreground services run. Grant only this permission on the disposable emulator.
+adb shell dumpsys package com.aistra.hail.debug > "$report/notification-permission-before.txt"
+adb shell pm grant com.aistra.hail.debug android.permission.POST_NOTIFICATIONS
+adb shell dumpsys package com.aistra.hail.debug > "$report/notification-permission-after.txt"
 adb shell 'run-as com.aistra.hail.debug mkdir -p files/v1'
 adb shell -T 'run-as com.aistra.hail.debug sh -c "cat > files/v1/apps.json"' <<'JSON'
 [{"package":"example.legacy.single","tag":0,"pinned":true},{"package":"example.legacy.multiple","tags":[0,-91],"whitelisted":true}]

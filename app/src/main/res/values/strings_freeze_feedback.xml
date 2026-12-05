@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="freeze_feedback_failed_count">
+        <item quantity="one">%d failed</item>
+        <item quantity="other">%d failed</item>
+    </plurals>
+    <plurals name="freeze_feedback_unavailable_count">
+        <item quantity="one">%d unavailable</item>
+        <item quantity="other">%d unavailable</item>
+    </plurals>
+    <string name="freeze_feedback_network_unverified">Network protection unverified</string>
+    <string name="freeze_feedback_failed">Freeze could not be completed</string>
+    <string name="freeze_feedback_skipped">Freeze skipped</string>
+</resources>

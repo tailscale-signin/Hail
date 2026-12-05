@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.provider.Settings
 import android.widget.Toast
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.WorkingMode
@@ -46,15 +47,25 @@ object FirewallUtils {
 
     private suspend fun performOperation(
         context: Context, prefs: SharedPreferences, kind: FirewallOperationKind,
+        prepare: (() -> FirewallOperationKind?)? = null,
         action: suspend (MutableMap<String, String>) -> Boolean
     ): FirewallOperationReceipt = withContext(Dispatchers.IO) {
         stateLock.withLock {
             val errors = linkedMapOf<String, String>()
             val backend = WorkingMode.of(context).name
             val started = SystemClock.elapsedRealtime()
-            val before = PerUidFirewall.helperDiagnostics(context)
+            var operation = kind
+            var performed = true
+            var before = "UNKNOWN operation not started" to "UNKNOWN operation not started"
             val success = try {
                 ManualFirewallState.initialize(context, prefs)
+                if (prepare != null) {
+                    val prepared = prepare()
+                    performed = prepared != null
+                    if (prepared != null) operation = prepared
+                }
+                // Explicit toggle intent is already durable before optional IPC can suspend.
+                before = PerUidFirewall.helperDiagnostics(context)
                 action(errors)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -63,7 +74,10 @@ object FirewallUtils {
                 false
             }
             if (!success && errors.isEmpty()) errors["_firewall"] = "Firewall operation could not be verified"
-            runCatching { ManualFirewallState.recordRetryability(prefs, errors) }.onFailure {
+            val fullyResolved = performed && success && errors.isEmpty() && !ManualFirewallState.hasPending(prefs) &&
+                ((operation == FirewallOperationKind.ENABLE && ManualFirewallState.intent(prefs)) ||
+                    (operation in setOf(FirewallOperationKind.DISABLE, FirewallOperationKind.RECOVER) && !ManualFirewallState.intent(prefs)))
+            runCatching { ManualFirewallState.recordRetryability(prefs, errors, fullyResolved) }.onFailure {
                 errors["_policy"] = "Firewall retry state could not be persisted [POLICY_STORE_FAILED]"
             }
             val snapshot = errors.toMap()
@@ -73,7 +87,7 @@ object FirewallUtils {
             val requested = ManualFirewallState.requestedKeys(prefs)
             val verified = ManualFirewallState.verifiedKeys(prefs)
             val pending = ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs)
-            val receipt = FirewallOperationReceipt(kind, backend, success, snapshot,
+            val receipt = FirewallOperationReceipt(operation, backend, success, snapshot,
                 runCatching { loadFirewallEnabled(prefs) }.getOrDefault(true),
                 runCatching { ManualFirewallState.intent(prefs) }.getOrDefault(true),
                 PerUidFirewall.hasRecoveryState(context),
@@ -90,16 +104,21 @@ object FirewallUtils {
                 pendingAllowCount = ManualFirewallState.pendingAllows(prefs).size,
                 watcherRestarts = ForegroundTaskWatcher.restartCount,
                 watcherSampleAgeMs = ForegroundTaskWatcher.lastSampleAt.takeIf { it > 0 }
-                    ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) })
-            prefs.edit().putString(ManualFirewallState.KEY_LAST_REPORT, receipt.diagnosticSummary()).apply()
-            if (kind != FirewallOperationKind.RECONCILE && ManualFirewallState.hasPending(prefs)) FirewallReconciler.request(context)
+                    ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) },
+                pendingDiagnostics = ManualFirewallState.pendingDiagnostics(prefs))
+            ManualFirewallState.recordDiagnostic(prefs, receipt,
+                Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1), SystemClock.elapsedRealtime())
+            if (operation != FirewallOperationKind.RECONCILE && ManualFirewallState.hasPending(prefs)) FirewallReconciler.request(context)
             receipt
         }
     }
 
     private fun requireReady(context: Context, errors: MutableMap<String, String>): Boolean {
         val error = backendReadyError(context)
-        if (error == 0) return true
+        if (error == 0) {
+            ManualFirewallState.recordBackendReady(context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE))
+            return true
+        }
         errors["_backend"] = "[BACKEND_NOT_READY] " + context.getString(error)
         return false
     }
@@ -230,13 +249,34 @@ object FirewallUtils {
 
     suspend fun toggleResult(context: Context, prefs: SharedPreferences, enable: Boolean,
         onlyIfRequested: Boolean = false): FirewallOperationReceipt =
-        performOperation(context, prefs, if (enable) FirewallOperationKind.ENABLE else FirewallOperationKind.DISABLE) { errors ->
-            if (onlyIfRequested && !ManualFirewallState.intent(prefs)) return@performOperation true
-            ManualFirewallState.recordIntent(prefs, enable)
-            ManualFirewallState.recordBoot(context, prefs)
-            if (enable) enableLocked(context, prefs, errors)
-            else disableLocked(context, prefs, errors)
+        toggleRequestedOperation(context, prefs, enable, onlyIfRequested)
+
+    /** Inversion belongs to the mutation transaction, so queued clicks cannot use a stale UI state. */
+    suspend fun toggleRequestedResult(context: Context, prefs: SharedPreferences): FirewallOperationReceipt =
+        toggleRequestedOperation(context, prefs, requested = null, onlyIfRequested = false)
+
+    private suspend fun toggleRequestedOperation(context: Context, prefs: SharedPreferences, requested: Boolean?,
+        onlyIfRequested: Boolean): FirewallOperationReceipt {
+        var target: Boolean? = null
+        val initialKind = when (requested) {
+            true -> FirewallOperationKind.ENABLE
+            false -> FirewallOperationKind.DISABLE
+            null -> FirewallOperationKind.DELTA
         }
+        return performOperation(context, prefs, initialKind, prepare = {
+            target = ManualFirewallState.prepareToggle(prefs, requested, onlyIfRequested)
+            target?.let { enable ->
+                ManualFirewallState.recordBoot(context, prefs)
+                if (enable) FirewallOperationKind.ENABLE else FirewallOperationKind.DISABLE
+            }
+        }) { errors ->
+            when (target) {
+                true -> enableLocked(context, prefs, errors)
+                false -> disableLocked(context, prefs, errors)
+                null -> true
+            }
+        }
+    }
 
     /** Recheck intent under the mutation lock; a delayed boot callback cannot undo an explicit stop. */
     suspend fun resumeAfterBootResult(context: Context, prefs: SharedPreferences): FirewallOperationReceipt =
@@ -494,6 +534,7 @@ object FirewallUtils {
             val allow = ManualFirewallState.pendingAllows(prefs).intersect(candidates)
             val pendingChain = ManualFirewallState.pendingChain(prefs).takeIf { !retryableOnly || "_chain3" in candidates }.orEmpty()
             if (block.isEmpty() && allow.isEmpty() && pendingChain.isEmpty()) return@performOperation true
+            ManualFirewallState.recordAttempt(prefs, block + allow)
             if (!requireReady(context, errors)) return@performOperation false
             prefs.edit().putBoolean(ManualFirewallState.KEY_RECONCILING, true).apply()
             try {

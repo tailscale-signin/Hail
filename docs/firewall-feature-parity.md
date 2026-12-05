@@ -107,6 +107,22 @@ independent network policies.
 | Install monitoring | New-app notification and actions, auto-block policy, allow/select actions, tracking when apps are reinstalled/re-enabled, authenticated automation reports for installs in other profiles |
 | Status/lifecycle | Optional ongoing status notification, backend readiness/error feedback, root reboot opt-in, Shizuku-start reapply, mode services and screen-lock watchdog |
 
+The manual firewall tile follows the durable on/off request, including partial
+operations. Accepted taps run in an application-owned queue, and each toggle is
+resolved under the firewall mutation lock. A disappearing tile service does not
+cancel its accepted operation. The floating control and home widget use the
+same path, including recording an off request when the backend is unavailable.
+Status and mode notifications expose explicit
+Turn on/Turn off actions and retain a click target that opens Firewall. Manual
+off can coexist with automatic protection from frozen apps; unresolved cleanup
+is displayed separately. Turning manual mode off releases only its own claims.
+
+The debug export retains bounded aggregate control events and
+saved per-target failure categories. A successful update to one app does not
+erase unresolved failures for other targets. Historical operation errors and
+current pending-policy evidence have separate fields, including boot/age and
+automatic-retry eligibility; unknown causes remain unclassified.
+
 The current upstream improvements are included: Hybrid Smart Foreground starts
 blocked, only selected foreground apps can be allowed, Hybrid screen-lock
 changes affect only its Screen Lock apps, AMOLED applies only in dark mode,

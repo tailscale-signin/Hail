@@ -69,4 +69,28 @@ class FirewallOperationReceiptTest {
         assertTrue(value.contains("Chain reconciliation pending: true"))
         assertTrue(value.startsWith("Hail firewall diagnostic v2"))
     }
+
+    @Test fun successfulDeltaDistinguishesItsOutcomeFromOutstandingPolicyFailures() {
+        val value = receipt().copy(operation = FirewallOperationKind.DELTA, success = true,
+            requestedCount = 20, verifiedCount = 1, pendingCount = 19, pendingBlockCount = 19,
+            protection = FirewallProtectionState.PARTIAL,
+            pendingDiagnostics = FirewallPendingDiagnostics(unclassifiedTargets = 19,
+                pendingCategories = setOf("UNCLASSIFIED"))).diagnosticSummary()
+        assertTrue(value.contains("Result: PARTIAL"))
+        assertTrue(value.contains("Current operation result: SUCCESS"))
+        assertTrue(value.contains("Error scope: CURRENT_OPERATION"))
+        assertTrue(value.contains("Pending targets with unavailable failure reason: 19"))
+        assertTrue(value.contains("Pending last-failure categories: UNCLASSIFIED"))
+        assertTrue(value.contains("Error count: 0"))
+    }
+
+    @Test fun retainedFailureCategoriesAreSanitizedBeforeExport() {
+        val value = receipt().copy(success = true,
+            pendingDiagnostics = FirewallPendingDiagnostics(outstandingFailures = 1,
+                outstandingCategories = setOf("UID_RULE_CONFLICT", "PRIVATE_TOKEN", "private.package"))).diagnosticSummary()
+        assertTrue(value.contains("Result: PARTIAL"))
+        assertTrue(value.contains("UID_RULE_CONFLICT"))
+        assertFalse(value.contains("PRIVATE_TOKEN"))
+        assertFalse(value.contains("private.package"))
+    }
 }

@@ -8,7 +8,9 @@ For an ordinary app, this prevents its normal activities, services, receivers an
 
 Enabling restores component eligibility. Launching the app resumes its ordinary execution and network use. Hail preserves the app's data, permissions and network-policy settings. Android can cancel pending intents when an app is force-stopped, so previously scheduled work is not a snapshot that Hail restores automatically.
 
-Freeze and unfreeze actions complete without result dialogs, count overlays, snackbars, or toasts. Actual package state remains visible in the app and uncertain or failed results remain in the optional diagnostic log. Auto Freeze runs directly, honors its configured exclusions, and skips retained packages that are uninstalled in the current profile. Explicit per-app controls can still change a retained system package's stored setting without reinstalling it.
+Explicit freeze actions show one short completion toast with the number of newly frozen apps. Already-frozen apps, repaired stopped states, and retained settings for uninstalled packages do not increase that count. The toast includes concise failure/unavailable counts and reports unverified network protection when applicable. Unfreeze actions and automatic screen-off work remain quiet. Result dialogs, count overlays, and snackbars do not return.
+
+Valid API actions, `hail://` links, and legacy shortcuts execute without the “Allow this Hail action?” popup. Configured biometric authentication and request validation still apply. Auto Freeze runs directly, honors its configured exclusions, and skips retained packages that are uninstalled in the current profile. Explicit per-app controls can still change a retained system package's stored setting without reinstalling it. Actual package state and failure details remain available in the app and optional diagnostic log.
 
 Automatic firewall reconciliation reads the current owned UID rules and their required chain state. Cached verification from earlier in the boot is not proof that a rule is still enforced. Unreadable or conflicting observations remain pending, with bounded recovery for transient failures. The normal debug export includes saved firewall state and historical verification receipts, clearly separated from fresh network testing.
 
@@ -34,4 +36,4 @@ This establishes behavior for the tested ordinary app and Android image. It is n
 - [NetworkPolicyManager policy and derived-rule constants](https://android.googlesource.com/platform/frameworks/base/+/master/core/java/android/net/NetworkPolicyManager.java)
 - [ConnectivityService UID firewall and shared debugging-chain commands](https://android.googlesource.com/platform/packages/modules/Connectivity/+/refs/heads/main/service/src/com/android/server/ConnectivityService.java)
 
-Updated for Hail 1.13.23 on 2026-12-05. Physical ASUS verification remains outstanding.
+Updated for Hail 1.13.24 on 2026-12-05. Physical ASUS verification remains outstanding.

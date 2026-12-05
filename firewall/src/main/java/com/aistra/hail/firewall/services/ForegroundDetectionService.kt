@@ -4,7 +4,6 @@ import android.app.Notification
 import android.app.Service
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -45,6 +44,9 @@ import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.utils.FirewallReconciler
+import com.aistra.hail.firewall.utils.FirewallControlPresentation
+import com.aistra.hail.firewall.utils.FirewallNotificationControls
+import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.ShizukuPackageResolver
 import com.aistra.hail.firewall.firewall.FirewallCommands
@@ -184,6 +186,7 @@ class ForegroundDetectionService : Service() {
     }
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (FirewallControlPresentation.changed(key)) updateNotification(lastManagedPackage)
         if (key in setOf(MainActivity.KEY_FIREWALL_ENABLED, ManualFirewallState.KEY_INTENT, MainActivity.KEY_FIREWALL_MODE,
                 MainActivity.KEY_WORKING_MODE, MainActivity.KEY_SELECTED_APPS, MainActivity.KEY_APP_MODES)) {
             recoveryRequested = true
@@ -307,6 +310,9 @@ class ForegroundDetectionService : Service() {
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
 
         createNotificationChannel()
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            FirewallOperations.state.collect { updateNotification(lastManagedPackage) }
+        }
 
         Log.d(TAG, "Service created (restored=$restoredApp, dynamicSkip=${dynamicSkipPackages.size} pkgs)")
     }
@@ -787,20 +793,7 @@ class ForegroundDetectionService : Service() {
             }
             .apply()
 
-        withContext(Dispatchers.Main) {
-            val title = if (!isFocused) getString(R.string.hail_fw_focus_tracker_active) else getString(R.string.hail_fw_focus_tracker_paused)
-            val notification = if (sharedPreferences.getString(KEY_PROTECTION_ERROR, "").orEmpty().isNotEmpty()) {
-                buildNotification(null)
-            } else NotificationCompat.Builder(this@ForegroundDetectionService, CHANNEL_ID)
-                .setContentTitle(title)
-                .setContentText(getString(R.string.hail_fw_notification_hold_to_disable))
-                .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
-                .setOngoing(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .build()
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.notify(NOTIFICATION_ID, notification)
-        }
+        withContext(Dispatchers.Main) { updateNotification(null) }
         return results.all { it.success }
     }
 
@@ -940,12 +933,7 @@ class ForegroundDetectionService : Service() {
     }
 
     private fun buildNotification(activePackage: String?): Notification {
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-
+        val state = FirewallControlPresentation.state(this, sharedPreferences)
         val contentText = if (activePackage != null) {
             val appLabel = try {
                 packageManager.getApplicationLabel(
@@ -954,23 +942,28 @@ class ForegroundDetectionService : Service() {
             } catch (_: Exception) {
                 activePackage
             }
-            getString(
-                R.string.hail_fw_notification_body_with_hint,
-                getString(R.string.hail_fw_smart_foreground_active_app, appLabel),
-                getString(R.string.hail_fw_notification_hold_to_disable)
-            )
+            getString(R.string.hail_fw_smart_foreground_active_app, appLabel)
         } else {
-            getString(R.string.hail_fw_notification_hold_to_disable)
+            FirewallControlPresentation.title(this, state)
         }
 
         val error = sharedPreferences.getString(KEY_PROTECTION_ERROR, "").orEmpty()
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(if (error.isEmpty()) R.string.hail_fw_smart_foreground_active else R.string.hail_fw_foreground_protection_interrupted))
-            .setContentText(error.ifEmpty { contentText })
+        val title = when {
+            error.isNotEmpty() -> R.string.hail_fw_foreground_protection_interrupted
+            cachedFirewallMode == FirewallMode.FOCUS_TRACKER ->
+                if (isShizuWallFocused == true) R.string.hail_fw_focus_tracker_paused else R.string.hail_fw_focus_tracker_active
+            else -> R.string.hail_fw_smart_foreground_active
+        }
+        val body = listOf(error.ifEmpty { contentText }, FirewallControlPresentation.detail(this, state))
+            .filter(String::isNotBlank).joinToString(" · ")
+        return FirewallNotificationControls.add(this, sharedPreferences, NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(title))
+            .setContentText(body)
+            .setSubText(FirewallControlPresentation.title(this, state))
             .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
-            .setContentIntent(pendingIntent)
+            .setContentIntent(FirewallNotificationControls.open(this))
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_LOW))
             .build()
     }
 

@@ -1,12 +1,15 @@
 package com.aistra.hail.utils
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
@@ -30,12 +33,19 @@ import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.shizuku.ShizukuSnapshotRuleReader
 import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import com.aistra.hail.firewall.services.ForegroundDetectionService
+import com.aistra.hail.firewall.services.ScreenLockMonitorService
+import com.aistra.hail.firewall.ui.FirewallOperations
+import com.aistra.hail.firewall.utils.FirewallControlTrace
+import com.aistra.hail.firewall.utils.FirewallOperationReceipt
 import com.aistra.hail.firewall.ui.MainActivity as FirewallSettings
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.utils.FirewallProtectionState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -267,6 +277,117 @@ class FirewallNetworkTest {
             assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
             assertTrue(ManualFirewallState.intent(prefs))
             assertEquals(setOf(target), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+            val notification = awaitControlNotification(4002)
+            assertNotNull("Successful Focus Tracker updates retain the settings click target", notification.contentIntent)
+            val stop = notification.actions.orEmpty().single {
+                it.title.toString() == context.getString(com.aistra.hail.firewall.R.string.hail_fw_control_disable_action)
+            }
+            stop.actionIntent.send()
+            waitFor("The Focus Tracker notification action stops its manual policy and watcher") {
+                !ManualFirewallState.intent(prefs) && !FirewallUtils.loadFirewallEnabled(prefs) &&
+                    !ForegroundTaskWatcher.isActive && PerUidFirewall.readRule(context, targetUid, 9) == 0
+            }
+        }
+    }
+
+    @Test fun manualControlsSurviveCallerCancellationAndSerializeRapidTaps() = runBlocking {
+        fixtureSession {
+            prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target)).commit()
+            val enabled = FirewallUtils.toggleResult(context, prefs, true)
+            assertTrue(enabled.diagnosticSummary(), enabled.success && enabled.errors.isEmpty())
+            lateinit var accepted: Deferred<FirewallOperationReceipt>
+            FirewallUtils.stateLock.withLock {
+                // A stale verified-enable marker must not decide the direction of a user tap.
+                prefs.edit().putBoolean(FirewallSettings.KEY_FIREWALL_ENABLED, false)
+                    .remove(FirewallSettings.KEY_FIREWALL_SAVED_ELAPSED).commit()
+                ManualFirewallState.recordIntent(prefs, false)
+                accepted = FirewallOperations.control(context, FirewallControlTrace.Source.QUICK_SETTINGS)
+                val observer = launch(start = CoroutineStart.UNDISPATCHED) { accepted.await() }
+                observer.cancel() // The tile service may disappear while its accepted action is waiting.
+                waitFor("The accepted control reaches the shared operation lock") {
+                    val trace = FirewallControlTrace.snapshot(prefs)
+                    (0 until trace.length()).any { trace.getJSONObject(it).optString("phase") == "STARTED" }
+                }
+                assertTrue(accepted.isActive)
+                // A newer caller changes canonical intent while the inverse is queued.
+                // The public atomic path must read this value after obtaining stateLock.
+                ManualFirewallState.recordIntent(prefs, true)
+            }
+            val stopped = accepted.await()
+            assertTrue(stopped.diagnosticSummary(), stopped.success && stopped.errors.isEmpty())
+            assertFalse(stopped.manualIntent)
+            assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+            val first = FirewallOperations.control(context, FirewallControlTrace.Source.QUICK_SETTINGS)
+            val second = FirewallOperations.control(context, FirewallControlTrace.Source.QUICK_SETTINGS)
+            assertTrue(first.await().manualIntent)
+            assertFalse(second.await().manualIntent)
+            assertFalse(ManualFirewallState.intent(prefs))
+            assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+            assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+            val trace = FirewallControlTrace.snapshot(prefs)
+            assertEquals(3, (0 until trace.length()).count {
+                trace.getJSONObject(it).optString("phase") == "COMPLETED" &&
+                    trace.getJSONObject(it).optString("source") == "QUICK_SETTINGS"
+            })
+        }
+    }
+
+    @Test fun notificationControlsPreserveAutomaticProtectionAndStopForegroundWatcher() = runBlocking {
+        fixtureSession {
+            try {
+                val frozen = AppManager.changeFrozen(listOf(control), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+                assertTrue(frozen.toString(), frozen.reachedTarget(control, true) && frozen.firewallFailures.isEmpty())
+                prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.SMART_FOREGROUND.name)
+                    .putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target)).commit()
+                val enabled = FirewallUtils.toggleResult(context, prefs, true)
+                assertTrue(enabled.diagnosticSummary(), enabled.success && enabled.errors.isEmpty())
+                waitFor("The manual foreground watcher is running") { ForegroundTaskWatcher.isActive }
+                val manager = context.getSystemService(NotificationManager::class.java)
+                val notification = awaitControlNotification(4002)
+                assertNotNull(notification.contentIntent)
+                val stop = notification.actions.orEmpty().single {
+                    it.title.toString() == context.getString(com.aistra.hail.firewall.R.string.hail_fw_control_disable_action)
+                }
+                stop.actionIntent.send()
+                waitFor("Notification stop releases manual rules and stops the watcher") {
+                    !ManualFirewallState.intent(prefs) && !FirewallUtils.loadFirewallEnabled(prefs) &&
+                        !ForegroundTaskWatcher.isActive && PerUidFirewall.readRule(context, targetUid, 9) == 0
+                }
+                assertTrue(control in FreezeFirewall.owners(context))
+                assertEquals("Automatic freeze ownership survives a manual stop", 2,
+                    PerUidFirewall.readRule(context, controlUid, 9))
+                val before = FirewallControlTrace.snapshot(prefs).let { saved ->
+                    (0 until saved.length()).maxOf { saved.getJSONObject(it).getLong("requestId") }
+                }
+                stop.actionIntent.send() // A stale explicit OFF button must remain OFF, never invert.
+                waitFor("The stale notification action completes through the same dispatcher") {
+                    val saved = FirewallControlTrace.snapshot(prefs)
+                    (0 until saved.length()).any {
+                        saved.getJSONObject(it).getLong("requestId") > before &&
+                            saved.getJSONObject(it).getString("phase") == "COMPLETED"
+                    }
+                }
+                assertFalse(ManualFirewallState.intent(prefs))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+
+                prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.SCREEN_LOCK_MODE.name).commit()
+                assertTrue(FirewallUtils.toggleResult(context, prefs, true).success)
+                awaitControlNotification(4003)
+                FirewallUtils.stateLock.withLock {
+                    ManualFirewallState.recordIntent(prefs, false)
+                    assertTrue("Cleanup has not yet cleared the legacy enable marker", FirewallUtils.loadFirewallEnabled(prefs))
+                }
+                waitFor("A stop intent ends screen-lock monitoring before cleanup finishes") {
+                    manager.activeNotifications.none { it.id == 4003 }
+                }
+                ScreenLockMonitorService.sync(context)
+                assertFalse(ManualFirewallState.intent(prefs))
+                assertTrue(FirewallOperations.control(context, FirewallControlTrace.Source.NOTIFICATION, false).await().success)
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+            } finally {
+                AppManager.changeFrozen(listOf(control), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                FreezeFirewall.disableExplicitly(context, control)
+            }
         }
     }
 
@@ -743,6 +864,23 @@ class FirewallNetworkTest {
     private fun counter(pkg: String, name: String) = shell("run-as $pkg cat files/$name").toLongOrNull() ?: 0
     private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(
         instrumentation.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText().trim() }
+
+    private suspend fun awaitControlNotification(id: Int): Notification {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            assertEquals("Notification-control validation requires the debug app's notification permission",
+                PackageManager.PERMISSION_GRANTED, context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS))
+        }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        assertTrue("Notification-control validation requires notifications to be enabled", manager.areNotificationsEnabled())
+        var published: Notification? = null
+        // Android may defer FGS notification publication after the service and watcher
+        // have already started. Await the real notification; never construct a test action.
+        waitFor("Android publishes firewall control notification $id", 20_000) {
+            published = manager.activeNotifications.firstOrNull { it.id == id }?.notification
+            published != null
+        }
+        return requireNotNull(published)
+    }
 
     private suspend fun waitFor(message: String, timeout: Long = 12_000, predicate: suspend () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeout

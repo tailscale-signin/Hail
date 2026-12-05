@@ -3,7 +3,6 @@ package com.aistra.hail.firewall.services
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -19,6 +18,11 @@ import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.receivers.FirewallControlReceiver
 import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
 import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.ui.FirewallOperations
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.ManualFirewallState
+import com.aistra.hail.firewall.utils.FirewallControlPresentation
+import com.aistra.hail.firewall.utils.FirewallNotificationControls
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +30,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 
 class ScreenLockMonitorService : Service() {
 
@@ -39,7 +44,7 @@ class ScreenLockMonitorService : Service() {
             val appContext = context.applicationContext
             val prefs = appContext.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
 
-            val enabled = prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
+            val enabled = ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs)
             val mode = FirewallMode.fromName(
                 prefs.getString(MainActivity.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
             )
@@ -68,9 +73,14 @@ class ScreenLockMonitorService : Service() {
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
-            MainActivity.KEY_FIREWALL_ENABLED, MainActivity.KEY_FIREWALL_MODE -> if (!isModeActive()) stopSelf()
+            MainActivity.KEY_FIREWALL_ENABLED, ManualFirewallState.KEY_INTENT,
+            MainActivity.KEY_FIREWALL_SAVED_ELAPSED, MainActivity.KEY_FIREWALL_MODE -> if (!isModeActive()) {
+                ScreenLockModeWatchdogWorker.sync(this, false)
+                stopSelf()
+            }
             MainActivity.KEY_APP_MODES -> reconcileCurrentState()
         }
+        if (isModeActive() && FirewallControlPresentation.changed(key)) updateNotification()
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -135,6 +145,7 @@ class ScreenLockMonitorService : Service() {
         receiverRegistered = true
 
         prefs.registerOnSharedPreferenceChangeListener(prefListener)
+        serviceScope.launch { FirewallOperations.state.collect { if (isModeActive()) updateNotification() } }
         Log.d(TAG, "Screen lock monitor started")
 
         if (!isModeActive()) {
@@ -172,7 +183,7 @@ class ScreenLockMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun isModeActive(): Boolean {
-        val enabled = prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
+        val enabled = ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs)
         val mode = FirewallMode.fromName(
             prefs.getString(MainActivity.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
         )
@@ -192,20 +203,19 @@ class ScreenLockMonitorService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val state = FirewallControlPresentation.state(this, prefs)
+        return FirewallNotificationControls.add(this, prefs, NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
             .setContentTitle(getString(R.string.hail_fw_screen_lock_mode_notification_title))
-            .setContentText(getString(R.string.hail_fw_notification_hold_to_disable))
-            .setContentIntent(pendingIntent)
+            .setContentText(FirewallControlPresentation.detail(this, state))
+            .setSubText(FirewallControlPresentation.title(this, state))
+            .setContentIntent(FirewallNotificationControls.open(this))
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_LOW))
             .build()
+    }
+
+    private fun updateNotification() {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
     }
 }

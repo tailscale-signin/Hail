@@ -70,7 +70,7 @@ object HailApi {
         else -> throw IllegalArgumentException("Unknown Hail action")
     }
 
-    /** The confirmation and the privileged operation share this immutable request snapshot. */
+    /** Validate and snapshot an action before authentication and execution. */
     fun parse(request: Intent): Intent {
         // A mutable collection template permits a package fill-in only, never bulk tag actions.
         val widget = request.getStringExtra(EXTRA_ORIGIN) == WIDGET

@@ -29,6 +29,7 @@ import com.aistra.hail.extensions.*
 import com.aistra.hail.ui.home.PackageStatusDialog
 import com.aistra.hail.ui.main.MainFragment
 import com.aistra.hail.ui.showActionFeedback
+import com.aistra.hail.ui.FreezeFeedback
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.AppRisks
 import com.aistra.hail.utils.HFiles
@@ -268,10 +269,12 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             binding.root.showActionFeedback(null)
             try {
                 val result = AppManager.changeFrozen(listOf(pkg), disable, mode = mode, trace = trace)
+                if (disable) FreezeFeedback.show(result)
                 if (_binding != null && result.changed.isEmpty()) updateAppList()
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 trace?.error("apps_menu", pkg, error)
+                if (disable) FreezeFeedback.showFailure()
                 if (_binding != null) updateAppList()
             }
         }
