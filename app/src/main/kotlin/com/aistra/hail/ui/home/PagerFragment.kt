@@ -234,10 +234,13 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     "sameSnapshot" to reused,
                     "snapshotAgeMs" to (android.os.SystemClock.elapsedRealtime() - source.capturedAt))
                 val baseKey = source to members
-                val ordered = baseRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.IO) {
+                val previousRows = baseRows
+                val ordered = previousRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.IO) {
                     // A freeze changes state, not membership, pins or label order. Reuse the
                     // last ordering on state-only deltas, but sort again after a label change.
-                    val previous = baseRows?.takeIf { it.first.second == members }?.second
+                    val previous = previousRows?.takeIf {
+                        it.first.first.key == source.key && it.first.second == members
+                    }?.second
                     var orderChanged = previous == null
                     val updated = (previous ?: members).map { row ->
                         ensureActive()

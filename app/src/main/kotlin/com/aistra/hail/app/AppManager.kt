@@ -159,7 +159,7 @@ object AppManager {
                         val cause = (error as? InvocationTargetException)?.targetException ?: error
                         failureReasons[pkg] = (cause.message?.lineSequence()?.firstOrNull() ?: cause.javaClass.simpleName).take(350)
                     }
-                    val applied = FreezeBatch.run(packages, BuildConfig.APPLICATION_ID, frozen,
+                    val scanned = FreezeBatch.run(packages, BuildConfig.APPLICATION_ID, frozen,
                         state = { pkg ->
                             mutationJob.ensureActive()
                             val record = if (packages.size >= 8) lookup.fromInventory(pkg, forChange = true) else lookup.find(pkg)
@@ -227,6 +227,10 @@ object AppManager {
                             }
                             succeeded
                         })
+                    // If screen-off expired, verify only writes already attempted. Do not force-stop
+                    // previously unchanged apps after the screen has been turned back on.
+                    val applied = if (admissionCheck?.invoke() == false)
+                        scanned.copy(unchanged = emptySet()) else scanned
                     val checks = when {
                         frozen && mode.endsWith(HailData.DISABLE) ->
                             lookup.verifyDisabled(applied.changed + applied.unchanged, retainedSettings)
