@@ -37,6 +37,7 @@ import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
 import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.AppManager
+import com.aistra.hail.app.AppMetadataRepository
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailApi.addTag
 import com.aistra.hail.app.HailData
@@ -57,6 +58,7 @@ import com.google.android.material.tabs.TabLayout
 import java.text.Collator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -70,6 +72,11 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     private val binding get() = _binding!!
     private lateinit var pagerAdapter: PagerAdapter
     private var listJob: Job? = null
+    private var queryJob: Job? = null
+    private var metadata: AppMetadataRepository.Snapshot? = null
+    private var metadataRefreshRequested = true
+    private var rolesRefreshRequested = false
+    private var baseRows: Pair<Pair<AppMetadataRepository.Snapshot, List<HomeRow>>, List<HomeRow>>? = null
     private var lastLoggedView: Pair<String, String>? = null
     private var operations = 0
     private var multiselect: Boolean
@@ -121,13 +128,14 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
 
         binding.refresh.apply {
             setOnRefreshListener {
-                updateCurrentList()
+                updateCurrentList(forceRefresh = true)
             }
             applyDefaultInsetter { marginRelative(isRtl, start = !isLandscape, end = true) }
         }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                AppManager.changes.collect { if (operations == 0) updateCurrentList() }
+                launch { AppManager.changes.collect { if (operations == 0) updateCurrentList() } }
+                launch { AppMetadataRepository.invalidations.collect { if (operations == 0) updateCurrentList() } }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -135,7 +143,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     val repository = FirewallStateRepository(app)
                     try {
-                        repository.state.collect { if (operations == 0 && _binding != null) updateCurrentList() }
+                        repository.state.collect { if (operations == 0 && _binding != null) updateCurrentList(refreshMetadata = false) }
                     } finally {
                         repository.close()
                     }
@@ -147,7 +155,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
 
     override fun onResume() {
         super.onResume()
-        updateCurrentList()
+        updateCurrentList(refreshRoles = true)
         app.setAutoFreezeService()
         updateBarTitle()
         activity.appbar.setLiftOnScrollTargetView(binding.recyclerView)
@@ -166,60 +174,89 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }
     }
 
-    private fun updateCurrentList() {
+    private fun updateCurrentList(refreshMetadata: Boolean = true, forceRefresh: Boolean = false, refreshRoles: Boolean = false) {
+        metadataRefreshRequested = metadataRefreshRequested || refreshMetadata || forceRefresh || refreshRoles
+        rolesRefreshRequested = rolesRefreshRequested || refreshRoles
         listJob?.cancel()
-        val search = query
+        val search = AppSearchIndex.Query(query, HailData.fuzzySearch, HailData.nineKeySearch)
         val id = tag?.second
         val gray = HailData.grayscaleIcon
         val font = HailData.homeFontSize
-        val mode = HailData.workingMode
-        val nineKey = HailData.nineKeySearch
-        val snapshot = HailData.checkedList.filter { search.isNotEmpty() || id in it.tagIdList }.map {
+        val members = HailData.checkedList.filter { query.isNotEmpty() || id in it.tagIdList }.map {
             HomeRow(it, null, "", AppInfo.State.NOT_FOUND, it.pinned, it.whitelisted, false, gray, font)
         }
-        val trace = DecisionLog.begin("home", "refresh", mode)
-        val loggingView = trace?.let { it.session to mode }
-        val previous = if (trace != null && lastLoggedView == loggingView)
-            pagerAdapter.currentList.associate { it.info.packageName to it.state } else emptyMap()
         listJob = viewLifecycleOwner.lifecycleScope.launch {
-            val rows = withContext(Dispatchers.IO) {
-                val collator = Collator.getInstance()
-                val lookup = PackageLookup(mode, trace)
-                val risks = AppRisks.snapshot()
-                val firewallBlocked = FreezeFirewall.enabledKeys(app)
-                val packages = if (snapshot.isEmpty()) emptyMap() else lookup.all()
-                snapshot.mapNotNull { row ->
-                    ensureActive()
-                    val pkg = row.info.packageName
-                    val listed = packages[pkg]
-                    val record = if (listed?.installed == true) listed else lookup.fromInventory(pkg)
-                    val application = record?.info
-                    val label = application?.loadLabel(app.packageManager)?.toString() ?: pkg
-                    if (search.isNotEmpty() && !(nineKey && NineKeySearch.search(search, pkg, label))
-                        && !FuzzySearch.search(pkg, search) && !FuzzySearch.search(label, search)
-                        && !PinyinSearch.searchPinyinAll(label, search)) return@mapNotNull null
-                    val state = AppManager.state(record, mode)
-                    if (trace != null && previous[pkg] != state) {
-                        trace.event("home_row", pkg, "displayedState" to state.name, "listedInstalled" to listed?.installed,
-                            "installedForUser" to record?.installed, "hasMetadata" to (application != null),
-                            "system" to application?.let(HPackages::isSystemApp), "reason" to when (state) {
+            try {
+                val source = if (metadataRefreshRequested || metadata == null)
+                    AppMetadataRepository.snapshot(forceRefresh, refreshRoles = rolesRefreshRequested)
+                    else requireNotNull(metadata)
+                metadata = source
+                metadataRefreshRequested = false
+                rolesRefreshRequested = false
+                val baseKey = source to members
+                val ordered = baseRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.Default) {
+                    val collator = Collator.getInstance()
+                    members.map { row ->
+                        ensureActive()
+                        val entry = source.entries[row.info.packageName]
+                        row.copy(application = entry?.info, label = entry?.label ?: row.info.packageName,
+                            state = entry?.state ?: AppInfo.State.NOT_FOUND, risk = entry?.risk ?: com.aistra.hail.app.AppRisk(),
+                            iconVersion = entry?.iconVersion ?: AppIconCache.version(row.info.packageName))
+                    }.sortedWith(compareByDescending<HomeRow> { it.pinned }
+                        .thenComparator { a, b -> collator.compare(a.label, b.label) })
+                }.also { baseRows = baseKey to it }
+                val blocked = withContext(Dispatchers.IO) { FreezeFirewall.enabledKeys(app) }
+                val rows = withContext(Dispatchers.Default) {
+                    ordered.mapNotNull { row ->
+                        ensureActive()
+                        val pkg = row.info.packageName
+                        val index = source.entries[pkg]?.search ?: AppSearchIndex(pkg, row.label)
+                        if (!index.matches(search)) return@mapNotNull null
+                        row.copy(firewallBlocked = pkg in blocked,
+                            iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))
+                    }
+                }
+                val trace = DecisionLog.begin("home", "refresh", source.key.mode)
+                val loggingView = trace?.let { it.session to source.key.mode }
+                val previous = if (trace != null && lastLoggedView == loggingView)
+                    pagerAdapter.currentList.associate { it.info.packageName to it.state } else emptyMap()
+                rows.forEach { row ->
+                    if (trace != null && previous[row.info.packageName] != row.state) {
+                        val entry = source.entries[row.info.packageName]
+                        trace.event("home_row", row.info.packageName, "displayedState" to row.state.name,
+                            "installedForUser" to entry?.record?.installed, "hasMetadata" to (entry != null),
+                            "system" to entry?.info?.let(HPackages::isSystemApp), "reason" to when (row.state) {
                                 AppInfo.State.NOT_FOUND -> "No current-user installation evidence"
                                 AppInfo.State.NOT_INSTALLED -> "Retained metadata; no installed app for this user"
                                 AppInfo.State.FROZEN -> "Package matches the selected frozen-state check"
                                 AppInfo.State.UNFROZEN -> "Package is available under the selected mode"
                             })
                     }
-                    row.copy(application = application, label = label, state = state, risk = risks.classify(application),
-                        firewallBlocked = pkg in firewallBlocked)
-                }.sortedWith(compareByDescending<HomeRow> { it.pinned }.thenComparator { a, b -> collator.compare(a.label, b.label) })
+                }
+                lastLoggedView = loggingView
+                trace?.event("list_displayed", null, "managedInView" to members.size, "visible" to rows.size,
+                    "unavailable" to rows.count { it.state == AppInfo.State.NOT_FOUND },
+                    "notInstalled" to rows.count { it.state == AppInfo.State.NOT_INSTALLED })
+                binding.empty.isVisible = rows.isEmpty()
+                showSelection(rows)
+                binding.refresh.isRefreshing = operations > 0
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                HLog.e(error)
+                _binding?.refresh?.isRefreshing = operations > 0
             }
-            lastLoggedView = loggingView
-            trace?.event("list_displayed", null, "managedInView" to snapshot.size, "visible" to rows.size,
-                "unavailable" to rows.count { it.state == AppInfo.State.NOT_FOUND },
-                "notInstalled" to rows.count { it.state == AppInfo.State.NOT_INSTALLED })
-            binding.empty.isVisible = rows.isEmpty()
-            showSelection(rows)
-            binding.refresh.isRefreshing = operations > 0
+        }
+    }
+
+    private fun postQuery(text: String, immediate: Boolean = false) {
+        queryJob?.cancel()
+        queryJob = viewLifecycleOwner.lifecycleScope.launch {
+            if (!immediate && text.isNotEmpty()) delay(150)
+            if (query == text) return@launch
+            query = text
+            tabs?.run { isVisible = query.isEmpty() && tabCount > 1 }
+            updateCurrentList(refreshMetadata = false)
         }
     }
 
@@ -780,21 +817,23 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             private var inited = false
             override fun onQueryTextChange(newText: String): Boolean {
                 if (inited) {
-                    query = newText
-                    tabs?.run {
-                        isVisible = query.isEmpty() && tabCount > 1
-                    }
-                    updateCurrentList()
+                    postQuery(newText)
                 } else inited = true
                 return true
             }
 
-            override fun onQueryTextSubmit(query: String): Boolean = true
+            override fun onQueryTextSubmit(query: String): Boolean {
+                postQuery(query, immediate = true)
+                return true
+            }
         })
         menu.findItem(R.id.action_multiselect).updateIcon()
     }
 
     override fun onDestroyView() {
+        queryJob?.cancel()
+        listJob?.cancel()
+        baseRows = null
         activity?.fab?.setOnClickListener(null)
         activity?.fab?.setOnLongClickListener(null)
         binding.recyclerView.adapter = null

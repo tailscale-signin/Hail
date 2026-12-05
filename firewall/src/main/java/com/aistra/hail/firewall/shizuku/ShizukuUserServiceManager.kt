@@ -32,6 +32,7 @@ object ShizukuUserServiceManager {
 
     @Volatile
     private var service: IShizuWallUserService? = null
+    @Volatile private var serviceVersion: Int? = null
 
     @Volatile
     private var everExposed = false
@@ -51,6 +52,7 @@ object ShizukuUserServiceManager {
     private fun invalidate() {
         service?.let { previousServices.addIfAbsent(it) }
         service = null
+        serviceVersion = null
         _availability.value = false
         ForegroundTaskWatcher.invalidateShizuku()
         generation.incrementAndGet()
@@ -123,7 +125,7 @@ object ShizukuUserServiceManager {
                 }
                 observed
             }
-            publish(selected.helper, expected)
+            publish(selected.helper, expected, selected.version)
         } catch (cancelled: CancellationException) {
             _availability.value = false
             throw cancelled
@@ -150,10 +152,11 @@ object ShizukuUserServiceManager {
     }
 
     @Synchronized
-    private fun publish(helper: IShizuWallUserService, expected: Long): IShizuWallUserService {
+    private fun publish(helper: IShizuWallUserService, expected: Long, version: Int? = serviceVersion): IShizuWallUserService {
         checkGeneration(expected)
         check(helper.asBinder().pingBinder()) { "Shizuku helper disconnected [SHIZUKU_BIND_INVALIDATED]" }
         service = helper
+        serviceVersion = version
         everExposed = true
         _availability.value = true
         return helper
@@ -179,6 +182,9 @@ object ShizukuUserServiceManager {
     }
 
     fun peek(): IShizuWallUserService? = alive()
+
+    internal fun supportsUidBatches(helper: IShizuWallUserService): Boolean =
+        service?.asBinder() == helper.asBinder() && serviceVersion == HelperMigrationPolicy.CURRENT_VERSION
 
     private fun alive(): IShizuWallUserService? =
         service?.takeIf { authorized() && runCatching { it.asBinder().pingBinder() }.getOrDefault(false) }

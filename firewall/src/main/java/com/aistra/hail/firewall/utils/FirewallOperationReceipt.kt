@@ -43,7 +43,7 @@ internal object RecoveryEligibility {
 /** Export only a fixed vocabulary, never arbitrary exception messages, package keys or log lines. */
 internal object FirewallFailureCategories {
     private val knownCodes = setOf(
-        "NO_TARGETS", "BACKEND_NOT_READY", "RECOVERY_REFUSED", "OPERATION_EXCEPTION",
+        "NO_TARGETS", "BACKEND_NOT_READY", "RECOVERY_REFUSED", "OPERATION_EXCEPTION", "PROFILE_SCAN_UNAVAILABLE",
         "SNAPSHOT_TIMEOUT", "SNAPSHOT_READ_INCOMPLETE", "SNAPSHOT_PERMISSION", "SNAPSHOT_TOO_LARGE",
         "SNAPSHOT_PROCESS_EXIT", "SNAPSHOT_SERVICE_MISSING", "SNAPSHOT_CONFIG_READ",
         "SNAPSHOT_DUPLICATE_CONFIG", "SNAPSHOT_CONFIG_FORMAT", "SNAPSHOT_DUPLICATE_OR_UNORDERED_MAP",

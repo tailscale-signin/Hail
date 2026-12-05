@@ -52,6 +52,14 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
 
     override fun getUidFirewallRule(chain: Int, uid: Int): String = privileged { SystemDaemon.getUidRule(chain, uid) }
 
+    override fun getUidFirewallRules(chains: IntArray, uids: IntArray): Array<String> = privileged {
+        SystemDaemon.getUidRules(chains, uids)
+    }
+
+    override fun setUidFirewallRulesChecked(chains: IntArray, uids: IntArray, expected: IntArray, rules: IntArray): Array<String> = privileged {
+        SystemDaemon.setUidRulesChecked(chains, uids, expected, rules)
+    }
+
     override fun getFirewallSnapshot(): String = privileged { SystemDaemon.firewallSnapshot() }
 
     override fun getFirewallChainState(): String = privileged { SystemDaemon.firewallChainState() }

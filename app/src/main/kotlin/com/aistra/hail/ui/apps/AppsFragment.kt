@@ -21,6 +21,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
 import com.aistra.hail.app.AppManager
+import com.aistra.hail.app.AppMetadataRepository
 import com.aistra.hail.app.AppRiskFilter
 import com.aistra.hail.app.HailData
 import com.aistra.hail.databinding.FragmentAppsBinding
@@ -99,7 +100,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             onItemCheckedChangeListener = this@AppsFragment
         }
         binding.refresh.apply {
-            setOnRefreshListener { updateAppList() }
+            setOnRefreshListener { model.updateAppList(forceRefresh = true) }
             applyDefaultInsetter { marginRelative(isRtl, start = !isLandscape, end = true) }
         }
         binding.recyclerView.apply {
@@ -125,7 +126,8 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                AppManager.changes.collect { updateAppList() }
+                launch { AppManager.changes.collect { updateAppList() } }
+                launch { AppMetadataRepository.invalidations.collect { updateAppList() } }
             }
         }
         return binding.root
@@ -427,7 +429,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
     override fun onResume() {
         super.onResume()
         syncRiskFilterControl()
-        updateAppList()
+        model.updateAppList(refreshRoles = true)
     }
 
     override fun onDestroyView() {

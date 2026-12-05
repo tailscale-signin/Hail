@@ -35,4 +35,27 @@ class HelperDexCacheTest {
     fun emptyAssetIsRejected() {
         HelperDexCache.install(temporary.root, byteArrayOf())
     }
+
+    @Test fun warmCommandsReuseVerifiedArtifactWithoutReadingAsset() {
+        var reads = 0
+        val read = { reads++; byteArrayOf(1, 2, 3) }
+        val file = HelperDexCache.resolve(temporary.root, "apk-v1", read)
+        repeat(20) { assertEquals(file, HelperDexCache.resolve(temporary.root, "apk-v1", read)) }
+        assertEquals(1, reads)
+        HelperDexCache.resolve(temporary.root, "apk-v2", read)
+        assertEquals(2, reads)
+    }
+
+    @Test fun removedOrReplacedArtifactInvalidatesWarmVerification() {
+        var reads = 0
+        val read = { reads++; byteArrayOf(4, 5, 6) }
+        val file = HelperDexCache.resolve(temporary.root, "apk", read)
+        assertTrue(file.delete())
+        file.writeBytes(byteArrayOf(0))
+        assertArrayEquals(byteArrayOf(4, 5, 6), HelperDexCache.resolve(temporary.root, "apk", read).readBytes())
+        assertEquals(2, reads)
+        HelperDexCache.invalidate(temporary.root)
+        HelperDexCache.resolve(temporary.root, "apk", read)
+        assertEquals(3, reads)
+    }
 }

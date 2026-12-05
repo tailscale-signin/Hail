@@ -333,7 +333,7 @@ class FirewallFragment : FirewallFragmentHost() {
             firewallMode = FirewallMode.fromName(sharedPreferences.getString(KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name))
             updateFirewallToggleThumbIcon()
             appListRefreshPending = false
-            loadInstalledApps()
+            loadInstalledApps(forceProfileRefresh = true)
             updateCategoryChips()
             
             if (isFirewallEnabled) applyListInteractionState()
@@ -627,7 +627,8 @@ class FirewallFragment : FirewallFragmentHost() {
     override fun onStop() {
         super.onStop()
 
-        MultiUserApps.invalidate()
+        // Leaving the screen is not a package/backend change. Retain the shared
+        // scan and its failed-scan backoff for the next screen or resume.
         appListRefreshPending = true
 
         try {
@@ -1252,6 +1253,8 @@ class FirewallFragment : FirewallFragmentHost() {
     private fun applyShowOtherProfilesChange(newValue: Boolean) {
         showOtherProfiles = newValue
         sharedPreferences.edit().putBoolean(KEY_SHOW_OTHER_PROFILES, showOtherProfiles).apply()
+        // This explicit user change may retry immediately, including after a failed scan.
+        MultiUserApps.invalidate()
 
         if (!showOtherProfiles) {
             val hadSelection = appList.any { it.userId != 0 && it.isSelected }
@@ -1265,7 +1268,6 @@ class FirewallFragment : FirewallFragmentHost() {
                 updateSelectedCount()
             }
 
-            MultiUserApps.invalidate()
         }
     }
 
@@ -1692,7 +1694,7 @@ class FirewallFragment : FirewallFragmentHost() {
     private var appLoadJob: kotlinx.coroutines.Job? = null
 
     @SuppressLint("NotifyDataSetChanged")
-    private fun loadInstalledApps(showLoadingIfListEmpty: Boolean = false) {
+    private fun loadInstalledApps(showLoadingIfListEmpty: Boolean = false, forceProfileRefresh: Boolean = false) {
         appLoadJob?.cancel()
         appLoadJob = viewLifecycleOwner.lifecycleScope.launch {
             if (showLoadingIfListEmpty && appList.isEmpty()) {
@@ -1703,7 +1705,7 @@ class FirewallFragment : FirewallFragmentHost() {
 
             if (!MultiUserApps.isEnabled(firewallContext)) {
                 viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                    MultiUserApps.snapshot(firewallContext)
+                    MultiUserApps.snapshot(firewallContext, forceRefresh = forceProfileRefresh)
                 }
             }
 
@@ -1720,7 +1722,8 @@ class FirewallFragment : FirewallFragmentHost() {
                 val packages = pm.getInstalledPackages(queryFlags)
 
                 val snapshotDeferred = async {
-                    if (MultiUserApps.isEnabled(firewallContext)) MultiUserApps.snapshot(firewallContext) else MultiUserApps.Snapshot.EMPTY
+                    if (MultiUserApps.isEnabled(firewallContext))
+                        MultiUserApps.snapshot(firewallContext, forceRefresh = forceProfileRefresh) else MultiUserApps.Snapshot.EMPTY
                 }
                 val favoritePackages = loadFavoriteApps()
                 val modesStr = sharedPreferences.getString(KEY_APP_MODES, "{}")

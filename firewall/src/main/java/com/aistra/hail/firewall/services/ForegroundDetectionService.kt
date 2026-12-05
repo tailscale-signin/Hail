@@ -14,6 +14,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.content.pm.ServiceInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.core.app.NotificationCompat
@@ -48,6 +49,7 @@ import com.aistra.hail.firewall.firewall.FirewallCommands
 import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.firewall.ForegroundPolicy
+import com.aistra.hail.firewall.firewall.ForegroundMonitorPolicy
 import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
 import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import kotlinx.coroutines.flow.collect
@@ -132,6 +134,14 @@ class ForegroundDetectionService : Service() {
     private var pollJob: Job? = null
     private val reconcile = Channel<Unit>(Channel.CONFLATED)
     private val samples = Channel<String>(Channel.CONFLATED)
+    @Volatile private var lastWatchSampleAt = -1L
+    @Volatile private var lastRecoveryAt = -1L
+    @Volatile private var recoveryRequested = true
+    @Volatile private var lastLeaseRenewedAt = -1L
+    private val focusRevision = java.util.concurrent.atomic.AtomicLong()
+    private var lastFocusRevision = -1L
+    private var lastFocusAppliedAt = -1L
+    private var lastAppliedFocus: Boolean? = null
 
     private lateinit var sharedPreferences: SharedPreferences
 
@@ -165,6 +175,11 @@ class ForegroundDetectionService : Service() {
     }
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (key in setOf(MainActivity.KEY_FIREWALL_ENABLED, MainActivity.KEY_FIREWALL_MODE,
+                MainActivity.KEY_WORKING_MODE, MainActivity.KEY_SELECTED_APPS, MainActivity.KEY_APP_MODES)) {
+            recoveryRequested = true
+            focusRevision.incrementAndGet()
+        }
         when (key) {
             MainActivity.KEY_FIREWALL_ENABLED -> {
                 cachedFirewallEnabled = prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
@@ -177,6 +192,7 @@ class ForegroundDetectionService : Service() {
             }
             MainActivity.KEY_WORKING_MODE -> {
                 synchronized(executorLock) { cachedShellExecutor = null }
+                lastWatchSampleAt = -1L
                 reconcile.trySend(Unit)
             }
             MainActivity.KEY_SELECTED_APPS -> {
@@ -224,6 +240,7 @@ class ForegroundDetectionService : Service() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) samples.trySend("")
+            recoveryRequested = true
             reconcile.trySend(Unit)
         }
     }
@@ -254,6 +271,10 @@ class ForegroundDetectionService : Service() {
 
         serviceScope.launch {
             ShizukuUserServiceManager.availability.collect { available ->
+                lastWatchSampleAt = -1L
+                recoveryRequested = true
+                focusRevision.incrementAndGet()
+                reconcile.trySend(Unit)
                 if (!available && cachedFirewallEnabled && WorkingMode.of(this@ForegroundDetectionService) == WorkingMode.SHIZUKU) {
                     protectionError("The privileged firewall helper is unavailable; the last temporary rule has not been verified.")
                     samples.trySend("")
@@ -284,6 +305,7 @@ class ForegroundDetectionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundService()
         startPolling()
+        recoveryRequested = true
         reconcile.trySend(Unit)
         return START_STICKY
     }
@@ -328,25 +350,58 @@ class ForegroundDetectionService : Service() {
                         return@launch
                     }
                     try {
+                        if (!deviceUnlocked()) {
+                            // Screen-off access is restored once; an idle locked device
+                            // does not need foreground queries or chain polling.
+                            ForegroundTaskWatcher.stop()
+                            lastWatchSampleAt = -1L
+                            samples.trySend("")
+                            val pending = sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty().isNotEmpty()
+                            if (pending || lastManagedPackage != null) {
+                                withTimeoutOrNull(RECONCILE_INTERVAL_MS) { reconcile.receive() }
+                            } else reconcile.receive()
+                            continue
+                        }
                         val working = WorkingMode.fromName(sharedPreferences.getString(MainActivity.KEY_WORKING_MODE, null))
                         if (!ForegroundTaskWatcher.isActive || ForegroundTaskWatcher.mode != working) {
-                            ForegroundTaskWatcher.start(applicationContext) { samples.trySend(it) }
+                            lastWatchSampleAt = -1L
+                            ForegroundTaskWatcher.start(applicationContext) {
+                                lastWatchSampleAt = SystemClock.elapsedRealtime()
+                                samples.trySend(it)
+                                reconcile.trySend(Unit)
+                            }
+                            recoveryRequested = true
                         }
-                        val executor = getShellExecutor()
-                        if (!executor.exec("cmd connectivity get-chain3-enabled").stdout.trim().equals("true", ignoreCase = true)) {
-                            executor.exec(FirewallCommands.CHAIN3_ENABLE)
+                        val now = SystemClock.elapsedRealtime()
+                        if (recoveryRequested || lastRecoveryAt < 0 || now - lastRecoveryAt >= ForegroundMonitorPolicy.RECOVERY_MS) {
+                            recoveryRequested = false
+                            val executor = getShellExecutor()
+                            val state = executor.exec("cmd connectivity get-chain3-enabled")
+                            if (!state.success || !state.stdout.trim().equals("true", ignoreCase = true)) {
+                                val enabled = executor.exec(FirewallCommands.CHAIN3_ENABLE)
+                                if (!enabled.success) throw IllegalStateException(enabled.stderr.ifBlank { enabled.stdout })
+                            }
+                            lastRecoveryAt = SystemClock.elapsedRealtime()
                         }
-                        val sample = if (deviceUnlocked()) ForegroundTaskProbe.query(applicationContext) else ""
-                        if (sample == null) protectionError("The foreground app could not be verified; temporary access is being restored to blocked.")
-                        samples.trySend(sample.orEmpty())
+                        if (ForegroundMonitorPolicy.needsProbe(ForegroundTaskWatcher.isActive, lastWatchSampleAt, now)) {
+                            val sample = ForegroundTaskProbe.query(applicationContext)
+                            if (sample == null) protectionError("The foreground app could not be verified; temporary access is being restored to blocked.")
+                            samples.trySend(sample.orEmpty())
+                            // A missing/legacy watcher uses this bounded fallback. Its
+                            // old keepalives cannot masquerade as fresh task evidence.
+                            lastWatchSampleAt = SystemClock.elapsedRealtime()
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Log.w(TAG, "Reconcile iteration failed", e)
+                        recoveryRequested = true
                         protectionError(e.message ?: "Foreground firewall recovery is pending")
                         samples.trySend("")
                     }
-                    withTimeoutOrNull(RECONCILE_INTERVAL_MS) { reconcile.receive() }
+                    val wait = if (recoveryRequested) RECONCILE_INTERVAL_MS else
+                        ForegroundMonitorPolicy.nextDelay(lastWatchSampleAt, lastRecoveryAt, SystemClock.elapsedRealtime())
+                    withTimeoutOrNull(wait) { reconcile.receive() }
                 }
             } finally {
                 consumer.cancel()
@@ -393,15 +448,19 @@ class ForegroundDetectionService : Service() {
     private suspend fun healBlockedForegroundApp(packageName: String) {
         if (!cachedFirewallEnabled) return
         if (packageName != lastManagedPackage) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastLeaseRenewedAt >= 0 && now >= lastLeaseRenewedAt && now - lastLeaseRenewedAt < 2_000L) return
         if (!PerUidFirewall.canTemporarilyAllow(this, packageName)) { revokeTemporaryAccess(); return }
         var failure = "The foreground exception could not be renewed; its rule requires verification."
         val renewed = whileIn(SMART_MODES, false) {
             try {
-                val confirmed = ForegroundTaskProbe.query(applicationContext)
-                if (!ForegroundPolicy.mayRenew(packageName, confirmed, deviceUnlocked())) return@whileIn false
+                if (!deviceUnlocked()) return@whileIn false
+                // setForegroundRules verifies expectedTask in the privileged helper
+                // before and after the write; no duplicate app-side query is needed.
                 recordTemporary(listOf(packageName))
                 val result = PerUidFirewall.setForegroundRules(this, listOf(packageName to PerUidFirewall.RULE_DEFAULT), packageName).single()
                 if (result.success) {
+                    lastLeaseRenewedAt = SystemClock.elapsedRealtime()
                     val blocked = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()).orEmpty()
                     sharedPreferences.edit()
                         .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, blocked - packageName)
@@ -424,19 +483,27 @@ class ForegroundDetectionService : Service() {
 
     private suspend fun processFocusTracker(newPackage: String) {
         currentForegroundPackage = newPackage
-        val isNowFocused = (AppKey.packageOf(newPackage) == this.packageName)
-        
-        isShizuWallFocused = isNowFocused
+        val focused = AppKey.packageOf(newPackage) == this.packageName && deviceUnlocked()
+        val revision = focusRevision.get()
+        if (!ForegroundMonitorPolicy.needsFocusUpdate(focused, lastAppliedFocus, revision == lastFocusRevision,
+                lastFocusAppliedAt, SystemClock.elapsedRealtime())) return
+        isShizuWallFocused = focused
         try {
-                whileIn(setOf(FirewallMode.FOCUS_TRACKER), Unit) {
-                    val confirmed = ForegroundTaskProbe.query(applicationContext)
-                    val focused = isNowFocused && deviceUnlocked() && confirmed == newPackage
-                    applyFocusTrackerRules(getShellExecutor(), focused)
-                }
-                Log.d(TAG, "ShizuWall Focused: $isNowFocused")
-            } catch (e: Exception) {
-                Log.e(TAG, "Focus Tracker rule update failed", e)
+            val applied = whileIn(setOf(FirewallMode.FOCUS_TRACKER), false) {
+                // An allow still verifies the expected task in the privileged helper.
+                applyFocusTrackerRules(getShellExecutor(), focused)
             }
+            if (applied) {
+                lastAppliedFocus = focused
+                lastFocusRevision = revision
+                lastFocusAppliedAt = SystemClock.elapsedRealtime()
+            }
+            Log.d(TAG, "ShizuWall Focused: $focused")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Focus Tracker rule update failed", e)
+        }
     }
 
     private suspend fun processPackageChange(newPackage: String) {
@@ -601,6 +668,7 @@ class ForegroundDetectionService : Service() {
         }
 
     private suspend fun revokeTemporaryAccess() {
+        lastAppliedFocus = null
         if (!sharedPreferences.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)) return
         val pending = sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty().toMutableSet()
         lastManagedPackage?.let(pending::add)
@@ -618,7 +686,7 @@ class ForegroundDetectionService : Service() {
         }
     }
 
-    private suspend fun applyFocusTrackerRules(executor: ShellExecutor, isFocused: Boolean) {
+    private suspend fun applyFocusTrackerRules(executor: ShellExecutor, isFocused: Boolean): Boolean {
         val pkgs = selectedPackages.toList()
         val shouldEnableNetworking = isFocused
 
@@ -663,6 +731,7 @@ class ForegroundDetectionService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, notification)
         }
+        return results.all { it.success }
     }
 
     private fun getShellExecutor(): ShellExecutor {

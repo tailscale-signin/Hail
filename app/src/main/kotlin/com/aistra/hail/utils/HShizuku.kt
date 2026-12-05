@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import androidx.annotation.RequiresApi
 import com.aistra.hail.BuildConfig
 import com.aistra.hail.shizuku.PackageCommands
+import kotlinx.coroutines.CancellationException
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
@@ -207,20 +208,30 @@ object HShizuku {
         }
     }
 
-    fun setAppSuspended(packageName: String, suspended: Boolean, trace: DecisionTrace? = null): Boolean {
-        if (HPackages.getApplicationInfoOrNull(packageName) == null) {
-            trace?.skipped(packageName, "Backend requires application metadata")
-            return false
-        }
-        return runCatching {
-            val pm = asInterface("android.content.pm.IPackageManager", "package")
-            (when {
+    fun setAppSuspended(packageName: String, suspended: Boolean, trace: DecisionTrace? = null): Boolean =
+        packageName in setAppsSuspended(listOf(packageName), suspended, trace, { pkg, error ->
+            trace?.error("android_error", pkg, error)
+            HLog.e(error)
+        })
+
+    /** Android accepts a package array; retain its individual refusals and verify every accepted target. */
+    fun setAppsSuspended(packages: List<String>, suspended: Boolean, trace: DecisionTrace?,
+                         onFailure: (String, Exception) -> Unit, checkActive: () -> Unit = {}): Set<String> {
+        require(packages.size in 1..64 && packages.distinct().size == packages.size)
+        if (!HTarget.N) return emptySet()
+        checkActive()
+        val pm: Any
+        val refused: Set<String>
+        try {
+            pm = asInterface("android.content.pm.IPackageManager", "package")
+            val names = packages.toTypedArray()
+            val response = when {
                 HTarget.U -> runCatching {
                     HiddenApiBypass.invoke(
                         pm::class.java,
                         pm,
                         "setPackagesSuspendedAsUser",
-                        arrayOf(packageName),
+                        names,
                         suspended,
                         null,
                         null,
@@ -231,44 +242,77 @@ object HShizuku {
                         HPackages.myUserId /*targetUserId*/
                     )
                 }.getOrElse {
-                    if (it is NoSuchMethodException) setPackagesSuspendedAsUserSinceQ(pm, packageName, suspended)
+                    if (it is NoSuchMethodException) setPackagesSuspendedAsUserSinceQ(pm, names, suspended)
                     else throw it
                 }
 
                 HTarget.Q -> runCatching {
-                    setPackagesSuspendedAsUserSinceQ(pm, packageName, suspended)
+                    setPackagesSuspendedAsUserSinceQ(pm, names, suspended)
                 }.getOrElse {
-                    if (it is NoSuchMethodException) setPackagesSuspendedAsUserSinceP(pm, packageName, suspended)
+                    if (it is NoSuchMethodException) setPackagesSuspendedAsUserSinceP(pm, names, suspended)
                     else throw it
                 }
 
-                HTarget.P -> setPackagesSuspendedAsUserSinceP(pm, packageName, suspended)
+                HTarget.P -> setPackagesSuspendedAsUserSinceP(pm, names, suspended)
 
                 HTarget.N -> pm::class.java.getMethod(
                     "setPackagesSuspendedAsUser", Array<String>::class.java, Boolean::class.java, Int::class.java
-                ).invoke(pm, arrayOf(packageName), suspended, HPackages.myUserId)
+                ).invoke(pm, names, suspended, HPackages.myUserId)
 
-                else -> return false
-            } as Array<*>).isEmpty()
-        }.getOrElse {
-            trace?.error("android_error", packageName, it)
-            HLog.e(it)
-            false
-        }.also { accepted ->
-            if (accepted && suspended) {
-                val stopped = forceStopApp(packageName, trace)
-                trace?.event("force_stop", packageName, "succeeded" to stopped)
+                else -> return emptySet()
+            }
+            check(response is Array<*> && response.all { it is String && it in packages }) {
+                "Android returned an unrecognized suspension result; inspect state before retrying"
+            }
+            refused = response.filterIsInstance<String>().toSet()
+            trace?.event("bulk_write", null, "method" to "IPackageManager.setPackagesSuspendedAsUser",
+                "size" to packages.size, "refused" to refused.size, "suspended" to suspended)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // A submitted mutation may have reached Android. Never replay it on an uncertain reply.
+            packages.forEach { onFailure(it, error) }
+            return emptySet()
+        }
+        val reader = Packages(pm)
+        val activity by lazy { runCatching { asInterface("android.app.IActivityManager", Context.ACTIVITY_SERVICE) } }
+        val stopMethod by lazy { activity.getOrThrow().javaClass.getMethod(
+            "forceStopPackage", String::class.java, Int::class.java) }
+        val verified = linkedSetOf<String>()
+        for (pkg in packages) {
+            checkActive()
+            try {
+                check(pkg !in refused) { "Android refused to change suspension for $pkg" }
+                val info = reader.application(pkg)
+                val reached = info != null && (info.flags and ApplicationInfo.FLAG_SUSPENDED != 0) == suspended
+                trace?.event("readback", pkg, "reader" to "Shizuku IPackageManager", "suspended" to suspended,
+                    "verified" to reached)
+                check(reached) { "Android suspension state could not be verified for $pkg" }
+                if (suspended) {
+                    val stopped = runCatching {
+                        val am = activity.getOrThrow()
+                        if (HTarget.P) HiddenApiBypass.invoke(am.javaClass, am, "forceStopPackage", pkg, HPackages.myUserId)
+                        else stopMethod.invoke(am, pkg, HPackages.myUserId)
+                    }.onFailure { trace?.error("force_stop_failed", pkg, it) }.isSuccess
+                    trace?.event("force_stop", pkg, "succeeded" to stopped)
+                }
+                verified += pkg
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                onFailure(pkg, error)
             }
         }
+        return verified
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun setPackagesSuspendedAsUserSinceQ(pm: Any, packageName: String, suspended: Boolean): Any =
+    private fun setPackagesSuspendedAsUserSinceQ(pm: Any, packages: Array<String>, suspended: Boolean): Any =
         HiddenApiBypass.invoke(
             pm::class.java,
             pm,
             "setPackagesSuspendedAsUser",
-            arrayOf(packageName),
+            packages,
             suspended,
             null,
             null,
@@ -278,12 +322,12 @@ object HShizuku {
         )
 
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun setPackagesSuspendedAsUserSinceP(pm: Any, packageName: String, suspended: Boolean): Any =
+    private fun setPackagesSuspendedAsUserSinceP(pm: Any, packages: Array<String>, suspended: Boolean): Any =
         HiddenApiBypass.invoke(
             pm::class.java,
             pm,
             "setPackagesSuspendedAsUser",
-            arrayOf(packageName),
+            packages,
             suspended,
             null,
             null,

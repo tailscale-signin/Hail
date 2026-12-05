@@ -17,6 +17,7 @@ import com.aistra.hail.utils.HPackages
 import kotlinx.coroutines.Job
 
 class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
+    data class Changes(val selection: Boolean, val appearance: Boolean)
 
     companion object {
         val DIFF = object : DiffUtil.ItemCallback<InstalledRow>() {
@@ -25,8 +26,19 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
             ): Boolean = oldItem.info.packageName == newItem.info.packageName
 
             override fun areContentsTheSame(oldItem: InstalledRow, newItem: InstalledRow): Boolean =
-                oldItem.copy(info = newItem.info) == newItem
+                sameIconSource(oldItem, newItem) && oldItem.copy(info = newItem.info) == newItem
+
+            override fun getChangePayload(oldItem: InstalledRow, newItem: InstalledRow): Any? {
+                if (!sameIconSource(oldItem, newItem)) return null
+                if (oldItem.copy(info = newItem.info, checked = newItem.checked,
+                        frozen = newItem.frozen, grayscale = newItem.grayscale) != newItem) return null
+                return Changes(oldItem.checked != newItem.checked,
+                    oldItem.frozen != newItem.frozen || oldItem.grayscale != newItem.grayscale)
+            }
         }
+
+        private fun sameIconSource(old: InstalledRow, new: InstalledRow) =
+            old.info.sourceDir == new.info.sourceDir && old.info.icon == new.info.icon
     }
 
     lateinit var onItemClickListener: OnItemClickListener
@@ -40,6 +52,12 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val info = currentList[position]
         holder.bindInfo(info)
+    }
+
+    override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
+        val changes = payloads.filterIsInstance<Changes>()
+        if (changes.size != payloads.size || changes.isEmpty()) return onBindViewHolder(holder, position)
+        holder.bindChanges(getItem(position), Changes(changes.any { it.selection }, changes.any { it.appearance }))
     }
 
     override fun onViewRecycled(holder: ViewHolder) {
@@ -69,6 +87,31 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
             }
         }
 
+        fun bindChanges(row: InstalledRow, changes: Changes) {
+            updating = true
+            info = row.info
+            if (changes.appearance) {
+                AppIconCache.applyFilter(binding.appIcon, row.grayscale && row.frozen, darken = row.frozen)
+                bindAppearance(row)
+            }
+            if (changes.selection) binding.appStar.isChecked = row.checked
+            updating = false
+        }
+
+        private fun bindAppearance(row: InstalledRow) {
+            val frozen = row.frozen
+            binding.appName.apply {
+                val name = row.label
+                text = if (!row.grayscale && frozen) "❄️$name" else name
+                isEnabled = !row.grayscale || !frozen
+                setTextColor(nameColors)
+            }
+            binding.appDesc.apply {
+                text = pkg
+                isEnabled = !row.grayscale || !frozen
+            }
+        }
+
         fun bindInfo(row: InstalledRow) {
             updating = true
             info = row.info
@@ -80,16 +123,7 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
                     context, info, HPackages.myUserId, this, row.grayscale && frozen, darken = frozen
                 )
             }
-            binding.appName.apply {
-                val name = row.label
-                text = if (!row.grayscale && frozen) "❄️$name" else name
-                isEnabled = !row.grayscale || !frozen
-                setTextColor(nameColors)
-            }
-            binding.appDesc.apply {
-                text = pkg
-                isEnabled = !row.grayscale || !frozen
-            }
+            bindAppearance(row)
             binding.appRisk.apply {
                 text = AppRiskPresentation.label(context, row.risk)
                 setTextColor(AppRiskPresentation.colors(context, row.risk.level, riskColors))

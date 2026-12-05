@@ -14,7 +14,9 @@ import android.content.pm.PackageManager
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
+import androidx.core.view.OneShotPreDrawListener
 import com.aistra.hail.app.AppManager
+import com.aistra.hail.app.AppMetadataRepository
 import com.aistra.hail.app.HailData
 import com.aistra.hail.services.AutoFreezeService
 import com.aistra.hail.shortcut.ShortcutBatchController
@@ -27,10 +29,12 @@ import com.aistra.hail.utils.HLog
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.HUI
 import com.aistra.hail.utils.ShizukuConnection
+import com.aistra.hail.utils.AppIconCache
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
+import com.aistra.hail.firewall.utils.MultiUserApps
 import kotlinx.coroutines.flow.map
-import com.aistra.hail.widget.AllAppsWidget
 import com.aistra.hail.widget.HomeSurfaceReceiver
+import com.aistra.hail.widget.HomeSurfaceRefresh
 import kotlinx.coroutines.*
 import java.io.File
 
@@ -41,6 +45,7 @@ class HailApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 ShizukuConnection.refreshAsync()
+                scheduleMaintenanceAfterDraw(activity)
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
                 scheduleFreezeFirewallReconcile()
                 val version = ShortcutPinStaging.recoveryVersion()
@@ -58,7 +63,12 @@ class HailApp : Application() {
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) = Unit
             override fun onActivityPaused(activity: Activity) = Unit
-            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) {
+                if (activity is com.aistra.hail.ui.main.MainActivity) {
+                    maintenanceDraw?.removeListener()
+                    maintenanceDraw = null
+                }
+            }
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
@@ -80,16 +90,6 @@ class HailApp : Application() {
         }
         // DirtyDataUpdater.update(app)
         setAppTheme(HailData.appTheme)
-        val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)
-        if (!prefs.getBoolean("recent_shortcuts_migrated", false)) {
-            appScope.launch(shortcutDispatcher) {
-                runCatching {
-                    if (HailData.recentShortcuts || HShortcuts.removeRecentApps()) {
-                        prefs.edit().putBoolean("recent_shortcuts_migrated", true).apply()
-                    }
-                }.onFailure(HLog::e)
-            }
-        }
         if (HailData.workingMode.startsWith(HailData.DHIZUKU)) HDhizuku.init()
         val packages = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -101,16 +101,25 @@ class HailApp : Application() {
         ContextCompat.registerReceiver(this, HomeSurfaceReceiver(), packages, ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, object : android.content.BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                MultiUserApps.invalidate()
+                AppMetadataRepository.invalidate()
+            }
+        }, IntentFilter().apply {
+            addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
+            addAction(Intent.ACTION_MANAGED_PROFILE_REMOVED)
+            addAction(Intent.ACTION_MANAGED_PROFILE_AVAILABLE)
+            addAction(Intent.ACTION_MANAGED_PROFILE_UNAVAILABLE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) addAction(Intent.ACTION_MANAGED_PROFILE_UNLOCKED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
                 val pkg = intent.data?.schemeSpecificPart ?: return
                 if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context)) scheduleFreezeFirewallReconcile()
             }
         }, packages, ContextCompat.RECEIVER_NOT_EXPORTED)
-        appScope.launch(shortcutDispatcher) {
-            runCatching { HShortcuts.refreshPinnedAppShortcuts(); AllAppsWidget.refresh(app) }.onFailure(HLog::e)
-        }
         appScope.launch {
             AppManager.changes.collect {
-                runCatching { AllAppsWidget.refresh(app) }.onFailure(HLog::e)
+                HomeSurfaceRefresh.schedule(app)
             }
         }
     }
@@ -121,6 +130,9 @@ class HailApp : Application() {
     private var firewallReconcile: Job? = null
     private var firewallReconcileRequested = false
     private var shortcutIconRepair: Job? = null
+    private var maintenanceDraw: OneShotPreDrawListener? = null
+    private var shortcutIconRepairRequested = false
+    private var startupWidgetsChecked = false
     private var lastServiceState: Pair<Boolean, Boolean>? = null
 
     private fun scheduleFreezeFirewallReconcile() {
@@ -162,11 +174,41 @@ class HailApp : Application() {
         appScope.launch(shortcutDispatcher) { runCatching(HShortcuts::removeRecentApps).onFailure(HLog::e) }
     }
 
-    /** Android restores pin records without icons. This marker never travels with a backup. */
+    /** Queue restoration until Home has drawn; shortcut launches do not scan unrelated launcher records. */
     fun repairShortcutIconsOnce() {
-        if (!HTarget.O || shortcutIconRepair?.isActive == true) return
+        shortcutIconRepairRequested = true
+    }
+
+    private fun scheduleMaintenanceAfterDraw(activity: Activity) {
+        if (activity !is com.aistra.hail.ui.main.MainActivity || shortcutIconRepair?.isActive == true) return
+        val view = activity.window.decorView
+        maintenanceDraw?.removeListener()
+        maintenanceDraw = OneShotPreDrawListener.add(view) {
+            maintenanceDraw = null
+            // Post after this traversal so maintenance cannot compete with the first usable frame.
+            view.post {
+                if (!activity.isFinishing && !activity.isDestroyed && view.isAttachedToWindow) runDeferredMaintenance()
+            }
+        }
+    }
+
+    private fun runDeferredMaintenance() {
+        if (shortcutIconRepair?.isActive == true) return
+        val repairIcons = shortcutIconRepairRequested
+        shortcutIconRepairRequested = false
         shortcutIconRepair = appScope.launch(shortcutDispatcher) {
             try {
+                val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(app)
+                if (!prefs.getBoolean("recent_shortcuts_migrated", false) &&
+                    (HailData.recentShortcuts || HShortcuts.removeRecentApps())) {
+                    prefs.edit().putBoolean("recent_shortcuts_migrated", true).apply()
+                }
+                HShortcuts.refreshPinnedAppShortcutsIfNeeded()
+                if (!startupWidgetsChecked) {
+                    HomeSurfaceRefresh.schedule(app)
+                    startupWidgetsChecked = true
+                }
+                if (!HTarget.O || !repairIcons) return@launch
                 val marker = File(noBackupFilesDir, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                     "shortcut-icons-restored-uri-v2" else "shortcut-icons-restored-v1")
                 // Do not mark an empty list: Android or the launcher may restore its pins later.
@@ -181,6 +223,11 @@ class HailApp : Application() {
                 // A limited/partial update remains retryable on the next foreground visit.
             }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        AppIconCache.trimMemory(level)
     }
 
     fun recordLaunch(pkg: String) {

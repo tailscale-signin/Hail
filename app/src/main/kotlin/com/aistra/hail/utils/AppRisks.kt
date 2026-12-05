@@ -79,6 +79,8 @@ object AppRisks {
         private val classifier: AppRiskClassifier,
         private val roles: Map<String, EssentialRole>
     ) {
+        internal fun hasSameRoles(other: Snapshot): Boolean = roles == other.roles
+
         fun classify(info: ApplicationInfo?): AppRisk = if (info == null) AppRisk() else classifier.classify(
             info.packageName, HPackages.isSystemApp(info),
             systemUid = info.uid % 100_000 == android.os.Process.SYSTEM_UID,

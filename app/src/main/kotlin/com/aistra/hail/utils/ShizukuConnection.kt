@@ -2,6 +2,8 @@ package com.aistra.hail.utils
 
 import android.content.pm.PackageManager
 import com.aistra.hail.app.AppManager
+import com.aistra.hail.app.AppMetadataRepository
+import com.aistra.hail.firewall.utils.MultiUserApps
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +41,7 @@ object ShizukuConnection {
     private var initialized = false
     private val permissionRequests = Mutex()
     private val nextRequestCode = AtomicInteger(71_000)
+    private val refreshRequests = RefreshRequestGate()
 
     private val received = Shizuku.OnBinderReceivedListener {
         synchronized(monitor) { generation++ }
@@ -65,7 +68,13 @@ object ShizukuConnection {
     }
 
     fun refreshAsync() {
-        scope.launch { refresh() }
+        if (!refreshRequests.request()) return
+        scope.launch {
+            do {
+                // refresh() handles backend failures and always publishes generation-checked state.
+                try { refresh() } catch (error: RuntimeException) { HLog.e(error) }
+            } while (refreshRequests.complete())
+        }
     }
 
     /** Refresh on foreground entry or an operation boundary, not once per package in a batch. */
@@ -96,6 +105,8 @@ object ShizukuConnection {
         }
         // Never hold our state monitor while calling another service or notifying UI observers.
         if (previous.ready && !next.ready) ShizukuCommandClient.disconnect()
+        AppMetadataRepository.invalidate()
+        MultiUserApps.invalidate()
         DecisionLog.begin("shizuku", "connection")?.event("connection_state", null,
             "status" to next.status.name, "serviceUid" to next.uid, "serviceApi" to next.apiVersion)
         AppManager.backendChanged()
