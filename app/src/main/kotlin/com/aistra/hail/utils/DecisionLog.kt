@@ -7,6 +7,7 @@ import androidx.preference.PreferenceManager
 import com.aistra.hail.BuildConfig
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.app.HailData
+import com.aistra.hail.firewall.utils.FirewallDebugSnapshot
 import com.aistra.hail.shortcut.ShortcutBatchController
 import com.aistra.hail.shortcut.ShortcutPinAccessibilityService
 import kotlinx.coroutines.Dispatchers
@@ -179,6 +180,9 @@ object DecisionLog {
         // Serialize with normal initialization and its AtomicFile recovery. A separate store reader
         // could otherwise race the first durable write after the controller is initialized.
         val batchInitializationError = runCatching { ShortcutBatchController.initialize(app) }.exceptionOrNull()
+        // Keep firewall evidence in the ordinary export; users should not need a separate
+        // clipboard diagnostic to distinguish frozen packages from verified network rules.
+        val firewallSnapshot = FirewallDebugSnapshot.capture(app)
         // Snapshot the bounded files on the writer queue before handing data to the chosen document provider.
         val exportQueuedAt = SystemClock.elapsedRealtime()
         val snapshot = withContext(dispatcher) {
@@ -203,6 +207,7 @@ object DecisionLog {
                 put("androidUser", HPackages.myUserId)
                 put("workingModeAtExport", HailData.workingMode)
                 put("recordingAtExport", enabled)
+                put("firewall", firewallSnapshot)
                 put("retentionBytes", 2 * SEGMENT_BYTES)
                 put("writeErrorsThisProcess", writeFailures)
                 put("writerThisProcess", JSONObject().apply {

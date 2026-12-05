@@ -517,6 +517,21 @@ class SystemAppsTest {
                 // DEFAULT can look enabled in metadata, but an explicit Enable must store setting 1.
                 shell("pm default-state --user $user $pkg")
                 assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, service.setting(pkg))
+
+                // Auto-freeze must not write a retained setting for an absent app, in
+                // either the direct or batch inventory path. Manual controls below still can.
+                for (selection in listOf(listOf(pkg), listOf(pkg) + unknown)) {
+                    val automatic = runBlocking {
+                        AppManager.changeFrozen(selection, true, mode = HailData.MODE_SHIZUKU_DISABLE,
+                            source = "auto_freeze", installedOnly = true)
+                    }
+                    assertEquals(setOf(pkg), automatic.notInstalled)
+                    assertTrue(automatic.changed.isEmpty())
+                    assertTrue(automatic.failed.isEmpty())
+                    assertTrue(automatic.retainedSettings.isEmpty())
+                    assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, service.setting(pkg))
+                    assertFalse(listed())
+                }
                 val explicitEnable = runBlocking {
                     AppManager.changeFrozen(listOf(pkg), false, mode = HailData.MODE_SHIZUKU_DISABLE)
                 }

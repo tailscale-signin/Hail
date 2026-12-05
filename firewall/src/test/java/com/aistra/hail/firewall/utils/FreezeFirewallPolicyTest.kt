@@ -54,4 +54,78 @@ class FreezeFirewallPolicyTest {
         assertEquals(setOf("manual.app", "app.alias"),
             FreezeFirewallPolicy.activeKeys(active, previous, emptySet(), setOf("manual.app", "app.alias")))
     }
+
+    @Test fun fullReconciliationIncludesAlreadyVerifiedOwnersButNeverDiscoversUntrackedApps() {
+        val plan = FreezeFirewallPolicy.reconcileTargets(setOf("verified", "pending"),
+            setOf("verified", "pending", "external.frozen"), emptySet(), emptySet(), emptySet())
+        assertEquals(setOf("verified", "pending"), plan.frozen)
+        assertTrue(plan.unknown.isEmpty())
+    }
+
+    @Test fun unknownAndConflictingMetadataNeverBecomeAcquisitionCandidates() {
+        val plan = FreezeFirewallPolicy.reconcileTargets(setOf("unknown", "ambiguous", "known"),
+            setOf("unknown", "ambiguous", "known"), setOf("ambiguous"), setOf("unknown"), emptySet())
+        assertEquals(setOf("known"), plan.frozen)
+        assertTrue(plan.thawed.isEmpty())
+        assertEquals(setOf("unknown", "ambiguous"), plan.unknown)
+    }
+
+    @Test fun explicitReleaseWinsOverBothUnknownAndDelayedFrozenMetadata() {
+        val plan = FreezeFirewallPolicy.reconcileTargets(setOf("release"), setOf("release"), emptySet(),
+            setOf("release"), setOf("release"))
+        assertTrue(plan.frozen.isEmpty())
+        assertTrue(plan.unknown.isEmpty())
+    }
+
+    @Test fun sharedChainRepairRequiresCurrentPackageStateForEveryOwner() {
+        val errors = listOf("[UID_CHAIN_READBACK]")
+        assertFalse(FreezeFirewallPolicy.mayRestoreChain(setOf("one", "two"), setOf("one"), errors))
+        assertFalse(FreezeFirewallPolicy.mayRestoreChain(emptySet(), setOf("one"), errors))
+        assertTrue(FreezeFirewallPolicy.mayRestoreChain(setOf("one", "two"), setOf("one", "two"), errors))
+    }
+
+    @Test fun chainPermissionOrCapabilityFailureNeverAuthorizesRepair() {
+        assertFalse(FreezeFirewallPolicy.mayRestoreChain(aliases, aliases,
+            listOf("[UID_CHAIN_READBACK] [UID_READBACK_UNAVAILABLE] [SNAPSHOT_PERMISSION]")))
+        assertFalse(FreezeFirewallPolicy.mayRestoreChain(aliases, aliases,
+            listOf("[UID_CHAIN_READBACK] [UID_CAPABILITY_UNAVAILABLE]")))
+        assertFalse(FreezeFirewallPolicy.mayRestoreChain(aliases, aliases, emptyList()))
+    }
+
+    @Test fun invalidatedCompletedOwnersNeverBecomeNewAcquisitions() {
+        val frozen = setOf("completed.owner", "pending.owner", "pending.unowned", "fresh.owner")
+        val pending = setOf("pending.owner", "pending.unowned", "fresh.owner", "unknown.pending")
+        assertEquals(setOf("pending.owner", "pending.unowned"),
+            FreezeFirewallPolicy.acquisitionCandidates(frozen, pending, setOf("fresh.owner")))
+        assertTrue(FreezeFirewallPolicy.acquisitionCandidates(setOf("completed.owner"), emptySet(), emptySet()).isEmpty())
+    }
+
+    @Test fun onlyAKnownRebootCreatesReplacementAcquisitionDebt() {
+        val owners = setOf("frozen", "unknown", "release")
+        assertEquals(setOf("frozen", "unknown"),
+            FreezeFirewallPolicy.rebootAcquisitions(10, 11, owners, setOf("release")))
+        assertTrue(FreezeFirewallPolicy.rebootAcquisitions(11, 11, owners, emptySet()).isEmpty())
+        assertTrue(FreezeFirewallPolicy.rebootAcquisitions(-1, 11, owners, emptySet()).isEmpty())
+        assertTrue(FreezeFirewallPolicy.rebootAcquisitions(10, -1, owners, emptySet()).isEmpty())
+    }
+
+    @Test fun rebootDebtStillRequiresConfirmedFrozenStateAndHonorsRelease() {
+        val owners = setOf("frozen", "unknown", "release")
+        val debt = FreezeFirewallPolicy.rebootAcquisitions(10, 11, owners, setOf("release"))
+        val plan = FreezeFirewallPolicy.reconcileTargets(owners, setOf("frozen", "release"), emptySet(),
+            setOf("unknown"), setOf("release"))
+        assertEquals(setOf("frozen"), FreezeFirewallPolicy.acquisitionCandidates(plan.frozen, debt, emptySet()))
+        assertEquals(setOf("unknown"), plan.unknown)
+    }
+
+    @Test fun receiptsRetryOnlyTransientFailuresAndExportFixedCategories() {
+        val result = FreezeFirewallReconcileResult(3, 0, 3, 0, mapOf(
+            "private.unknown" to "[PACKAGE_STATE_UNAVAILABLE] secret",
+            "private.read" to "[UID_CHAIN_READBACK] token=SECRET",
+            "private.conflict" to "[UID_RULE_CONFLICT] private details"))
+        assertEquals(setOf("private.unknown", "private.read"), result.retryable)
+        assertEquals(setOf("PACKAGE_STATE_UNAVAILABLE", "UID_CHAIN_READBACK", "UID_RULE_CONFLICT"), result.categories)
+        assertFalse(result.categories.toString().contains("private"))
+        assertFalse(result.categories.toString().contains("SECRET"))
+    }
 }

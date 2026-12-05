@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.provider.Settings
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 /** Synchronous row transactions preserve pending-before-mutation ordering without rewriting every UID. */
@@ -18,6 +19,11 @@ internal class FirewallJournal(context: Context) {
     val records = saved.records.toMutableMap()
 
     fun save() { saved = store.save(saved, chainOwned, records) }
+
+    companion object {
+        /** Inspect saved evidence without migration, creation, or a new-boot reset. */
+        fun peek(context: Context): FirewallJournalStore.State? = Stores.get(context).peek()
+    }
 
     private object Stores {
         private val stores = mutableMapOf<String, FirewallJournalStore>()
@@ -51,6 +57,25 @@ internal class FirewallJournalStore(
     private var database: SQLiteDatabase? = null
     private var cached: State? = null
 
+    /** This path must not call load/open: both may change recovery evidence. */
+    @Synchronized fun peek(): State? {
+        if (!file.isFile) {
+            check(!file.exists() && !migrated()) { "Saved firewall ownership database is unavailable" }
+            val raw = legacy() ?: return null
+            val savedBoot = JSONObject(raw).getInt("boot")
+            val parsed = FirewallJournalCodec.legacy(raw, savedBoot)
+            return State(savedBoot, 0, parsed.chainOwned, parsed.records)
+        }
+        return SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY,
+            DatabaseErrorHandler { throw SQLiteDatabaseCorruptException("Firewall ownership database is corrupt; it was preserved") }).use { db ->
+            check(db.version == 1) { "Saved firewall ownership schema is unavailable" }
+            val before = metadata(db)
+            val snapshot = readRecords(db, before)
+            check(metadata(db) == before) { "Saved firewall ownership changed while it was inspected" }
+            snapshot
+        }
+    }
+
     @Synchronized fun load(boot: Int): State {
         check(boot >= 0) { "Cannot identify this boot; firewall ownership is unavailable" }
         val db = database ?: open(boot).also { database = it }
@@ -65,6 +90,10 @@ internal class FirewallJournalStore(
             cached = null
         }
         cached?.takeIf { it.boot == metadata.boot && it.revision == metadata.revision }?.let { return it }
+        return readRecords(db, metadata).also { cached = it }
+    }
+
+    private fun readRecords(db: SQLiteDatabase, metadata: State): State {
         val records = linkedMapOf<Pair<Int, Int>, FirewallOwnership.Record>()
         db.rawQuery("SELECT uid,chain,baseline,last_rule,pending,leased,packages FROM rules", null).use { cursor ->
             while (cursor.moveToNext()) {
@@ -76,7 +105,7 @@ internal class FirewallJournalStore(
                 check(records.put(key, record) == null) { "Duplicate firewall ownership row" }
             }
         }
-        return metadata.copy(records = records.toMap()).also { cached = it }
+        return metadata.copy(records = records.toMap())
     }
 
     @Synchronized fun save(previous: State, chainOwned: Boolean,

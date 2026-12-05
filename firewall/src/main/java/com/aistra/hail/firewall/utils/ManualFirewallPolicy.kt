@@ -20,6 +20,11 @@ internal data class ManualFirewallPolicy(
         )
     }
 
+    fun invalidate(keys: Set<String>): ManualFirewallPolicy = copy(
+        verified = verified - keys,
+        pendingBlocks = pendingBlocks + requested.intersect(keys) - pendingAllows
+    )
+
     fun complete(blocks: Set<String>, allows: Set<String>): ManualFirewallPolicy = copy(
         verified = verified + blocks - allows,
         pendingBlocks = pendingBlocks - blocks,
@@ -40,7 +45,7 @@ internal data class ManualFirewallPolicy(
 internal object FirewallRetryPolicy {
     val delaysMs = listOf(250L, 1_000L, 3_000L)
     private val retryable = setOf(
-        "READBACK_FAILED", "TIMEOUT", "BACKEND_UNAVAILABLE", "BACKEND_NOT_READY",
+        "READBACK_FAILED", "TIMEOUT", "BACKEND_UNAVAILABLE", "BACKEND_NOT_READY", "PACKAGE_STATE_UNAVAILABLE",
         "SNAPSHOT_TIMEOUT", "SNAPSHOT_COMPAT_BUSY", "SNAPSHOT_MAP_CHANGED", "SNAPSHOT_CHAIN_MISMATCH",
         "SHIZUKU_BIND_INVALIDATED", "SHIZUKU_BIND_TIMEOUT", "SHIZUKU_REPLY_UNCERTAIN",
         "UID_BATCH_READBACK", "UID_RULE_UNCERTAIN", "UID_BATCH_REPLY_UNCERTAIN",

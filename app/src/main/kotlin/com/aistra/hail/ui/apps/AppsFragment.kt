@@ -27,10 +27,8 @@ import com.aistra.hail.app.HailData
 import com.aistra.hail.databinding.FragmentAppsBinding
 import com.aistra.hail.extensions.*
 import com.aistra.hail.ui.home.PackageStatusDialog
-import com.aistra.hail.ui.failureDetails
 import com.aistra.hail.ui.main.MainFragment
 import com.aistra.hail.ui.showActionFeedback
-import com.aistra.hail.ui.FreezeFeedback
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.AppRisks
 import com.aistra.hail.utils.HFiles
@@ -270,26 +268,11 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             binding.root.showActionFeedback(null)
             try {
                 val result = AppManager.changeFrozen(listOf(pkg), disable, mode = mode, trace = trace)
-                val currentBinding = _binding ?: return@launch
-                if (disable) {
-                    if (isResumed) FreezeFeedback.show(result, currentBinding.root)
-                } else {
-                    if (isResumed) FreezeFeedback.showUnfrozen(result, currentBinding.root)
-                    currentBinding.root.showActionFeedback(result.failureDetails(false))
-                }
-                if (result.changed.isEmpty()) updateAppList()
+                if (_binding != null && result.changed.isEmpty()) updateAppList()
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 trace?.error("apps_menu", pkg, error)
-                val currentBinding = _binding ?: return@launch
-                if (disable) {
-                    if (isResumed) FreezeFeedback.show(0, currentBinding.root)
-                } else {
-                    if (isResumed) FreezeFeedback.showUnfrozen(0, currentBinding.root)
-                    currentBinding.root.showActionFeedback(getString(R.string.operation_failed,
-                        error.localizedMessage ?: "Unknown"))
-                }
-                updateAppList()
+                if (_binding != null) updateAppList()
             }
         }
     }

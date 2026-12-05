@@ -3,6 +3,8 @@ package com.aistra.hail.app
 import android.content.Intent
 import android.os.Build
 import com.aistra.hail.firewall.utils.FreezeFirewall
+import com.aistra.hail.firewall.utils.FirewallDebugSnapshot
+import com.aistra.hail.firewall.utils.FreezeFirewallReconcileResult
 import kotlinx.coroutines.NonCancellable
 import android.content.ActivityNotFoundException
 import android.content.pm.ApplicationInfo
@@ -117,7 +119,8 @@ object AppManager {
     suspend fun changeFrozen(packages: Collection<String>, frozen: Boolean, includeLabel: Boolean = true,
                              mode: String = HailData.workingMode, source: String = "app_manager",
                              trace: DecisionTrace? = DecisionLog.change(source, frozen, mode),
-                             admissionCheck: (() -> Boolean)? = null): FreezeResult {
+                             admissionCheck: (() -> Boolean)? = null,
+                             installedOnly: Boolean = false): FreezeResult {
         trace?.event("queued", null, "packages" to packages.size, "freeze" to frozen)
         if (packages.isEmpty()) {
             trace?.skipped(null, "No target packages")
@@ -160,9 +163,16 @@ object AppManager {
                         failureReasons[pkg] = (cause.message?.lineSequence()?.firstOrNull() ?: cause.javaClass.simpleName).take(350)
                     }
                     val scanned = FreezeBatch.run(packages, BuildConfig.APPLICATION_ID, frozen,
-                        state = { pkg ->
+                        state = packageState@{ pkg ->
                             mutationJob.ensureActive()
                             val record = if (packages.size >= 8) lookup.fromInventory(pkg, forChange = true) else lookup.find(pkg)
+                            // Automation applies to apps that can run in this profile. Explicit
+                            // per-app controls may still change retained system settings.
+                            if (installedOnly && record != null && !record.installed) {
+                                trace?.event("package_state", pkg, "installed" to false,
+                                    "retainedMetadata" to true, "automaticSkip" to true)
+                                return@packageState AppInfo.State.NOT_INSTALLED
+                            }
                             if (shellDisable &&
                                 (record?.enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED ||
                                     record?.enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED)) singleWrites.add(pkg)
@@ -311,27 +321,29 @@ object AppManager {
     }
 
     /** Package broadcasts are scoped; resume/reconnect requests still verify every tracked rule. */
-    suspend fun reconcileFreezeFirewall(packages: Set<String>? = null) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+    suspend fun reconcileFreezeFirewall(packages: Set<String>? = null,
+                                       includePending: Boolean = true): FreezeFirewallReconcileResult? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val request = FreezeReconcileRequests.Request(packages?.toSet())
         val trace = DecisionLog.begin("freeze_firewall", "reconcile")
         trace?.event("queued", null, "full" to (request.packages == null),
             "requestedPackages" to request.packages?.size)
-        try {
+        return try {
             mutations.withLock {
                 trace?.event("mutation_started")
                 withContext(Dispatchers.IO) {
                     val tracked = FreezeFirewall.tracked(app)
                     // Pending and unverified rules remain retryable even when a different
                     // tracked package triggered this scan. Never acquire an untracked rule.
-                    val retry = if (request.packages == null || tracked.isEmpty()) emptySet() else FreezeFirewall.retryKeys(app)
+                    val retry = if (!includePending || request.packages == null || tracked.isEmpty()) emptySet()
+                        else FreezeFirewall.retryKeys(app)
                     val targets = request.targets(tracked, retry)
                     trace?.event("reconcile_scope", null, "tracked" to tracked.size,
                         "packages" to targets.size,
                         "retryPackages" to retry.intersect(tracked).size.takeIf { request.packages != null })
                     if (targets.isEmpty()) {
                         trace?.event("reconcile_complete", null, "packages" to 0)
-                        return@withContext
+                        return@withContext null
                     }
                     val frozen = linkedSetOf<String>()
                     val thawed = linkedSetOf<String>()
@@ -352,14 +364,20 @@ object AppManager {
                                 if (info?.enabled == true) thawed.add(pkg)
                                 else if (info != null) frozen.add(pkg)
                             }
-                            // Missing/uncertain observations do not relinquish a verified automatic rule.
+                            // An uncertain package state keeps ownership for recovery; the
+                            // network reconciliation below invalidates its cached verification.
                             else -> Unit
                         }
                     }
                     trace?.event("reconcile_readback_complete", null, "frozen" to frozen.size,
                         "thawed" to thawed.size, "unconfirmed" to targets.size - frozen.size - thawed.size)
-                    FreezeFirewall.reconcile(app, frozen, thawed)
-                    trace?.event("reconcile_complete", null, "packages" to targets.size)
+                    val result = FreezeFirewall.reconcile(app, frozen, thawed, targets - frozen - thawed)
+                    FirewallDebugSnapshot.recordAutomatic(app, result)
+                    trace?.event("reconcile_complete", null, "packages" to targets.size,
+                        "networkChecked" to result.checked, "networkVerified" to result.verified,
+                        "networkPending" to result.pending, "released" to result.released,
+                        "failures" to result.errors.size, "categories" to result.categories.joinToString(","))
+                    result
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -452,10 +470,16 @@ object AppManager {
             trace?.event("launch_policy", pkg, "reason" to "Android clears force-stop when the app starts")
         } else {
             trace?.event("launch_policy", pkg, "reason" to "Unfreeze before looking for a launcher activity")
-            val result = changeFrozen(listOf(pkg), false, includeLabel = false, mode = mode, source = "launch", trace = trace)
+            val result = try {
+                changeFrozen(listOf(pkg), false, includeLabel = false, mode = mode, source = "launch", trace = trace)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw FreezeActionException(e.message ?: app.getString(R.string.permission_denied), e)
+            }
             if (pkg in result.missing || pkg in result.notInstalled || pkg in result.retainedSettings)
                 throw PackageManager.NameNotFoundException(app.getString(R.string.app_not_installed))
-            if (pkg in result.failed) throw IllegalStateException(resultMessage(result, false))
+            if (pkg in result.failed) throw FreezeActionException(resultMessage(result, false))
             thawed = pkg in result.changed
             if (thawed) onUnfrozen(1)
         }

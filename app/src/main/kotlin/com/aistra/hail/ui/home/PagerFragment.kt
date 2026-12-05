@@ -47,9 +47,8 @@ import com.aistra.hail.databinding.FragmentPagerBinding
 import com.aistra.hail.extensions.*
 import com.aistra.hail.ui.main.MainFragment
 import com.aistra.hail.ui.main.MainActivity
-import com.aistra.hail.ui.failureDetails
 import com.aistra.hail.ui.showActionFeedback
-import com.aistra.hail.ui.FreezeFeedback
+import com.aistra.hail.app.FreezeActionException
 import com.aistra.hail.ui.theme.AppTheme
 import com.aistra.hail.utils.*
 import com.aistra.hail.work.HWork
@@ -658,9 +657,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         binding.root.showActionFeedback(null)
         viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val target = AppManager.prepareLaunch(packageName, mode, trace, onUnfrozen = { count ->
-                    _binding?.root?.takeIf { isResumed }?.let { FreezeFeedback.showUnfrozen(count, it) }
-                })
+                val target = AppManager.prepareLaunch(packageName, mode, trace)
                 if (!isResumed) {
                     trace?.skipped(packageName, "Home is no longer in the foreground")
                     return@launch
@@ -672,6 +669,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: FreezeActionException) {
+                trace?.error("unfreeze_request_failed", packageName, e)
             } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
                 trace?.event("launch_unavailable", packageName, "reason" to "No current-user installation evidence")
                 _binding?.root?.showActionFeedback(getString(R.string.unavailable_app_inline))
@@ -694,30 +693,21 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         val trace = DecisionLog.change(source, frozen, mode, list.singleOrNull()?.packageName)
         val targets = list.map { it.packageName to (skipWhitelisted && it.whitelisted) }
         val packages = targets.filterNot { it.second }.map { it.first }
+        binding.root.showActionFeedback(null)
         if (mode == HailData.MODE_DEFAULT) {
             targets.filter { it.second }.forEach { trace?.skipped(it.first, "Whitelisted for this action") }
             trace?.skipped(packages.singleOrNull(), "Idle mode requires package controls or Android Settings")
-            if (frozen) {
-                binding.root.showActionFeedback(null)
-                FreezeFeedback.show(0, binding.root)
-            } else binding.root.showActionFeedback(getString(R.string.msg_guide))
             return
         }
-        val origin = binding
         val host = activity
         val request = HomeActionGate.Request(packages.toSet(), frozen, mode, HPackages.myUserId, removeAfter)
         val job = host.homeActions.launch(host.lifecycleScope, request) {
             targets.filter { it.second }.forEach { trace?.skipped(it.first, "Whitelisted for this action") }
-            origin.root.showActionFeedback(null)
             try {
                 if (mode == HailData.MODE_SHIZUKU_HIDE && withContext(Dispatchers.IO) {
                     runCatching { !HShizuku.isRoot }.getOrDefault(false)
                 }) {
                     trace?.skipped(null, "ADB-backed Shizuku cannot hide packages")
-                    if (_binding === origin) {
-                        if (frozen && isResumed) FreezeFeedback.show(0, origin.root)
-                        else if (!frozen) origin.root.showActionFeedback(getString(R.string.shizuku_hide_adb))
-                    }
                     return@launch
                 }
                 val result = AppManager.changeFrozen(packages, frozen, includeLabel = false, mode = mode, source = source, trace = trace)
@@ -728,26 +718,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                         HailData.saveApps()
                     }
                 }
-                if (_binding === origin) {
-                    // Freeze completion is count-only, even when automatic firewall readback fails.
-                    // The independent firewall failure remains in DecisionLog and package status controls.
-                    origin.root.showActionFeedback(if (frozen) null else result.failureDetails(false))
-                    if (isResumed) {
-                        if (frozen) FreezeFeedback.show(result, origin.root)
-                        else FreezeFeedback.showUnfrozen(result, origin.root)
-                    }
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 trace?.error("action_failed", packages.singleOrNull(), e)
-                if (_binding === origin) {
-                    if (isResumed) {
-                        if (frozen) FreezeFeedback.show(0, origin.root)
-                        else FreezeFeedback.showUnfrozen(0, origin.root)
-                    }
-                    if (!frozen) origin.root.showActionFeedback(e.localizedMessage ?: host.getString(R.string.permission_denied))
-                }
             }
         }
         if (job == null) trace?.event("action_joined", null, "packages" to packages.distinct().size,

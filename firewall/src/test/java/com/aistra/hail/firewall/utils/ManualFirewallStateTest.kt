@@ -64,6 +64,131 @@ class ManualFirewallStateTest {
         assertEquals(FirewallProtectionState.RECOVERING, ManualFirewallState.protection(prefs))
     }
 
+    @Test fun dynamicFocusDenyPopulatesTheManualLedgerAfterAnEmptyEnable() {
+        val prefs = MemoryPreferences()
+        prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, setOf("a", "b")).commit()
+        ManualFirewallState.recordRequest(prefs, emptySet(), emptySet(), intent = true)
+        ManualFirewallState.recordDynamicRequest(prefs, setOf("a", "b"), emptySet())
+        ManualFirewallState.recordDynamicResults(prefs, setOf("a", "b"), emptySet(), setOf("a"), emptySet(),
+            mapOf("b" to "[UID_CHAIN_READBACK]"))
+        assertEquals(setOf("a", "b"), ManualFirewallState.requestedKeys(prefs))
+        assertEquals(setOf("a"), ManualFirewallState.verifiedKeys(prefs))
+        assertEquals(setOf("b"), ManualFirewallState.pendingBlocks(prefs))
+        assertEquals(setOf("b"), ManualFirewallState.retryableKeys(prefs))
+        assertTrue(ManualFirewallState.intent(prefs))
+        assertEquals(setOf("a", "b"), prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, mutableSetOf()))
+    }
+
+    @Test fun failedDynamicRestorationDoesNotRetainOldVerifiedEvidence() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("a"), emptySet(), intent = true)
+        ManualFirewallState.recordResults(prefs, setOf("a"), emptySet(), setOf("a"), emptySet())
+        ManualFirewallState.recordDynamicRequest(prefs, setOf("a"), emptySet())
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        ManualFirewallState.recordDynamicResults(prefs, setOf("a"), emptySet(), emptySet(), emptySet(),
+            mapOf("a" to "[UID_RULE_CONFLICT]"))
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        assertEquals(setOf("a"), ManualFirewallState.pendingBlocks(prefs))
+        assertTrue(ManualFirewallState.retryableKeys(prefs).isEmpty())
+    }
+
+    @Test fun liveInvalidationPreservesIntentAndDoesNotAuthorizeForeignRuleRetries() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("a", "b"), emptySet(), intent = true)
+        ManualFirewallState.recordResults(prefs, setOf("a", "b"), emptySet(), setOf("a", "b"), emptySet())
+        ManualFirewallState.invalidateVerification(prefs, setOf("a", "not.claimed"))
+        assertEquals(setOf("a", "b"), ManualFirewallState.requestedKeys(prefs))
+        assertEquals(setOf("b"), ManualFirewallState.verifiedKeys(prefs))
+        assertEquals(setOf("a"), ManualFirewallState.pendingBlocks(prefs))
+        assertTrue(ManualFirewallState.retryableKeys(prefs).isEmpty())
+        assertTrue(ManualFirewallState.intent(prefs))
+    }
+
+    @Test fun dynamicRestorationCannotSkipAnUnfinishedScopeMigration() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordScopeRequest(prefs, "a", MainActivity.KEY_MOBILE_ONLY_APPS, setOf("a"))
+        assertThrows(IllegalStateException::class.java) {
+            ManualFirewallState.recordDynamicRequest(prefs, setOf("a"), emptySet())
+        }
+        assertEquals(setOf("a"), ManualFirewallState.pendingScopes(prefs))
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+    }
+
+    @Test fun successfulDynamicRecoveryClearsItsKnownFailureCount() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("a"), emptySet(), intent = true)
+        ManualFirewallState.recordRetryability(prefs, mapOf("a" to "[UID_BATCH_READBACK]"))
+        ManualFirewallState.recordDynamicRequest(prefs, setOf("a"), emptySet())
+        ManualFirewallState.recordDynamicResults(prefs, setOf("a"), emptySet(), setOf("a"), emptySet(), emptyMap())
+        assertEquals(0, prefs.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+        assertFalse(ManualFirewallState.hasPending(prefs))
+        assertEquals(FirewallProtectionState.PROTECTED, ManualFirewallState.protection(prefs))
+    }
+
+    @Test fun dynamicRecoveryPreservesOtherTargetsGlobalFailuresAndUnknownLegacyCount() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("a", "b"), emptySet(), intent = true)
+        ManualFirewallState.recordRetryability(prefs, mapOf("a" to "[UID_BATCH_READBACK]",
+            "b" to "[UID_BATCH_READBACK]", "_watcher" to "[BACKEND_NOT_READY]"))
+        ManualFirewallState.recordDynamicResults(prefs, setOf("a"), emptySet(), setOf("a"), emptySet(), emptyMap())
+        assertEquals(2, prefs.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+        ManualFirewallState.recordDynamicResults(prefs, setOf("b"), emptySet(), setOf("b"), emptySet(), emptyMap())
+        assertEquals(1, prefs.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+        assertEquals(FirewallProtectionState.PARTIAL, ManualFirewallState.protection(prefs))
+
+        val legacy = MemoryPreferences()
+        ManualFirewallState.recordRequest(legacy, setOf("a"), emptySet(), intent = true)
+        legacy.edit().putInt(ManualFirewallState.KEY_FAILURE_COUNT, 2).commit()
+        ManualFirewallState.recordDynamicResults(legacy, setOf("a"), emptySet(), setOf("a"), emptySet(), emptyMap())
+        assertEquals(2, legacy.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+        assertEquals(FirewallProtectionState.PARTIAL, ManualFirewallState.protection(legacy))
+        ManualFirewallState.recordRetryability(legacy, emptyMap())
+        assertEquals(FirewallProtectionState.PROTECTED, ManualFirewallState.protection(legacy))
+    }
+
+    @Test fun freshAutomaticObservationCompletesOnlyExactEligibleManualClaims() {
+        val prefs = MemoryPreferences()
+        prefs.edit().putInt(ManualFirewallState.KEY_BOOT, 5).commit()
+        val requested = setOf("fresh", "unobserved.alias", "scope", "allow")
+        ManualFirewallState.recordRequest(prefs, requested, emptySet(), intent = true)
+        ManualFirewallState.recordResults(prefs, requested, emptySet(), requested, emptySet())
+        ManualFirewallState.invalidateVerification(prefs, requested)
+        ManualFirewallState.recordScopeRequest(prefs, "scope", MainActivity.KEY_MOBILE_ONLY_APPS, setOf("scope"))
+        ManualFirewallState.recordRequest(prefs, emptySet(), setOf("allow"))
+        ManualFirewallState.recordRetryability(prefs, mapOf("fresh" to "[UID_BATCH_READBACK]",
+            "unobserved.alias" to "[UID_READBACK_UNAVAILABLE]", "_watcher" to "[BACKEND_NOT_READY]"))
+        ManualFirewallState.requestChain(prefs, true)
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("fresh", "scope", "allow", "automatic.only"))
+        assertEquals(setOf("fresh"), ManualFirewallState.verifiedKeys(prefs))
+        assertEquals(setOf("unobserved.alias", "scope"), ManualFirewallState.pendingBlocks(prefs))
+        assertEquals(setOf("allow"), ManualFirewallState.pendingAllows(prefs))
+        assertEquals(setOf("scope"), ManualFirewallState.pendingScopes(prefs))
+        assertEquals(requested - "allow", ManualFirewallState.requestedKeys(prefs))
+        assertEquals("ENABLE", ManualFirewallState.pendingChain(prefs))
+        assertEquals(2, prefs.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+    }
+
+    @Test fun freshObservationRequiresLiveIntentAndMatchingKnownBootAndPreservesLegacyFailures() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("a"), emptySet(), intent = true)
+        prefs.edit().putInt(ManualFirewallState.KEY_FAILURE_COUNT, 1).commit()
+        ManualFirewallState.recordFreshVerification(prefs, -1, setOf("a"))
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("a"))
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        prefs.edit().putInt(ManualFirewallState.KEY_BOOT, 4).commit()
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("a"))
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        prefs.edit().putInt(ManualFirewallState.KEY_BOOT, 5).commit()
+        ManualFirewallState.recordIntent(prefs, false)
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("a"))
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        ManualFirewallState.recordIntent(prefs, true)
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("a"))
+        assertEquals(setOf("a"), ManualFirewallState.verifiedKeys(prefs))
+        assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+        assertEquals(1, prefs.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+    }
+
     private class MemoryPreferences : SharedPreferences {
         private val values = linkedMapOf<String, Any?>()
         val committed = mutableListOf<Map<String, Any?>>()

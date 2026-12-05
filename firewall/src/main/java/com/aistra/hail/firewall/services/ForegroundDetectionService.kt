@@ -43,6 +43,8 @@ import com.aistra.hail.firewall.firewall.ForegroundTaskProbe
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.ManualFirewallState
+import com.aistra.hail.firewall.utils.FirewallReconciler
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.ShizukuPackageResolver
 import com.aistra.hail.firewall.firewall.FirewallCommands
@@ -114,7 +116,7 @@ class ForegroundDetectionService : Service() {
         fun sync(context: Context) {
             val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
             val mode = FirewallMode.fromName(prefs.getString(MainActivity.KEY_FIREWALL_MODE, null))
-            if (prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) && mode.requiresForegroundDetection()) {
+            if (ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs) && mode.requiresForegroundDetection()) {
                 start(context)
                 return
             }
@@ -182,14 +184,14 @@ class ForegroundDetectionService : Service() {
     }
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-        if (key in setOf(MainActivity.KEY_FIREWALL_ENABLED, MainActivity.KEY_FIREWALL_MODE,
+        if (key in setOf(MainActivity.KEY_FIREWALL_ENABLED, ManualFirewallState.KEY_INTENT, MainActivity.KEY_FIREWALL_MODE,
                 MainActivity.KEY_WORKING_MODE, MainActivity.KEY_SELECTED_APPS, MainActivity.KEY_APP_MODES)) {
             recoveryRequested = true
             focusRevision.incrementAndGet()
         }
         when (key) {
-            MainActivity.KEY_FIREWALL_ENABLED -> {
-                cachedFirewallEnabled = prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
+            MainActivity.KEY_FIREWALL_ENABLED, ManualFirewallState.KEY_INTENT -> {
+                cachedFirewallEnabled = ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs)
                 reconcile.trySend(Unit)
             }
             MainActivity.KEY_FIREWALL_MODE -> {
@@ -260,7 +262,7 @@ class ForegroundDetectionService : Service() {
         super.onCreate()
         sharedPreferences = getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
 
-        cachedFirewallEnabled = sharedPreferences.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
+        cachedFirewallEnabled = ManualFirewallState.intent(sharedPreferences) && FirewallUtils.loadFirewallEnabled(sharedPreferences)
         val modeName = sharedPreferences.getString(MainActivity.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
         cachedFirewallMode = FirewallMode.fromName(modeName)
 
@@ -647,7 +649,7 @@ class ForegroundDetectionService : Service() {
     private suspend fun <T> whileIn(modes: Set<FirewallMode>, fallback: T, block: suspend () -> T): T =
         withContext(Dispatchers.IO) {
             FirewallUtils.stateLock.withLock {
-                val live = sharedPreferences.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) &&
+                val live = ManualFirewallState.intent(sharedPreferences) && FirewallUtils.loadFirewallEnabled(sharedPreferences) &&
                     FirewallUtils.firewallMode(sharedPreferences) in modes
                 if (live) block() else fallback
             }
@@ -657,14 +659,11 @@ class ForegroundDetectionService : Service() {
         whileIn(FirewallMode.entries.toSet(), false) {
             try {
                 val group = PerUidFirewall.foregroundGroup(this, packageName).ifEmpty { listOf(packageName) }
-                val mode = FirewallUtils.firewallMode(sharedPreferences)
-                val liveModes = FirewallTargets.parseAppModes(sharedPreferences.getString(MainActivity.KEY_APP_MODES, "{}"))
-                val block = group.any { it in com.aistra.hail.firewall.utils.FreezeFirewall.owners(sharedPreferences) } || group.any { key ->
-                    val policyKey = if (MultiUserApps.isEnabled(this)) key else AppKey.packageOf(key)
-                    FirewallTargets.shouldBlockOnToggle(mode, isPackageSelected(key), liveModes[policyKey] ?: 0,
-                        ScreenLockModeReceiver.isDeviceLocked(this))
-                }
+                val block = shouldRestoreDeny(group)
+                val claims = manualClaims(group)
+                beginDynamicChange(claims, block)
                 val result = execWithRetry(getShellExecutor(), FirewallCommands.networking(packageName, !block))
+                finishDynamicChange(claims.toList(), block, claims.map { result })
                 if (!result.success) {
                     Log.w(TAG, "Failed to block $packageName: ${result.stderr}")
                     protectionError(result.stderr.ifBlank { "Temporary access restoration is pending for $packageName" })
@@ -683,6 +682,8 @@ class ForegroundDetectionService : Service() {
 
                 withContext(Dispatchers.Main) { updateNotification(null) }
                 true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Log.e(TAG, "Error blocking $packageName", e)
                 protectionError(e.message ?: "Temporary access restoration is pending for $packageName")
@@ -692,7 +693,7 @@ class ForegroundDetectionService : Service() {
 
     private suspend fun revokeTemporaryAccess() {
         lastAppliedFocus = null
-        if (!sharedPreferences.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)) return
+        if (!ManualFirewallState.intent(sharedPreferences) || !FirewallUtils.loadFirewallEnabled(sharedPreferences)) return
         val pending = sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty().toMutableSet()
         lastManagedPackage?.let(pending::add)
         sharedPreferences.getString(MainActivity.KEY_SMART_FOREGROUND_APP, null)?.takeIf { it.isNotBlank() }?.let(pending::add)
@@ -702,11 +703,55 @@ class ForegroundDetectionService : Service() {
         currentForegroundPackage = null
     }
 
-    private fun recordTemporary(keys: Collection<String>) {
+    private suspend fun recordTemporary(keys: Collection<String>) {
+        val aliases = keys.flatMap { PerUidFirewall.foregroundGroup(this, it).ifEmpty { listOf(it) } }.toSet()
+        check(aliases.intersect(ManualFirewallState.pendingScopes(sharedPreferences)).isEmpty()) {
+            "A scope transition must finish before temporary access [UID_RULE_UNCERTAIN]"
+        }
+        // A lease may have been applied even if its reply is lost. Do not keep showing
+        // an old active deny while that outcome is uncertain; recovery tracks the lease.
         check(sharedPreferences.edit().putStringSet(KEY_TEMPORARY_PACKAGES,
-            sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty() + keys).commit()) {
+            sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty() + keys)
+            .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES,
+                sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()).orEmpty() - aliases).commit()) {
             "Could not record temporary firewall access"
         }
+    }
+
+    private fun shouldRestoreDeny(group: Collection<String>): Boolean {
+        val mode = FirewallUtils.firewallMode(sharedPreferences)
+        val liveModes = FirewallTargets.parseAppModes(sharedPreferences.getString(MainActivity.KEY_APP_MODES, "{}"))
+        return group.any { it in com.aistra.hail.firewall.utils.FreezeFirewall.owners(sharedPreferences) } || group.any { key ->
+            val policyKey = if (MultiUserApps.isEnabled(this)) key else AppKey.packageOf(key)
+            FirewallTargets.shouldBlockOnToggle(mode, isPackageSelected(key), liveModes[policyKey] ?: 0,
+                ScreenLockModeReceiver.isDeviceLocked(this))
+        }
+    }
+
+    private fun manualClaims(group: Collection<String>): Set<String> {
+        val known = ManualFirewallState.requestedKeys(sharedPreferences) + ManualFirewallState.verifiedKeys(sharedPreferences) +
+            ManualFirewallState.pendingBlocks(sharedPreferences) + ManualFirewallState.pendingAllows(sharedPreferences)
+        return group.filterTo(linkedSetOf()) { isPackageSelected(it) || it in known }
+    }
+
+    private fun beginDynamicChange(keys: Set<String>, block: Boolean) {
+        if (keys.isEmpty()) return
+        ManualFirewallState.recordBoot(this, sharedPreferences)
+        ManualFirewallState.recordDynamicRequest(sharedPreferences, if (block) keys else emptySet(), if (block) emptySet() else keys)
+    }
+
+    private fun finishDynamicChange(keys: List<String>, block: Boolean, results: List<com.aistra.hail.firewall.shell.ShellResult>) {
+        if (keys.isEmpty()) return
+        val verified = keys.filterIndexed { index, _ -> results.getOrNull(index)?.isEffectivelySuccess == true }.toSet()
+        val errors = keys.mapIndexedNotNull { index, key ->
+            val result = results.getOrNull(index)
+            if (key in verified) null else key to (result?.let { it.stderr.ifBlank { it.stdout }.takeIf(String::isNotBlank) }
+                ?: "Dynamic rule readback unavailable [UID_READBACK_UNAVAILABLE]")
+        }.toMap()
+        ManualFirewallState.recordDynamicResults(sharedPreferences,
+            if (block) keys.toSet() else emptySet(), if (block) emptySet() else keys.toSet(),
+            if (block) verified else emptySet(), if (block) emptySet() else verified, errors)
+        if (errors.isNotEmpty()) FirewallReconciler.request(this)
     }
 
     private suspend fun applyFocusTrackerRules(executor: ShellExecutor, isFocused: Boolean): Boolean {
@@ -717,12 +762,14 @@ class ForegroundDetectionService : Service() {
         val targets = pkgs.filterNot { it == packageName || ShizukuPackageResolver.isShizukuPackage(this, it) || it in protected }
         val results: List<com.aistra.hail.firewall.shell.ShellResult>
         if (targets.isNotEmpty()) {
+            if (!shouldEnableNetworking) beginDynamicChange(targets.toSet(), true)
             results = if (shouldEnableNetworking) {
                 recordTemporary(targets)
                 PerUidFirewall.setForegroundRules(this, targets.map { it to PerUidFirewall.RULE_DEFAULT }, currentForegroundPackage)
                     .map { com.aistra.hail.firewall.shell.ShellResult(if (it.success) 0 else 1, "", it.error) }
             } else executor.execBatch(FirewallCommands.blockAll(targets))
         } else results = emptyList()
+        if (!shouldEnableNetworking) finishDynamicChange(targets, true, results)
 
         val activePkgs = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()).orEmpty().toMutableSet()
         targets.forEachIndexed { index, key ->
@@ -820,7 +867,13 @@ class ForegroundDetectionService : Service() {
                 val executor = getShellExecutor()
                 val shouldBlockPrevious = !previousPackage.isNullOrEmpty() && previousPackage != newPackage
                 val blockResult = if (shouldBlockPrevious) {
-                    execWithRetry(executor, FirewallCommands.block(previousPackage))
+                    val group = PerUidFirewall.foregroundGroup(this, checkNotNull(previousPackage)).ifEmpty { listOf(checkNotNull(previousPackage)) }
+                    val block = shouldRestoreDeny(group)
+                    val claims = manualClaims(group)
+                    beginDynamicChange(claims, block)
+                    execWithRetry(executor, FirewallCommands.networking(previousPackage, !block)).also { result ->
+                        finishDynamicChange(claims.toList(), block, claims.map { result })
+                    }
                 } else {
                     null
                 }
@@ -848,7 +901,9 @@ class ForegroundDetectionService : Service() {
 
                 val currentActive = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet())?.toMutableSet() ?: mutableSetOf()
                 if (blockOk && shouldBlockPrevious) {
-                    currentActive.add(previousPackage!!)
+                    val group = PerUidFirewall.foregroundGroup(this, checkNotNull(previousPackage)).ifEmpty { listOf(checkNotNull(previousPackage)) }
+                    if (shouldRestoreDeny(group)) currentActive.addAll(manualClaims(group))
+                    else currentActive.removeAll(group.toSet())
                 }
                 if (allowOk) {
                     currentActive.removeAll(PerUidFirewall.foregroundGroup(this, newPackage).toSet())

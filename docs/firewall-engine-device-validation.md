@@ -1,13 +1,17 @@
 # Firewall engine device validation
 
-The `verify` CI job runs the actual firewall backend and socket fixtures on Android 16 (API 36), using shell-backed Shizuku. Its existing network tests verify that packets stop while an unfrozen app keeps running, temporary access expires, foreground access ends when the app leaves the screen, and unrelated firewall ownership survives cleanup. The engine acceptance checker additionally requires all four cases below to finish exactly once and pass. Missing, skipped, failed, or duplicated completion records fail the gate.
+The `verify` CI job runs the actual firewall backend and socket fixtures on Android 16 (API 36), using shell-backed Shizuku. Its existing network tests verify that packets stop while an unfrozen app keeps running, temporary access expires, foreground access ends when the app leaves the screen, and unrelated firewall ownership survives cleanup. The engine acceptance checker's default CI profile additionally requires all eight cases below to finish exactly once and pass. Missing, skipped, failed, or duplicated completion records fail the gate.
 
-| Acceptance case | Evidence |
-| --- | --- |
-| Partial activation | A real installed UID is denied while an unresolved selected package remains selected, requested, and pending. Only the installed app is verified. |
-| Pending reconciliation | A deliberately staged lost completion record is recovered through the live backend. Retrying one rule preserves another verified deny. Pending allow and deny counts clear only after readback succeeds. |
-| Watcher stream recovery | Stopping the actual foreground subscription causes the running service to start another subscription. The replacement observes the visible app and restores its deny after it leaves the foreground. |
-| Automatic and manual ownership | Freezing and thawing preserve an independently requested manual rule; manual disable preserves an automatic rule; explicitly removed automatic protection stays removed. |
+| Acceptance case | Evidence | Runs in |
+| --- | --- | --- |
+| Partial activation | A real installed UID is denied while an unresolved selected package remains selected, requested, and pending. Only the installed app is verified. | CI and physical session |
+| Pending reconciliation | A deliberately staged lost completion record is recovered through the live backend. Retrying one rule preserves another verified deny. Pending allow and deny counts clear only after readback succeeds. | CI and physical session |
+| Watcher stream recovery | Stopping the actual foreground subscription causes the running service to start another subscription. The replacement observes the visible app and restores its deny after it leaves the foreground. | CI and physical session |
+| Automatic and manual ownership | Freezing and thawing preserve an independently requested manual rule; manual disable preserves an automatic rule; explicitly removed automatic protection stays removed. | CI and physical session |
+| Foreground verification ledger | A dynamic Focus Tracker deny enters the requested and verified ledger. A temporary foreground allow removes the active badge, and leaving Hail restores the real deny and its verification. | CI and physical session |
+| External rule drift | An external writer clears a fixture UID rule after successful verification. Reconciliation invalidates the old badge, preserves the ownership record, reports a conflict, and does not overwrite the external change. | CI and physical session |
+| Disabled shared chain | After direct shared-chain fault injection, reconciliation enables the chain while reading back unchanged UID rules without replaying their writes. | Disposable CI emulator only |
+| Unknown package state and explicit release | Unreadable package metadata invalidates verified status without acquiring a new deny. A durably recorded explicit release still removes the owned fixture rule. | CI and physical session |
 
 The pending-record setup is fault injection at the durable policy boundary. It does not claim to reproduce a particular OEM readback failure. The stream test disconnects the foreground subscription; it does not kill the Shizuku server. Separate unit and journal tests exercise bounded readback retries, malformed or delayed observations, interruption, and ownership rules.
 
@@ -15,7 +19,9 @@ The pending-record setup is fault injection at the durable policy boundary. It d
 
 **The ASUS device that produced the diagnostic has not been tested in this development environment.** No physical Android device or local emulator is attached here. CI evidence from an Android 16 emulator is not evidence of ASUS firmware compatibility. Run the opt-in procedure below on the affected device, and attach the generated results before claiming that its original `READBACK_FAILED` issue is resolved.
 
-The physical runner executes four live UID-policy acceptance cases. It does **not** certify physical packet blocking, reboot recovery, actual Shizuku server death, or work-profile behavior. Those require the manual checks below. The generated JSON reports label these limits explicitly.
+The physical runner executes seven live UID-policy acceptance cases and requires every one to complete exactly once and pass. It deliberately does not invoke `automaticReconcileRepairsDisabledChainWithoutReplayingUidWrites`: that test directly disables a shared Android firewall chain and is restricted to the disposable CI emulator, because doing so could affect another firewall's real-device rules. The physical runner never labels a device as a CI fixture or broadens the permission to modify the two fixture UIDs. Its `engine-results.json` identifies the `physical-device` profile and records the excluded case and reason under `notRunCases`; seven passing cases do not mean the eighth ran.
+
+The physical runner does **not** certify physical packet blocking, reboot recovery, actual Shizuku server death, or work-profile behavior. Those require the manual checks below. The generated JSON reports label these limits explicitly.
 
 ## Set up a dedicated test session
 
@@ -82,4 +88,4 @@ bash .github/scripts/test-firewall-engine.sh \
   --report app/build/outputs/androidTest-results/connected/fixtures/firewall-engine
 ```
 
-This checks the already executed tests instead of running them twice. The resulting report is included in the existing `android-test-report` artifact. There is no additional job name: `verify` remains the required release gate, and all earlier CI gates remain in place.
+This uses the default eight-case CI profile and checks the already executed tests instead of running them twice. Only the explicit physical-device runner selects the seven-case `physical-device` profile; a seven-case log cannot pass the default CI checker. The resulting report is included in the existing `android-test-report` artifact. There is no additional job name: `verify` remains the required release gate, and all earlier CI gates remain in place.

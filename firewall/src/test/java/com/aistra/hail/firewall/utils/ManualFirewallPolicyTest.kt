@@ -92,4 +92,13 @@ class ManualFirewallPolicyTest {
         assertFalse(FirewallScopePolicy.isIsolated(emptySet(), setOf("app.a"), setOf("app.a")))
         assertTrue(FirewallScopePolicy.isIsolated(setOf("app.a"), setOf("app.a"), setOf("app.a", "10:app.a")))
     }
+    @Test fun invalidationRequeuesOnlyCurrentDenyRequestsWithoutCancellingAllows() {
+        val state = ManualFirewallPolicy(requested = setOf("a", "b"), verified = setOf("a", "b"), pendingAllows = setOf("old"))
+        val invalidated = state.invalidate(setOf("a", "old", "foreign"))
+        assertEquals(setOf("a", "b"), invalidated.requested)
+        assertEquals(setOf("b"), invalidated.verified)
+        assertEquals(setOf("a"), invalidated.pendingBlocks)
+        assertEquals(setOf("old"), invalidated.pendingAllows)
+    }
+
 }

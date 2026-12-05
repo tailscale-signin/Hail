@@ -40,11 +40,10 @@ import androidx.compose.ui.res.stringResource
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
 import com.aistra.hail.app.AppManager
+import com.aistra.hail.app.FreezeActionException
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
 import com.aistra.hail.ui.theme.AppTheme
-import com.aistra.hail.ui.failureDetails
-import com.aistra.hail.ui.FreezeFeedback
 import com.aistra.hail.utils.*
 import com.aistra.hail.work.HWork.setAutoFreeze
 
@@ -54,10 +53,8 @@ class InternalActionActivity : ApiActivity()
 open class ApiActivity : FragmentActivity() {
     private val unlock = DeviceUnlock(this)
     private var requestSource = "api"
-    private var unfreezeFeedbackSource = "api"
     private var actionJob: Job? = null
     private var lastRequest = 0L
-    private var partialFailure: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         window.protectContent()
@@ -80,19 +77,12 @@ open class ApiActivity : FragmentActivity() {
             !internal -> if (request.action == Intent.ACTION_VIEW) "hail_link" else "api"
             else -> request.getStringExtra(HailApi.EXTRA_ORIGIN) ?: "hail"
         }
-        // Old launcher pins can target the public API Activity. This origin is used only to
-        // suppress optional feedback; it never bypasses external consent or authorization.
-        unfreezeFeedbackSource = when (request.getStringExtra(HailApi.EXTRA_ORIGIN)) {
-            HailApi.WIDGET -> HailApi.WIDGET
-            HailApi.SHORTCUT -> HailApi.SHORTCUT
-            else -> requestSource
-        }
         try {
-            partialFailure = null
             setContent { }
             val action = HailApi.parse(request)
             setIntent(action)
-            if (!internal && action.action != Intent.ACTION_SHOW_APP_INFO && !confirm(action)) return@enqueue true
+            if (!internal && action.action != Intent.ACTION_SHOW_APP_INFO &&
+                action.action != HailApi.ACTION_FREEZE_AUTO && !confirm(action)) return@enqueue true
             if (!unlocked()) return@enqueue true
             handleAction(action.action)
         } catch (e: Exception) {
@@ -126,6 +116,9 @@ open class ApiActivity : FragmentActivity() {
                 if (action() && number == lastRequest) finish()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: FreezeActionException) {
+                DecisionLog.change(requestSource, false)?.error("unfreeze_request_failed", null, e)
+                if (number == lastRequest) finish()
             } catch (e: Exception) {
                 if (number == lastRequest) setErrorContent(e)
             }
@@ -143,24 +136,20 @@ open class ApiActivity : FragmentActivity() {
             }
 
             HailApi.ACTION_LAUNCH -> launchApp(requirePackage(), intent.getStringExtra(HailData.KEY_TAG))
-            HailApi.ACTION_FREEZE -> freezeWithFeedback { setAppFrozen(requirePackage(), true) }
-            HailApi.ACTION_UNFREEZE -> setAppFrozen(requirePackage(), false)
-            HailApi.ACTION_FREEZE_TAG -> freezeWithFeedback {
+            HailApi.ACTION_FREEZE -> changeQuietly(true) { setAppFrozen(requirePackage(), true) }
+            HailApi.ACTION_UNFREEZE -> changeQuietly(false) { setAppFrozen(requirePackage(), false) }
+            HailApi.ACTION_FREEZE_TAG -> changeQuietly(true) {
                 setListFrozen(true, tagId = requireTagId, skipWhitelisted = true)
             }
-            HailApi.ACTION_UNFREEZE_TAG -> setListFrozen(false, tagId = requireTagId)
+            HailApi.ACTION_UNFREEZE_TAG -> changeQuietly(false) { setListFrozen(false, tagId = requireTagId) }
 
-            HailApi.ACTION_FREEZE_ALL -> freezeWithFeedback { setListFrozen(true) }
-            HailApi.ACTION_UNFREEZE_ALL -> setListFrozen(false)
-            HailApi.ACTION_FREEZE_NON_WHITELISTED -> freezeWithFeedback { setListFrozen(true, skipWhitelisted = true) }
-            HailApi.ACTION_FREEZE_AUTO -> freezeWithFeedback { setAutoFreeze(false, requestSource) }
+            HailApi.ACTION_FREEZE_ALL -> changeQuietly(true) { setListFrozen(true) }
+            HailApi.ACTION_UNFREEZE_ALL -> changeQuietly(false) { setListFrozen(false) }
+            HailApi.ACTION_FREEZE_NON_WHITELISTED -> changeQuietly(true) { setListFrozen(true, skipWhitelisted = true) }
+            HailApi.ACTION_FREEZE_AUTO -> changeQuietly(true) { setAutoFreeze(false, requestSource) }
             HailApi.ACTION_LOCK -> lockScreen(false)
             HailApi.ACTION_LOCK_FREEZE -> lockScreen(true)
             else -> throw IllegalArgumentException("Unknown action:\n$action")
-        }
-        partialFailure?.let {
-            setErrorContent(IllegalStateException(it))
-            return false
         }
         return true
     }
@@ -187,14 +176,14 @@ open class ApiActivity : FragmentActivity() {
             ClickableItem(
                 icon = Icons.Rounded.AcUnit, title = R.string.action_freeze
             ) {
-                freezeWithFeedback {
+                changeQuietly(true) {
                     if (!HailData.isChecked(pkg)) HailData.addCheckedApp(pkg)
                     setAppFrozen(pkg, true)
                 }
             }
             ClickableItem(
                 icon = Icons.Rounded.BrightnessLow, title = R.string.action_unfreeze
-            ) { setAppFrozen(pkg, false) }
+            ) { changeQuietly(false) { setAppFrozen(pkg, false) } }
         }
     }
 
@@ -238,17 +227,13 @@ open class ApiActivity : FragmentActivity() {
     private suspend fun launchApp(pkg: String, tagName: String? = null) {
         val mode = HailData.workingMode
         val trace = DecisionLog.begin(requestSource, "launch", mode, pkg)
-        var thawedCount = 0
-        val target = AppManager.prepareLaunch(pkg, mode, trace, onUnfrozen = { count ->
-            thawedCount += count
-        }) {
+        val target = AppManager.prepareLaunch(pkg, mode, trace) {
             if (tagName != null) {
                 val tagId = HailData.tags.find { it.first == tagName }?.second
                     ?: throw IllegalStateException("Tag unavailable:\n$tagName")
-                thawedCount += setListFrozen(false, tagId = tagId, trace = trace, showUnfreezeFeedback = false)
+                changeQuietly(false) { setListFrozen(false, tagId = tagId, trace = trace) }
             }
         } ?: return
-        FreezeFeedback.showUnfrozen(thawedCount, source = unfreezeFeedbackSource)
         try {
             startActivity(target)
             trace?.event("activity_started", pkg)
@@ -269,21 +254,13 @@ open class ApiActivity : FragmentActivity() {
             trace?.skipped(pkg, "API freeze requires a package in the Hail list")
             throw SecurityException("Package not checked")
         }
-        val result = AppManager.changeFrozen(listOf(pkg), frozen, includeLabel = false, source = requestSource, trace = trace)
-        if (frozen) {
-            FreezeFeedback.show(result)
-            return
-        }
-        if (pkg in result.missing || (!frozen && pkg in result.notInstalled)) throw NameNotFoundException(getString(R.string.app_not_installed))
-        if (!result.reachedTarget(pkg, frozen)) throw IllegalStateException(result.failureDetails(frozen) ?: AppManager.resultMessage(result, frozen))
-        FreezeFeedback.showUnfrozen(result, source = unfreezeFeedbackSource)
+        AppManager.changeFrozen(listOf(pkg), frozen, includeLabel = false, source = requestSource, trace = trace)
     }
 
     private suspend fun setListFrozen(
         frozen: Boolean, tagId: Int? = null, skipWhitelisted: Boolean = false,
-        trace: DecisionTrace? = DecisionLog.change(requestSource, frozen),
-        showUnfreezeFeedback: Boolean = true
-    ): Int {
+        trace: DecisionTrace? = DecisionLog.change(requestSource, frozen)
+    ) {
         val packages = HailData.checkedList.mapNotNull {
             val reason = when {
                 tagId != null && tagId !in it.tagIdList -> "Outside the requested tag"
@@ -295,34 +272,22 @@ open class ApiActivity : FragmentActivity() {
                 null
             }
         }
-        val result = AppManager.changeFrozen(packages, frozen, includeLabel = false, source = requestSource, trace = trace)
-        if (frozen) {
-            FreezeFeedback.show(result)
-            return 0
-        }
-        if (showUnfreezeFeedback) FreezeFeedback.showUnfrozen(result, source = unfreezeFeedbackSource)
-        result.failureDetails(frozen)?.let {
-            if (result.failed.isNotEmpty() && result.changed.isEmpty()) throw IllegalStateException(it)
-            // A partially failed tag action must not prevent the requested launch or screen lock.
-            partialFailure = listOfNotNull(partialFailure, it).joinToString("\n\n")
-        }
-        return result.newlyUnfrozenCount
+        AppManager.changeFrozen(packages, frozen, includeLabel = false, source = requestSource, trace = trace)
     }
 
-    /** Freeze failures stay in diagnostics; completion never opens a result screen. */
-    private suspend fun freezeWithFeedback(action: suspend () -> Unit) {
+    /** Package-state outcomes remain in diagnostics and refreshed per-app status. */
+    private suspend fun changeQuietly(frozen: Boolean, action: suspend () -> Unit) {
         try {
             action()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            DecisionLog.change(requestSource, true)?.error("freeze_request_failed", null, e)
-            FreezeFeedback.show(0)
+            DecisionLog.change(requestSource, frozen)?.error("package_change_request_failed", null, e)
         }
     }
 
     private suspend fun lockScreen(freezeAll: Boolean) {
-        if (freezeAll) freezeWithFeedback { setListFrozen(true) }
+        if (freezeAll) changeQuietly(true) { setListFrozen(true) }
         if (!withContext(Dispatchers.IO) { AppManager.lockScreen }) throw IllegalStateException(getString(R.string.permission_denied))
     }
 }

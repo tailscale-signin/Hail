@@ -22,6 +22,7 @@ object ManualFirewallState {
     const val KEY_LAST_REPORT = "manual_firewall_diagnostic_v2"
     const val KEY_PENDING_CHAIN = "manual_firewall_pending_chain_v2"
     const val KEY_FAILURE_COUNT = "manual_firewall_failure_count_v2"
+    private const val KEY_FAILURE_KEYS = "manual_firewall_failure_keys_v2"
     const val KEY_PENDING_SCOPES = "manual_firewall_pending_scopes_v2"
     private const val KEY_IN_FLIGHT = "manual_firewall_in_flight_v2"
     private const val KEY_CHAIN_IN_FLIGHT = "manual_firewall_chain_in_flight_v2"
@@ -91,6 +92,55 @@ object ManualFirewallState {
         }
     }
 
+    /** A failed live observation invalidates evidence without acquiring or releasing a rule. */
+    fun invalidateVerification(prefs: SharedPreferences, targets: Set<String>) {
+        if (targets.isEmpty()) return
+        check(write(prefs, policy(prefs).invalidate(targets))
+            .putStringSet(KEY_RETRYABLE, retryableKeys(prefs) - targets).commit()) {
+            "Could not invalidate stale firewall verification [POLICY_STORE_FAILED]"
+        }
+    }
+
+    /** A fresh exact-key observation may complete an existing claim, never create policy. */
+    internal fun recordFreshVerification(prefs: SharedPreferences, currentBoot: Int, freshKeys: Set<String>) {
+        if (!intent(prefs) || currentBoot < 0 || prefs.getInt(KEY_BOOT, -1) != currentBoot) return
+        val verified = freshKeys.intersect(requestedKeys(prefs)) - pendingAllows(prefs) - pendingScopes(prefs)
+        if (verified.isEmpty()) return
+        recordDynamicResults(prefs, verified, emptySet(), verified, emptySet(), emptyMap())
+    }
+
+    fun recordDynamicRequest(prefs: SharedPreferences, blocks: Set<String>, allows: Set<String>) {
+        check((blocks + allows).intersect(pendingScopes(prefs)).isEmpty()) {
+            "A scope transition still requires verified restoration [UID_RULE_UNCERTAIN]"
+        }
+        recordRequest(prefs, blocks, allows)
+    }
+
+    /** Foreground restoration/focus changes share the durable ledger used by manual operations. */
+    fun recordDynamicResults(prefs: SharedPreferences, blocks: Set<String>, allows: Set<String>,
+        verifiedBlocks: Set<String>, verifiedAllows: Set<String>, errors: Map<String, String>) {
+        require(verifiedBlocks.all { it in blocks } && verifiedAllows.all { it in allows })
+        val targets = blocks + allows
+        check(targets.intersect(pendingScopes(prefs)).isEmpty()) {
+            "A dynamic update cannot complete a pending scope transition [UID_RULE_UNCERTAIN]"
+        }
+        val next = policy(prefs).complete(verifiedBlocks, verifiedAllows)
+        val retry = errors.filter { (key, error) -> key in targets && FirewallRetryPolicy.mayRetry(listOf(error)) }.keys
+        val previousFailures = keys(prefs, KEY_FAILURE_KEYS)
+        // Older versions retained only an aggregate. Preserve that unknown portion until
+        // a complete operation supplies classified results; a scoped success cannot clear it.
+        val unknownFailures = (prefs.getInt(KEY_FAILURE_COUNT, 0) - previousFailures.size).coerceAtLeast(0)
+        val remainingFailures = previousFailures - verifiedBlocks - verifiedAllows + errors.keys.intersect(targets)
+        check(write(prefs, next)
+            .putStringSet(KEY_PENDING_SCOPES, pendingScopes(prefs) - verifiedBlocks - verifiedAllows)
+            .putStringSet(KEY_RETRYABLE, (retryableKeys(prefs) - targets) + retry.intersect(next.pendingBlocks + next.pendingAllows))
+            .putStringSet(KEY_FAILURE_KEYS, remainingFailures)
+            .putInt(KEY_FAILURE_COUNT, unknownFailures + remainingFailures.size)
+            .putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) - targets).commit()) {
+            "Could not persist dynamic firewall verification [POLICY_STORE_FAILED]"
+        }
+    }
+
     fun recordIntent(prefs: SharedPreferences, enabled: Boolean) {
         check(prefs.edit().putBoolean(KEY_INTENT, enabled).commit()) { "Could not persist firewall intent [POLICY_STORE_FAILED]" }
     }
@@ -106,6 +156,7 @@ object ManualFirewallState {
             if (FirewallRetryPolicy.mayRetry(failures)) next.add(key) else next.remove(key)
         }
         check(prefs.edit().putStringSet(KEY_RETRYABLE, next).putInt(KEY_FAILURE_COUNT, errors.size)
+            .putStringSet(KEY_FAILURE_KEYS, errors.keys)
             .remove(KEY_IN_FLIGHT).remove(KEY_CHAIN_IN_FLIGHT).commit()) {
             "Could not persist firewall retry state [POLICY_STORE_FAILED]"
         }
@@ -158,6 +209,7 @@ object ManualFirewallState {
             .putStringSet(KEY_PENDING_ALLOWS, emptySet()).putStringSet(KEY_PENDING_SCOPES, emptySet())
             .putStringSet(KEY_RETRYABLE, if (resume) requested + "_chain3" else emptySet())
             .putString(KEY_PENDING_CHAIN, if (resume) "ENABLE" else "").putInt(KEY_FAILURE_COUNT, 0)
+            .remove(KEY_FAILURE_KEYS)
             .commit()) { "Could not persist reboot reconciliation [POLICY_STORE_FAILED]" }
     }
 
