@@ -75,6 +75,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     private var queryJob: Job? = null
     private var metadata: AppMetadataRepository.Snapshot? = null
     private var metadataRefreshRequested = true
+    private var forceRefreshRequested = false
     private var rolesRefreshRequested = false
     private var baseRows: Pair<Pair<AppMetadataRepository.Snapshot, List<HomeRow>>, List<HomeRow>>? = null
     private var lastLoggedView: Pair<String, String>? = null
@@ -134,8 +135,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                launch { AppManager.changes.collect { if (operations == 0) updateCurrentList() } }
-                launch { AppMetadataRepository.invalidations.collect { if (operations == 0) updateCurrentList() } }
+                AppMetadataRepository.invalidations.collect { if (operations == 0) updateCurrentList() }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -176,6 +176,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
 
     private fun updateCurrentList(refreshMetadata: Boolean = true, forceRefresh: Boolean = false, refreshRoles: Boolean = false) {
         metadataRefreshRequested = metadataRefreshRequested || refreshMetadata || forceRefresh || refreshRoles
+        forceRefreshRequested = forceRefreshRequested || forceRefresh
         rolesRefreshRequested = rolesRefreshRequested || refreshRoles
         listJob?.cancel()
         val search = AppSearchIndex.Query(query, HailData.fuzzySearch, HailData.nineKeySearch)
@@ -185,17 +186,24 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         val members = HailData.checkedList.filter { query.isNotEmpty() || id in it.tagIdList }.map {
             HomeRow(it, null, "", AppInfo.State.NOT_FOUND, it.pinned, it.whitelisted, false, gray, font)
         }
+        val trace = DecisionLog.begin("home", "refresh", HailData.workingMode)
+        val loggingView = trace?.let { it.session to HailData.workingMode }
+        trace?.event("refresh_started", null, "resumed" to isResumed,
+            "refreshMetadata" to metadataRefreshRequested, "forceRefresh" to forceRefreshRequested)
         listJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val source = if (metadataRefreshRequested || metadata == null)
-                    AppMetadataRepository.snapshot(forceRefresh, refreshRoles = rolesRefreshRequested)
+                    AppMetadataRepository.snapshot(forceRefreshRequested, refreshRoles = rolesRefreshRequested)
                     else requireNotNull(metadata)
                 metadata = source
                 metadataRefreshRequested = false
+                forceRefreshRequested = false
                 rolesRefreshRequested = false
+                trace?.event("metadata_ready", null, "entries" to source.entries.size)
                 val baseKey = source to members
-                val ordered = baseRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.Default) {
+                val ordered = baseRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.IO) {
                     val collator = Collator.getInstance()
+                    // Only Home's members resolve labels/risks; the shared inventory stays lazy.
                     members.map { row ->
                         ensureActive()
                         val entry = source.entries[row.info.packageName]
@@ -216,8 +224,6 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                             iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))
                     }
                 }
-                val trace = DecisionLog.begin("home", "refresh", source.key.mode)
-                val loggingView = trace?.let { it.session to source.key.mode }
                 val previous = if (trace != null && lastLoggedView == loggingView)
                     pagerAdapter.currentList.associate { it.info.packageName to it.state } else emptyMap()
                 rows.forEach { row ->
@@ -233,16 +239,23 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                             })
                     }
                 }
-                lastLoggedView = loggingView
-                trace?.event("list_displayed", null, "managedInView" to members.size, "visible" to rows.size,
+                trace?.event("list_prepared", null, "managedInView" to members.size, "visible" to rows.size,
                     "unavailable" to rows.count { it.state == AppInfo.State.NOT_FOUND },
                     "notInstalled" to rows.count { it.state == AppInfo.State.NOT_INSTALLED })
                 binding.empty.isVisible = rows.isEmpty()
-                showSelection(rows)
+                showSelection(rows) {
+                    lastLoggedView = loggingView
+                    // AsyncListDiffer may skip an obsolete list. Time only a list it actually committed.
+                    trace?.event("list_displayed", null, "managedInView" to members.size, "visible" to rows.size,
+                        "unavailable" to rows.count { it.state == AppInfo.State.NOT_FOUND },
+                        "notInstalled" to rows.count { it.state == AppInfo.State.NOT_INSTALLED })
+                }
                 binding.refresh.isRefreshing = operations > 0
             } catch (cancelled: CancellationException) {
+                trace?.event("refresh_cancelled")
                 throw cancelled
             } catch (error: Exception) {
+                trace?.error("refresh_failed", null, error)
                 HLog.e(error)
                 _binding?.refresh?.isRefreshing = operations > 0
             }
@@ -260,12 +273,12 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }
     }
 
-    private fun showSelection(rows: List<HomeRow> = pagerAdapter.currentList) {
+    private fun showSelection(rows: List<HomeRow> = pagerAdapter.currentList, onCommitted: (() -> Unit)? = null) {
         val selected = selectedList.toHashSet()
         pagerAdapter.submitList(rows.map { row ->
             val isSelected = row.info in selected
             if (row.selected == isSelected) row else row.copy(selected = isSelected)
-        })
+        }) { onCommitted?.invoke() }
     }
 
     private fun currentApps(): List<AppInfo> {

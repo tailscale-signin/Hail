@@ -25,8 +25,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 23
         targetSdk = 37
-        versionCode = 55
-        versionName = "1.13.18"
+        versionCode = 56
+        versionName = "1.13.19"
     }
 
     buildTypes {
@@ -119,6 +119,7 @@ dependencies {
     implementation(libs.hiddenapibypass)
     compileOnly(libs.libxposed.api)
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.uiautomator)

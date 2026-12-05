@@ -22,7 +22,7 @@ class HomeSurfaceReceiver : BroadcastReceiver() {
         val metadataChanged = intent.action in setOf(Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REMOVED,
             Intent.ACTION_PACKAGE_REPLACED)
         if (pkg != null) {
-            AppMetadataRepository.invalidate(listOf(pkg), metadataChanged)
+            AppMetadataRepository.invalidate(listOf(pkg), metadataChanged, coalesce = true)
             if (metadataChanged) AppIconCache.invalidatePackage(pkg)
             MultiUserApps.invalidate()
         }

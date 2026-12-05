@@ -27,6 +27,8 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
     private var loadJob: Job? = null
     private var filterJob: Job? = null
     private var queryJob: Job? = null
+    private var forceRefreshRequested = false
+    private var rolesRefreshRequested = false
 
     fun postQuery(text: String, delayTime: Long = 150L) {
         queryJob?.cancel()
@@ -46,12 +48,16 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateAppList(forceRefresh: Boolean = false, refreshRoles: Boolean = false) {
+        forceRefreshRequested = forceRefreshRequested || forceRefresh
+        rolesRefreshRequested = rolesRefreshRequested || refreshRoles
         loadJob?.cancel()
         filterJob?.cancel()
         isRefreshing.value = true
         loadJob = viewModelScope.launch {
             try {
-                applications = AppMetadataRepository.snapshot(forceRefresh, refreshRoles)
+                applications = AppMetadataRepository.snapshot(forceRefreshRequested, rolesRefreshRequested)
+                forceRefreshRequested = false
+                rolesRefreshRequested = false
                 updateDisplayAppList()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -75,7 +81,8 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
         val gray = HailData.grayscaleIcon
         filterJob = viewModelScope.launch {
             val sorted = source.sorted(sort)
-            val filtered = withContext(Dispatchers.Default) {
+            // Date sorting need not have materialized labels yet. Resolve lazy Android metadata on IO.
+            val filtered = withContext(Dispatchers.IO) {
                 sorted.mapNotNull { entry ->
                     ensureActive()
                     if (!riskFilter.matches(entry.risk.level)) return@mapNotNull null

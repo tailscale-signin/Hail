@@ -131,7 +131,9 @@ object HShell {
                     receipt?.output?.take(350)?.takeIf(String::isNotBlank)
                         ?: "Root batch result is incomplete for $pkg; inspect state before retrying"
                 }
-                val info = HPackages.getApplicationInfoOrNull(pkg)
+                // Disable already verifies the exact override and root inventory below;
+                // its fresh stopped-flag readback is performed by PackageLookup afterwards.
+                val info = if (disable) null else HPackages.getApplicationInfoOrNull(pkg)
                 val observedSetting = if (disable) HPackages.currentEnabledSetting(pkg) else null
                 val expected = if (frozen) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                 val reached = when (mode) {

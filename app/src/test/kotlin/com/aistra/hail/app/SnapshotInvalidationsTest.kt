@@ -4,13 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SnapshotInvalidationsTest {
-    @Test fun packageChangeDuringReadCannotBeLost() {
+    @Test fun completedInventoryIsReusableWhileOnlyNewerPackageChangesRemainDirty() {
         val journal = SnapshotInvalidations()
         val reading = requireNotNull(journal.request())
         journal.invalidate(listOf("example.new"), metadataChanged = true)
         assertFalse(journal.commit(reading))
         val replacement = requireNotNull(journal.request())
-        assertTrue(replacement.full)
+        assertFalse(replacement.full)
         assertEquals(true, replacement.packages["example.new"])
         assertTrue(journal.commit(replacement))
         assertNull(journal.request())
@@ -48,5 +48,26 @@ class SnapshotInvalidationsTest {
         assertFalse(journal.commit(roles))
         assertTrue(journal.commit(requireNotNull(journal.request())))
         assertNull(journal.request())
+    }
+
+    @Test fun samePackageMetadataChangeAfterReadIsNeverConsumedByTheOlderStateRead() {
+        val journal = SnapshotInvalidations()
+        journal.commit(requireNotNull(journal.request()))
+        journal.invalidate(listOf("example.one"))
+        val reading = requireNotNull(journal.request())
+        journal.invalidate(listOf("example.one"), metadataChanged = true)
+        assertFalse(journal.commit(reading))
+        val following = requireNotNull(journal.request())
+        assertEquals(mapOf("example.one" to true), following.packages)
+        assertTrue(journal.commit(following))
+        assertNull(journal.request())
+    }
+
+    @Test fun newerFullRefreshSurvivesCompletionOfAnOlderFullRead() {
+        val journal = SnapshotInvalidations()
+        val reading = requireNotNull(journal.request())
+        journal.invalidate()
+        assertFalse(journal.commit(reading))
+        assertTrue(requireNotNull(journal.request()).full)
     }
 }
