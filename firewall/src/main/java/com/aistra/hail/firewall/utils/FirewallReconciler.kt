@@ -4,6 +4,8 @@ import android.content.Context
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.services.ForegroundDetectionService
+import com.aistra.hail.firewall.services.ScreenLockMonitorService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,7 +23,7 @@ import android.util.Log
 object FirewallReconciler {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initialized = AtomicBoolean(false)
-    private val running = AtomicBoolean(false)
+    private val gate = FirewallReconciliationGate()
 
     fun initialize(context: Context) {
         if (!initialized.compareAndSet(false, true)) return
@@ -35,6 +37,8 @@ object FirewallReconciler {
                 Log.w("FirewallReconciler", "Policy initialization could not be persisted")
                 return@launch
             }
+            ForegroundDetectionService.sync(app)
+            ScreenLockMonitorService.sync(app)
             request(app)
             FirewallShizukuConnection.states().map { it.ready to it.generation }.distinctUntilChanged().collect { (ready, _) ->
                 if (ready && WorkingMode.of(app) == WorkingMode.SHIZUKU) request(app)
@@ -44,23 +48,31 @@ object FirewallReconciler {
 
     fun request(context: Context) {
         val app = context.applicationContext
-        if (!running.compareAndSet(false, true)) return
+        if (gate.request()) runWorker(app)
+    }
+
+    private fun runWorker(app: Context) {
         scope.launch {
             val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+            var servedRevision = gate.revision()
             try {
-                for (delayMs in FirewallRetryPolicy.delaysMs) {
-                    if (!ManualFirewallState.hasPending(prefs) || ManualFirewallState.retryableKeys(prefs).isEmpty()) break
-                    delay(delayMs)
-                    if (!FirewallUtils.checkBackendReady(app, showToast = false)) break
-                    FirewallUtils.reconcileResult(app, prefs, retryableOnly = true)
-                }
+                do {
+                    servedRevision = gate.revision()
+                    for (delayMs in FirewallRetryPolicy.delaysMs) {
+                        if (!ManualFirewallState.hasPending(prefs) || ManualFirewallState.retryableKeys(prefs).isEmpty()) break
+                        delay(delayMs)
+                        if (!FirewallUtils.checkBackendReady(app, showToast = false)) break
+                        FirewallUtils.reconcileResult(app, prefs, retryableOnly = true)
+                    }
+                    // Only a new external event earns another pass; our own receipts never request one.
+                } while (gate.revision() != servedRevision)
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) {
                 // Durable pending state remains available to an explicit retry after recovery.
                 Log.w("FirewallReconciler", "Reconciliation paused; pending policy was retained")
             } finally {
                 prefs.edit().putBoolean(ManualFirewallState.KEY_RECONCILING, false).apply()
-                running.set(false)
+                if (gate.finish(servedRevision)) runWorker(app)
             }
         }
     }

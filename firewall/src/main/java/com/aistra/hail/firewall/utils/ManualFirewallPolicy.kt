@@ -53,3 +53,26 @@ internal object FirewallRetryPolicy {
         return categories.isNotEmpty() && categories.all { it in retryable }
     }
 }
+
+/** A request arriving during the worker's final handoff must start one more bounded pass. */
+internal class FirewallReconciliationGate {
+    private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val requested = java.util.concurrent.atomic.AtomicLong(0)
+
+    fun request(): Boolean {
+        requested.incrementAndGet()
+        return running.compareAndSet(false, true)
+    }
+
+    fun revision(): Long = requested.get()
+
+    fun finish(servedRevision: Long): Boolean {
+        running.set(false)
+        return requested.get() != servedRevision && running.compareAndSet(false, true)
+    }
+}
+
+internal object FirewallScopePolicy {
+    fun isIsolated(uidAliases: Set<String>, changedKeys: Set<String>, manualClaims: Set<String>): Boolean =
+        uidAliases.isNotEmpty() && (uidAliases - changedKeys).intersect(manualClaims).isEmpty()
+}

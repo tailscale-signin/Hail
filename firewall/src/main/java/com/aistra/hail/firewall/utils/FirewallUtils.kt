@@ -22,7 +22,6 @@ import com.aistra.hail.firewall.shell.RootShellExecutor
 import com.aistra.hail.firewall.shell.ShellExecutorProvider
 import com.aistra.hail.firewall.shell.ShellResult
 import com.aistra.hail.firewall.ui.MainActivity
-import com.aistra.hail.firewall.vpn.FirewallVpnService
 import com.aistra.hail.firewall.widgets.FirewallWidgetProvider
 import com.aistra.hail.firewall.widgets.ProfileWidgetProvider
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +54,7 @@ object FirewallUtils {
             val started = SystemClock.elapsedRealtime()
             val before = PerUidFirewall.helperDiagnostics(context)
             val success = try {
+                ManualFirewallState.initialize(context, prefs)
                 action(errors)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -84,7 +84,13 @@ object FirewallUtils {
                 pendingCount = pending.size, durationMs = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0),
                 helper = FirewallHelperDiagnostics.from(before, after),
                 journalRecords = journal.recordCount, journalPending = journal.pendingCount,
-                journalManual = journal.manualCount, journalAutomatic = journal.automaticCount)
+                journalManual = journal.manualCount, journalAutomatic = journal.automaticCount,
+                pendingChain = ManualFirewallState.pendingChain(prefs).isNotEmpty(),
+                pendingBlockCount = ManualFirewallState.pendingBlocks(prefs).size,
+                pendingAllowCount = ManualFirewallState.pendingAllows(prefs).size,
+                watcherRestarts = ForegroundTaskWatcher.restartCount,
+                watcherSampleAgeMs = ForegroundTaskWatcher.lastSampleAt.takeIf { it > 0 }
+                    ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) })
             prefs.edit().putString(ManualFirewallState.KEY_LAST_REPORT, receipt.diagnosticSummary()).apply()
             if (kind != FirewallOperationKind.RECONCILE && ManualFirewallState.hasPending(prefs)) FirewallReconciler.request(context)
             receipt
@@ -340,20 +346,16 @@ object FirewallUtils {
                 errors[key] = "Automatic freeze protection owns this scope"
                 return@performOperation false
             }
-            if (affected.isNotEmpty()) {
-                ManualFirewallState.recordBoot(context, prefs)
-                ManualFirewallState.recordRequest(prefs, affected, emptySet())
-                ManualFirewallState.recordScope(prefs, affected)
-            }
-            val edit = prefs.edit()
-            listOf(MainActivity.KEY_MOBILE_ONLY_APPS, MainActivity.KEY_WIFI_ONLY_APPS).forEach {
-                val keys = prefs.getStringSet(it, emptySet()).orEmpty()
-                edit.putStringSet(it, if (it == scope) keys + key else keys - key)
-            }
-            check(edit.commit()) { "Could not persist requested scope [POLICY_STORE_FAILED]" }
+            if (affected.isNotEmpty() && !scopeChangeIsIsolated(context, prefs, affected, errors)) return@performOperation false
+            ManualFirewallState.recordBoot(context, prefs)
+            ManualFirewallState.recordScopeRequest(prefs, key, scope, affected)
             if (affected.isEmpty()) return@performOperation true
+            ManualFirewallState.requestChain(prefs, true)
             if (!requireReady(context, errors)) return@performOperation false
             val executor = ShellExecutorProvider.forContext(context)
+            val chain = executor.exec(FirewallCommands.CHAIN3_ENABLE)
+            if (!chain.success) { errors["_chain3"] = detail(chain); return@performOperation false }
+            ManualFirewallState.verifyChain(prefs)
             val verified = applyPendingBlocks(context, prefs, executor, affected, errors)
             ManualFirewallState.recordResults(prefs, affected, emptySet(), verified, emptySet())
             saveActivePackages(prefs, (loadActivePackages(prefs) - affected) + verified + FreezeFirewall.verifiedKeys(context, prefs))
@@ -502,7 +504,9 @@ object FirewallUtils {
                 ManualFirewallState.recordResults(prefs, block, allow, verified, cleared)
                 val current = (loadActivePackages(prefs) - block - allow) + verified + FreezeFirewall.verifiedKeys(context, prefs)
                 saveActivePackages(prefs, current)
-                if (verified.isNotEmpty() && ManualFirewallState.intent(prefs)) saveFirewallEnabled(context, prefs, true)
+                if (ManualFirewallState.intent(prefs) && (verified.isNotEmpty() ||
+                    (pendingChain == "ENABLE" && firewallMode(prefs).allowsDynamicSelection() &&
+                        ManualFirewallState.requestedKeys(prefs).isEmpty()))) saveFirewallEnabled(context, prefs, true)
                 if (!ManualFirewallState.intent(prefs) && ManualFirewallState.pendingBlocks(prefs).isEmpty() &&
                     ManualFirewallState.pendingAllows(prefs).isEmpty()) {
                     if (FreezeFirewall.tracked(context).isEmpty()) {
@@ -535,7 +539,8 @@ object FirewallUtils {
         targets: Set<String>, errors: MutableMap<String, String>): Set<String> {
         val scoped = targets.intersect(ManualFirewallState.pendingScopes(prefs))
         val protected = if (scoped.isEmpty()) emptySet() else automaticProtectedKeys(context, prefs)
-        val clearTargets = (scoped - protected).toList()
+        val isolated = scoped.filterTo(linkedSetOf()) { key -> scopeChangeIsIsolated(context, prefs, setOf(key), errors) }
+        val clearTargets = (isolated - protected).toList()
         scoped.intersect(protected).forEach { errors[it] = "Automatic freeze protection owns this scope" }
         val cleared = executor.execBatch(FirewallCommands.unblockAll(clearTargets))
         logFailures(errors, clearTargets, cleared)
@@ -544,6 +549,25 @@ object FirewallUtils {
         val results = executor.execBatch(FirewallCommands.blockAll(blockTargets))
         logFailures(errors, blockTargets, results)
         return blockTargets.filterIndexed { index, _ -> results.getOrNull(index)?.isEffectivelySuccess == true }.toSet()
+    }
+
+    /** Clearing a UID during a scope change cannot release another manual alias's policy. */
+    private suspend fun scopeChangeIsIsolated(context: Context, prefs: SharedPreferences, targets: Set<String>,
+        errors: MutableMap<String, String>): Boolean {
+        val claims = ManualFirewallState.requestedKeys(prefs) + ManualFirewallState.verifiedKeys(prefs) +
+            ManualFirewallState.pendingBlocks(prefs) + loadActivePackages(prefs)
+        var isolated = true
+        for (key in targets) {
+            val aliases = PerUidFirewall.foregroundGroup(context, key)
+            if (aliases.isEmpty()) {
+                errors[key] = "Shared UID group could not be verified [UID_READBACK_UNAVAILABLE]"
+                isolated = false
+            } else if (!FirewallScopePolicy.isIsolated(aliases.toSet(), targets, claims)) {
+                errors[key] = "A sibling app still owns this UID scope [UID_RULE_CONFLICT]"
+                isolated = false
+            }
+        }
+        return isolated
     }
 
     private suspend fun retryTargetsForCurrentPolicy(context: Context, prefs: SharedPreferences, targets: Set<String>): Set<String> {

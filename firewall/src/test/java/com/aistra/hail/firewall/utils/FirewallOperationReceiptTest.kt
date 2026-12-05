@@ -62,4 +62,11 @@ class FirewallOperationReceiptTest {
         assertFalse(value.contains("private"))
         assertFalse(value.contains("ARBITRARY_SECRET"))
     }
+
+    @Test fun chainStillPendingCannotBeReportedAsSuccess() {
+        val value = receipt().copy(success = true, pendingChain = true).diagnosticSummary()
+        assertTrue(value.contains("Result: PARTIAL"))
+        assertTrue(value.contains("Chain reconciliation pending: true"))
+        assertTrue(value.startsWith("Hail firewall diagnostic v2"))
+    }
 }

@@ -64,4 +64,32 @@ class ManualFirewallPolicyTest {
         assertFalse(FirewallRetryPolicy.mayRetry(listOf("Error [UID_BATCH_READBACK]", "permission denied")))
         assertFalse(FirewallRetryPolicy.mayRetry(emptyList()))
     }
+
+    @Test fun externalRequestDuringFinalHandoffIsNotLost() {
+        val gate = FirewallReconciliationGate()
+        assertTrue(gate.request())
+        val served = gate.revision()
+        // The old worker has finished its bounded attempts, but still owns the flight.
+        assertFalse(gate.request())
+        assertTrue(gate.finish(served))
+        val replacement = gate.revision()
+        assertFalse(gate.finish(replacement))
+        assertTrue(gate.request())
+    }
+
+    @Test fun unchangedRevisionCannotTriggerUnboundedRetries() {
+        val gate = FirewallReconciliationGate()
+        assertTrue(gate.request())
+        assertFalse(gate.finish(gate.revision()))
+        assertTrue(gate.request())
+        repeat(30) { assertFalse(gate.request()) }
+        assertFalse(gate.finish(gate.revision()))
+    }
+
+    @Test fun scopeChangeCannotClearManualSiblingPolicy() {
+        assertFalse(FirewallScopePolicy.isIsolated(setOf("app.a", "app.b"), setOf("app.a"), setOf("app.a", "app.b")))
+        assertTrue(FirewallScopePolicy.isIsolated(setOf("app.a", "app.b"), setOf("app.a"), setOf("app.a")))
+        assertFalse(FirewallScopePolicy.isIsolated(emptySet(), setOf("app.a"), setOf("app.a")))
+        assertTrue(FirewallScopePolicy.isIsolated(setOf("app.a"), setOf("app.a"), setOf("app.a", "10:app.a")))
+    }
 }

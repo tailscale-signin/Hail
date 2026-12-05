@@ -23,6 +23,8 @@ object ManualFirewallState {
     const val KEY_PENDING_CHAIN = "manual_firewall_pending_chain_v2"
     const val KEY_FAILURE_COUNT = "manual_firewall_failure_count_v2"
     const val KEY_PENDING_SCOPES = "manual_firewall_pending_scopes_v2"
+    private const val KEY_IN_FLIGHT = "manual_firewall_in_flight_v2"
+    private const val KEY_CHAIN_IN_FLIGHT = "manual_firewall_chain_in_flight_v2"
 
     fun intent(prefs: SharedPreferences): Boolean =
         prefs.getBoolean(KEY_INTENT, prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false))
@@ -46,17 +48,26 @@ object ManualFirewallState {
     }
 
     internal fun requestChain(prefs: SharedPreferences, enable: Boolean) {
-        check(prefs.edit().putString(KEY_PENDING_CHAIN, if (enable) "ENABLE" else "DISABLE").commit()) {
+        check(prefs.edit().putString(KEY_PENDING_CHAIN, if (enable) "ENABLE" else "DISABLE")
+            .putBoolean(KEY_CHAIN_IN_FLIGHT, true).commit()) {
             "Could not persist firewall chain intent [POLICY_STORE_FAILED]"
         }
     }
 
     internal fun verifyChain(prefs: SharedPreferences) {
-        check(prefs.edit().remove(KEY_PENDING_CHAIN).commit()) { "Could not persist verified chain state [POLICY_STORE_FAILED]" }
+        check(prefs.edit().remove(KEY_PENDING_CHAIN).remove(KEY_CHAIN_IN_FLIGHT).commit()) { "Could not persist verified chain state [POLICY_STORE_FAILED]" }
     }
 
-    internal fun recordScope(prefs: SharedPreferences, targets: Set<String>) {
-        check(prefs.edit().putStringSet(KEY_PENDING_SCOPES, pendingScopes(prefs) + targets).commit()) {
+    internal fun recordScopeRequest(prefs: SharedPreferences, key: String, scope: String?, targets: Set<String>) {
+        val edit = write(prefs, policy(prefs).request(targets, emptySet()))
+            .putStringSet(KEY_PENDING_SCOPES, pendingScopes(prefs) + targets)
+            .putStringSet(KEY_RETRYABLE, retryableKeys(prefs) - targets)
+            .putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) + targets)
+        listOf(MainActivity.KEY_MOBILE_ONLY_APPS, MainActivity.KEY_WIFI_ONLY_APPS).forEach { preference ->
+            val existing = keys(prefs, preference)
+            edit.putStringSet(preference, if (preference == scope) existing + key else existing - key)
+        }
+        check(edit.commit()) {
             "Could not persist scope transition [POLICY_STORE_FAILED]"
         }
     }
@@ -65,6 +76,7 @@ object ManualFirewallState {
         intent: Boolean? = null, replace: Boolean = false) {
         val next = policy(prefs).request(blocks, allows, replace)
         val edit = write(prefs, next).putStringSet(KEY_RETRYABLE, retryableKeys(prefs) - blocks - allows)
+            .putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) + blocks + allows)
         if (intent != null) edit.putBoolean(KEY_INTENT, intent)
         check(edit.commit()) { "Could not persist firewall policy [POLICY_STORE_FAILED]" }
     }
@@ -93,7 +105,8 @@ object ManualFirewallState {
             if (failures.isEmpty()) continue
             if (FirewallRetryPolicy.mayRetry(failures)) next.add(key) else next.remove(key)
         }
-        check(prefs.edit().putStringSet(KEY_RETRYABLE, next).putInt(KEY_FAILURE_COUNT, errors.size).commit()) {
+        check(prefs.edit().putStringSet(KEY_RETRYABLE, next).putInt(KEY_FAILURE_COUNT, errors.size)
+            .remove(KEY_IN_FLIGHT).remove(KEY_CHAIN_IN_FLIGHT).commit()) {
             "Could not persist firewall retry state [POLICY_STORE_FAILED]"
         }
     }
@@ -108,6 +121,14 @@ object ManualFirewallState {
     /** A reboot invalidates evidence and must honor the existing automatic-start preferences. */
     fun initialize(context: Context, prefs: SharedPreferences) {
         prefs.edit().putBoolean(KEY_RECONCILING, false).apply()
+        val interrupted = keys(prefs, KEY_IN_FLIGHT).intersect(pendingBlocks(prefs) + pendingAllows(prefs)) +
+            if (prefs.getBoolean(KEY_CHAIN_IN_FLIGHT, false) && pendingChain(prefs).isNotEmpty()) setOf("_chain3") else emptySet()
+        if (interrupted.isNotEmpty()) {
+            check(prefs.edit().putStringSet(KEY_RETRYABLE, retryableKeys(prefs) + interrupted)
+                .remove(KEY_IN_FLIGHT).remove(KEY_CHAIN_IN_FLIGHT).commit()) {
+                "Could not preserve interrupted policy [POLICY_STORE_FAILED]"
+            }
+        }
         val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
         val previous = prefs.getInt(KEY_BOOT, -1)
         if (previous >= 0 && boot == previous) return
@@ -121,6 +142,7 @@ object ManualFirewallState {
                 FirewallTargets.effectiveBlockList(mode, selected.toList(), ScreenLockModeReceiver.isDeviceLocked(context),
                     FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))).toSet()
             check(prefs.edit().putInt(KEY_BOOT, boot).putBoolean(KEY_INTENT, enabled)
+                .putBoolean(MainActivity.KEY_FIREWALL_ENABLED, false).remove(MainActivity.KEY_FIREWALL_SAVED_ELAPSED)
                 .putStringSet(KEY_REQUESTED, requested).putStringSet(KEY_VERIFIED, emptySet())
                 .putStringSet(KEY_PENDING_BLOCKS, if (enabled) requested else pendingBlocks(prefs))
                 .putStringSet(KEY_RETRYABLE, if (enabled) requested + "_chain3" else retryableKeys(prefs))
@@ -138,6 +160,8 @@ object ManualFirewallState {
         }
         val resume = intent(prefs) && autoStart
         check(prefs.edit().putInt(KEY_BOOT, boot).putBoolean(KEY_INTENT, resume)
+            .putBoolean(MainActivity.KEY_FIREWALL_ENABLED, false).remove(MainActivity.KEY_FIREWALL_SAVED_ELAPSED)
+            .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet())
             .putStringSet(KEY_VERIFIED, emptySet()).putStringSet(KEY_PENDING_BLOCKS, if (resume) requestedKeys(prefs) else emptySet())
             .putStringSet(KEY_PENDING_ALLOWS, emptySet()).putStringSet(KEY_PENDING_SCOPES, emptySet())
             .putStringSet(KEY_RETRYABLE, if (resume) requestedKeys(prefs) + "_chain3" else emptySet())

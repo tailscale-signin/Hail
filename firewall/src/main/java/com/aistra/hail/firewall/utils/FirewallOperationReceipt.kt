@@ -22,7 +22,12 @@ data class FirewallOperationReceipt(
     val journalRecords: Int? = null,
     val journalPending: Int? = null,
     val journalManual: Int? = null,
-    val journalAutomatic: Int? = null
+    val journalAutomatic: Int? = null,
+    val pendingChain: Boolean = false,
+    val pendingBlockCount: Int = 0,
+    val pendingAllowCount: Int = 0,
+    val watcherRestarts: Int? = null,
+    val watcherSampleAgeMs: Long? = null
 ) {
     val canRecover: Boolean get() = !success &&
         RecoveryEligibility.canRestore(backend, manualEnabled || manualIntent,
@@ -32,16 +37,21 @@ data class FirewallOperationReceipt(
         appendLine("Hail firewall diagnostic v2")
         appendLine("Operation: ${operation.name}")
         appendLine("Backend: ${backend.takeIf { it in setOf("SHIZUKU", "LADB", "ROOT", "VPN") } ?: "UNKNOWN"}")
-        appendLine("Result: ${if (success && errors.isEmpty() && pendingCount == 0) "SUCCESS" else if (success || verifiedCount > 0) "PARTIAL" else "FAILED"}")
+        appendLine("Result: ${if (success && errors.isEmpty() && pendingCount == 0 && !pendingChain) "SUCCESS" else if (success || verifiedCount > 0) "PARTIAL" else "FAILED"}")
         appendLine("Protection: ${protection.name}")
         appendLine("Manual firewall enabled: $manualEnabled")
         appendLine("Manual firewall intent: $manualIntent")
         appendLine("Ownership/recovery records present or unreadable: $recoveryRecords")
         appendLine("Automatic protection present or pending: $automaticProtection")
         appendLine("Foreground watcher active: $watcherActive")
+        appendLine("Foreground watcher restarts: ${watcherRestarts?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        appendLine("Foreground watcher sample age ms: ${watcherSampleAgeMs?.takeIf { it >= 0 } ?: "UNKNOWN"}")
         appendLine("Requested app targets: ${requestedCount.coerceAtLeast(0)}")
         appendLine("Verified app targets: ${verifiedCount.coerceAtLeast(0)}")
         appendLine("Pending app targets: ${pendingCount.coerceAtLeast(0)}")
+        appendLine("Pending block targets: ${pendingBlockCount.coerceAtLeast(0)}")
+        appendLine("Pending allow targets: ${pendingAllowCount.coerceAtLeast(0)}")
+        appendLine("Chain reconciliation pending: $pendingChain")
         appendLine("Operation duration ms: ${durationMs.coerceAtLeast(0)}")
         appendLine("Journal records: ${journalRecords?.takeIf { it >= 0 } ?: "UNKNOWN"}")
         appendLine("Journal pending records: ${journalPending?.takeIf { it >= 0 } ?: "UNKNOWN"}")

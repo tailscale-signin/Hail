@@ -65,10 +65,12 @@ object FreezeFirewall {
         return verified + manual.intersect(FirewallUtils.loadActivePackages(prefs))
     }
 
-    private fun saveVerifiedState(context: Context, prefs: SharedPreferences, verified: Set<String>, active: Set<String>): Boolean {
+    private fun saveVerifiedState(context: Context, prefs: SharedPreferences, verified: Set<String>, active: Set<String>,
+                                  newOwners: Set<String>? = null): Boolean {
         val currentBoot = boot(context)
         if (currentBoot < 0) return false
         return prefs.edit()
+            .apply { newOwners?.let { putStringSet(KEY_OWNERS, it.toSet()) } }
             .putInt(KEY_BOOT, currentBoot)
             .putStringSet(KEY_VERIFIED, verified.toSet())
             .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active.toSet())
@@ -232,14 +234,13 @@ object FreezeFirewall {
                 errors[pkg] = outcome.error
             }
         }
-        if (!saveOwners(prefs, remaining)) {
-            return errors + eligible.associateWith { "Could not persist firewall cleanup" }
-        }
         // Transferring a deny to a manual policy does not leave a phantom automatic rule.
         val retainedAliases = remaining.flatMap { pkg -> aliasesByPackage.getOrPut(pkg) { group(context, pkg) } }.toSet()
         verified = verified.intersect(retainedAliases)
-        if (!saveVerifiedState(context, prefs, verified, active)) {
-            eligible.forEach { errors.putIfAbsent(it, "Could not persist verified firewall cleanup") }
+        // Owner removal and verified evidence must commit together. An interrupted cleanup
+        // otherwise leaves a verified badge with no owner remaining to request recovery.
+        if (!saveVerifiedState(context, prefs, verified, active, remaining)) {
+            return errors + eligible.associateWith { "Could not persist verified firewall cleanup" }
         }
         if (!manualEnabled && remaining.isEmpty() && active.isEmpty() && !PerUidFirewall.setChainEnabled(context, false)) {
             // Keep the last request retryable until journal/chain restoration is confirmed.
