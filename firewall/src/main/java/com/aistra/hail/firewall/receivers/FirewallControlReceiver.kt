@@ -53,14 +53,15 @@ class FirewallControlReceiver : BroadcastReceiver() {
                 if (keys == null) {
                     val reapplyKey = intent.getStringExtra(EXTRA_REAPPLY_PACKAGE)
                     if (reapplyKey != null) FirewallUtils.refreshEnabled(context, prefs, reapplyKey)
-                    else FirewallUtils.toggle(context, prefs, enabled)
+                    else FirewallUtils.toggle(context, prefs, enabled, onlyIfRequested = automationEvent)
                     return@launch
                 }
                 val ready = withContext(Dispatchers.Main) {
                     FirewallUtils.checkBackendReady(context, showToast = !automationEvent)
                 }
                 if (!ready) return@launch
-                val ok = FirewallUtils.applyDelta(context, prefs, keys, enabled, syncSelection = !automationEvent)
+                val ok = FirewallUtils.applyDelta(context, prefs, keys, enabled,
+                    syncSelection = !automationEvent, onlyIfRequested = automationEvent)
                 if (!ok && automationEvent) {
                     warnScreenLockFailure(context, FirewallUtils.firewallMode(prefs))
                 }

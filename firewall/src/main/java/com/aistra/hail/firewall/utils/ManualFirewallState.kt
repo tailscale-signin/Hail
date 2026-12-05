@@ -119,7 +119,7 @@ object ManualFirewallState {
     }
 
     /** A reboot invalidates evidence and must honor the existing automatic-start preferences. */
-    fun initialize(context: Context, prefs: SharedPreferences) {
+    fun initialize(context: Context, prefs: SharedPreferences, reboot: Boolean = false) {
         prefs.edit().putBoolean(KEY_RECONCILING, false).apply()
         val interrupted = keys(prefs, KEY_IN_FLIGHT).intersect(pendingBlocks(prefs) + pendingAllows(prefs)) +
             if (prefs.getBoolean(KEY_CHAIN_IN_FLIGHT, false) && pendingChain(prefs).isNotEmpty()) setOf("_chain3") else emptySet()
@@ -131,42 +131,50 @@ object ManualFirewallState {
         }
         val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
         val previous = prefs.getInt(KEY_BOOT, -1)
-        if (previous >= 0 && boot == previous) return
-        if (previous < 0) {
+        if (!reboot && previous >= 0 && boot == previous) return
+        if (!reboot && previous < 0) {
             // Legacy active packages mixed manual and automatic claims. None are fresh evidence.
-            val enabled = intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs)
-            val mode = FirewallUtils.firewallMode(prefs)
-            val selected = if (mode == FirewallMode.WHITELIST) FirewallUtils.loadActivePackages(prefs) - FreezeFirewall.owners(prefs)
-                else FirewallUtils.loadSelectedApps(context, prefs).toSet()
-            val requested = if (prefs.contains(KEY_REQUESTED)) requestedKeys(prefs) else
-                FirewallTargets.effectiveBlockList(mode, selected.toList(), ScreenLockModeReceiver.isDeviceLocked(context),
-                    FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))).toSet()
+            val enabled = intent(prefs)
+            val requested = migrationTargets(context, prefs)
+            val automaticRetry = enabled && autoStartAllowed(context, prefs)
             check(prefs.edit().putInt(KEY_BOOT, boot).putBoolean(KEY_INTENT, enabled)
                 .putBoolean(MainActivity.KEY_FIREWALL_ENABLED, false).remove(MainActivity.KEY_FIREWALL_SAVED_ELAPSED)
                 .putStringSet(KEY_REQUESTED, requested).putStringSet(KEY_VERIFIED, emptySet())
                 .putStringSet(KEY_PENDING_BLOCKS, if (enabled) requested else pendingBlocks(prefs))
-                .putStringSet(KEY_RETRYABLE, if (enabled) requested + "_chain3" else retryableKeys(prefs))
+                .putStringSet(KEY_RETRYABLE, if (automaticRetry) requested + "_chain3" else retryableKeys(prefs))
                 .putString(KEY_PENDING_CHAIN, if (enabled) "ENABLE" else pendingChain(prefs)).commit()) {
                 "Could not persist firewall migration [POLICY_STORE_FAILED]"
             }
             return
         }
-        if (boot < 0) return
-        val autoStart = when (WorkingMode.of(context)) {
-            WorkingMode.SHIZUKU -> prefs.getBoolean(MainActivity.KEY_AUTO_ENABLE_ON_SHIZUKU_START, false)
-            WorkingMode.ROOT -> prefs.getBoolean(MainActivity.KEY_APPLY_ROOT_RULES_AFTER_REBOOT, false)
-            WorkingMode.LADB -> false
-            WorkingMode.VPN -> true
-        }
-        val resume = intent(prefs) && autoStart
+        if (boot < 0 && !reboot) return
+        val resume = intent(prefs) && autoStartAllowed(context, prefs)
+        val requested = migrationTargets(context, prefs)
         check(prefs.edit().putInt(KEY_BOOT, boot).putBoolean(KEY_INTENT, resume)
             .putBoolean(MainActivity.KEY_FIREWALL_ENABLED, false).remove(MainActivity.KEY_FIREWALL_SAVED_ELAPSED)
             .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet())
-            .putStringSet(KEY_VERIFIED, emptySet()).putStringSet(KEY_PENDING_BLOCKS, if (resume) requestedKeys(prefs) else emptySet())
+            .putStringSet(KEY_REQUESTED, requested).putStringSet(KEY_VERIFIED, emptySet())
+            .putStringSet(KEY_PENDING_BLOCKS, if (resume) requested else emptySet())
             .putStringSet(KEY_PENDING_ALLOWS, emptySet()).putStringSet(KEY_PENDING_SCOPES, emptySet())
-            .putStringSet(KEY_RETRYABLE, if (resume) requestedKeys(prefs) + "_chain3" else emptySet())
+            .putStringSet(KEY_RETRYABLE, if (resume) requested + "_chain3" else emptySet())
             .putString(KEY_PENDING_CHAIN, if (resume) "ENABLE" else "").putInt(KEY_FAILURE_COUNT, 0)
             .commit()) { "Could not persist reboot reconciliation [POLICY_STORE_FAILED]" }
+    }
+
+    internal fun autoStartAllowed(context: Context, prefs: SharedPreferences): Boolean = when (WorkingMode.of(context)) {
+        WorkingMode.SHIZUKU -> prefs.getBoolean(MainActivity.KEY_AUTO_ENABLE_ON_SHIZUKU_START, false)
+        WorkingMode.ROOT -> prefs.getBoolean(MainActivity.KEY_APPLY_ROOT_RULES_AFTER_REBOOT, false)
+        WorkingMode.LADB -> false
+        WorkingMode.VPN -> true
+    }
+
+    private fun migrationTargets(context: Context, prefs: SharedPreferences): Set<String> {
+        if (prefs.contains(KEY_REQUESTED)) return requestedKeys(prefs)
+        val mode = FirewallUtils.firewallMode(prefs)
+        val selected = if (mode == FirewallMode.WHITELIST) FirewallUtils.loadActivePackages(prefs) - FreezeFirewall.owners(prefs)
+            else FirewallUtils.loadSelectedApps(context, prefs).toSet()
+        return FirewallTargets.effectiveBlockList(mode, selected.toList(), ScreenLockModeReceiver.isDeviceLocked(context),
+            FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))).toSet()
     }
 
     private fun keys(prefs: SharedPreferences, key: String): Set<String> = prefs.getStringSet(key, emptySet()).orEmpty().toSet()

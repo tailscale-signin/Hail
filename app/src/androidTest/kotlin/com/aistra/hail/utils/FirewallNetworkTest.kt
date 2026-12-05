@@ -317,6 +317,9 @@ class FirewallNetworkTest {
                 assertTrue(FirewallUtils.toggle(context, prefs, false))
                 // A queued package event from the earlier enabled manual policy must be a no-op.
                 assertTrue(FirewallUtils.refreshEnabled(context, prefs, control))
+                assertTrue(FirewallUtils.toggle(context, prefs, true, onlyIfRequested = true))
+                assertTrue(FirewallUtils.applyDelta(context, prefs, listOf(control), true,
+                    onlyIfRequested = true))
                 assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
                 assertTrue("Manual disable does not revoke freeze ownership", target in FreezeFirewall.owners(context))
                 assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))

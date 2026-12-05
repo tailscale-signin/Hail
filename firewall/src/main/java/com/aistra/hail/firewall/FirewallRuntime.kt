@@ -16,6 +16,7 @@ import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FirewallReconciler
+import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.vpn.FirewallVpnService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.collect
@@ -77,6 +78,7 @@ object FirewallRuntime {
     private suspend fun enableIfRequested(context: Context) {
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         if (WorkingMode.of(context) != WorkingMode.SHIZUKU ||
+            !ManualFirewallState.intent(prefs) ||
             !prefs.getBoolean(MainActivity.KEY_AUTO_ENABLE_ON_SHIZUKU_START, false) ||
             !FirewallShizukuConnection.refresh().ready) return
         val pid = ShizukuShellExecutor().exec("echo \$PPID").stdout.trim()

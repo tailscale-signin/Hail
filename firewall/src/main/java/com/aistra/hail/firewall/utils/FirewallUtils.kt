@@ -228,16 +228,25 @@ object FirewallUtils {
         return targets
     }
 
-    suspend fun toggleResult(context: Context, prefs: SharedPreferences, enable: Boolean): FirewallOperationReceipt =
+    suspend fun toggleResult(context: Context, prefs: SharedPreferences, enable: Boolean,
+        onlyIfRequested: Boolean = false): FirewallOperationReceipt =
         performOperation(context, prefs, if (enable) FirewallOperationKind.ENABLE else FirewallOperationKind.DISABLE) { errors ->
+            if (onlyIfRequested && !ManualFirewallState.intent(prefs)) return@performOperation true
             ManualFirewallState.recordIntent(prefs, enable)
             ManualFirewallState.recordBoot(context, prefs)
             if (enable) enableLocked(context, prefs, errors)
             else disableLocked(context, prefs, errors)
         }
 
-    suspend fun toggle(context: Context, prefs: SharedPreferences, enable: Boolean): Boolean {
-        val receipt = toggleResult(context, prefs, enable)
+    /** Recheck intent under the mutation lock; a delayed boot callback cannot undo an explicit stop. */
+    suspend fun resumeAfterBootResult(context: Context, prefs: SharedPreferences): FirewallOperationReceipt =
+        performOperation(context, prefs, FirewallOperationKind.REAPPLY) { errors ->
+            if (!ManualFirewallState.intent(prefs) || !ManualFirewallState.autoStartAllowed(context, prefs)) true
+            else enableLocked(context, prefs, errors)
+        }
+
+    suspend fun toggle(context: Context, prefs: SharedPreferences, enable: Boolean, onlyIfRequested: Boolean = false): Boolean {
+        val receipt = toggleResult(context, prefs, enable, onlyIfRequested)
         if (!receipt.success) withContext(Dispatchers.Main) {
             Toast.makeText(context, context.getString(if (enable) R.string.hail_fw_failed_to_enable_firewall
                 else R.string.hail_fw_failed_to_disable_firewall), Toast.LENGTH_SHORT).show()
@@ -262,13 +271,14 @@ object FirewallUtils {
 
     suspend fun applyDelta(
         context: Context, prefs: SharedPreferences, keys: List<String>, block: Boolean,
-        syncSelection: Boolean = false
-    ): Boolean = deltaResult(context, prefs, keys, block, syncSelection).success
+        syncSelection: Boolean = false, onlyIfRequested: Boolean = false
+    ): Boolean = deltaResult(context, prefs, keys, block, syncSelection, onlyIfRequested).success
 
     suspend fun deltaResult(
         context: Context, prefs: SharedPreferences, keys: List<String>, block: Boolean,
-        syncSelection: Boolean = false
+        syncSelection: Boolean = false, onlyIfRequested: Boolean = false
     ): FirewallOperationReceipt = performOperation(context, prefs, FirewallOperationKind.DELTA) { errors ->
+        if (onlyIfRequested && !ManualFirewallState.intent(prefs)) return@performOperation true
         val vpn = WorkingMode.of(context) == WorkingMode.VPN
         val candidates = keys.map { AppKey.normalize(it) }.flatMap { sharedUidKeys(context, it) }.distinct()
             .filterNot { isSelfOrBackend(context, it) || (vpn && AppKey.isSecondary(it)) }
