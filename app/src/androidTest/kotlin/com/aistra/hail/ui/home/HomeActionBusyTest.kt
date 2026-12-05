@@ -91,7 +91,8 @@ class HomeActionBusyTest {
                 // Hold the same admission the real Home action uses, without mutating a package.
                 assertNotNull(host.homeActions.launch(host.lifecycleScope, request) { finish.await() })
                 host.fab.performClick() // The real handler must join even before busy-state collection.
-                assertEquals(HomeActionGate.State(active = 1, completed = 0), host.homeActions.state.value)
+                assertEquals(HomeActionGate.State(active = 1, completed = 0,
+                    pendingPackages = setOf(missing, "$missing.second")), host.homeActions.state.value)
             }
             instrumentation.waitForIdleSync()
             scenario.onActivity { host ->
@@ -110,7 +111,8 @@ class HomeActionBusyTest {
                 assertNotSame(originalView, pager(host).requireView())
                 assertFalse(host.fab.isEnabled)
                 assertTrue(pager(host).requireView().findViewById<SwipeRefreshLayout>(R.id.refresh).isRefreshing)
-                assertEquals(1, host.homeActions.state.value.active)
+                assertEquals(HomeActionGate.State(active = 1, completed = 0,
+                    pendingPackages = setOf(missing, "$missing.second")), host.homeActions.state.value)
                 finish.complete(Unit)
             }
             instrumentation.waitForIdleSync()
@@ -141,7 +143,8 @@ class HomeActionBusyTest {
                 assertTrue("Long press includes the whitelisted target and remains distinct", host.fab.isLongClickable)
                 assertTrue(host.fab.isEnabled)
                 assertTrue(pager(host).requireView().findViewById<SwipeRefreshLayout>(R.id.refresh).isRefreshing)
-                assertEquals(HomeActionGate.State(active = 1, completed = 0), host.homeActions.state.value)
+                assertEquals(HomeActionGate.State(active = 1, completed = 0,
+                    pendingPackages = setOf(missing)), host.homeActions.state.value)
             }
         } finally { finish.complete(Unit) }
     }
