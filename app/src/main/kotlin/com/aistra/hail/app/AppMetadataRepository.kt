@@ -131,8 +131,12 @@ object AppMetadataRepository {
                     val lookup = PackageLookup(requestedKey.mode)
                     val records = refreshSnapshotRecords(
                         previous = previous?.entries?.mapValues { it.value.record }, request = request,
-                        required = synchronized(managed) { managed.toList() }, installed = { it.installed },
-                        inventory = { lookup.all(includeRetainedSystem = true) },
+                        required = synchronized(managed) { managed.toList() },
+                        installed = { it.installed && it.info != null },
+                        // Root inventory materialization reads an exact setting for every disabled
+                        // package. Direct dirty lookups already share its lazy shell inventory.
+                        allowBulkInventory = requestedKey.mode != HailData.MODE_SU_DISABLE,
+                        inventory = { includeRetainedSystem -> lookup.all(includeRetainedSystem) },
                         find = { lookup.find(it)?.takeIf { record -> record.info != null } })
                     val sameRoles = previous?.roleEvidence?.let(risks::hasSameRoles) == true
                     val metadata = records.mapNotNull { (pkg, record) ->

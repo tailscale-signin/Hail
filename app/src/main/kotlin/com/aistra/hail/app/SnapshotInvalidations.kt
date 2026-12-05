@@ -23,8 +23,7 @@ internal class SnapshotInvalidations {
 
     @Synchronized fun request(forceFull: Boolean = false): Request? =
         if (fullGeneration == null && !forceFull && rolesGeneration == null && packages.isEmpty()) null
-        // A bulk change is cheaper to read from one inventory than hundreds of direct Binder lookups.
-        else Request(generation, fullGeneration != null || forceFull || packages.size >= 8,
+        else Request(generation, fullGeneration != null || forceFull,
             packages.mapValues { it.value.metadataChanged })
 
     /** The caller keeps this read as its baseline, then replays only events newer than the request. */

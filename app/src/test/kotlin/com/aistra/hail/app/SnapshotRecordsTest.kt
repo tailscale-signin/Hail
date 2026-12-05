@@ -11,7 +11,8 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SnapshotRecordsTest {
-    private data class Record(val installed: Boolean = true, val revision: Int = 0)
+    private data class Record(val installed: Boolean = true, val revision: Int = 0,
+                              val hasMetadata: Boolean = true)
 
     private fun cleanJournal() = SnapshotInvalidations().apply { commit(requireNotNull(request())) }
 
@@ -103,7 +104,7 @@ class SnapshotRecordsTest {
         assertEquals(backend, current)
     }
 
-    @Test fun promotedBulkReadStillChecksDirtyPackagesOmittedByTheOemOutsideHome() = runTest {
+    @Test fun bulkDeltaStillChecksDirtyPackagesOmittedByTheOemOutsideHome() = runTest {
         val journal = cleanJournal()
         val previous = (0 until 12).associate { "app.$it" to Record() }
         val backend = previous.mapValues { Record(revision = 1) }
@@ -118,7 +119,123 @@ class SnapshotRecordsTest {
         assertTrue(journal.commit(request))
         assertEquals(1, inventoryReads)
         assertEquals(listOf(omitted), directReads)
-        assertEquals(backend, current)
+        assertEquals(previous + backend.filterKeys { it in request.packages }, current)
+    }
+
+    @Test fun warmEightAndHundredsOfInstalledChangesLeaveUnrelatedRetainedRecordsAlone() = runTest {
+        for (count in listOf(8, 353)) {
+            val retained = (0 until 64).associate { "retained.$it" to Record(installed = false) }
+            val changed = (0 until count).associate { "changed.$it" to Record() }
+            val previous = retained + changed + ("unchanged" to Record())
+            val updated = changed.mapValues { Record(revision = 1) }
+            val journal = cleanJournal().apply { invalidate(changed.keys) }
+            val request = requireNotNull(journal.request())
+            // Large deltas must preserve the original full-snapshot age and reset semantics.
+            assertFalse(request.full)
+            val inventories = mutableListOf<Boolean>()
+            val directReads = mutableListOf<String>()
+            val current = refreshSnapshotRecords(previous, request, previous.keys, Record::installed,
+                inventory = { includeRetained ->
+                    inventories += includeRetained
+                    updated + ("unchanged" to Record(revision = 99)) + ("not-requested" to Record())
+                }, find = { directReads += it; null })
+            assertTrue(journal.commit(request))
+            assertEquals(listOf(false), inventories)
+            assertTrue(directReads.isEmpty())
+            assertEquals(previous + updated, current)
+            retained.keys.forEach { assertSame(previous[it], current[it]) }
+            assertSame(previous["unchanged"], current["unchanged"])
+            assertFalse(current.containsKey("not-requested"))
+        }
+    }
+
+    @Test fun warmBulkDeltaDirectlyRechecksOnlyItsDirtyRetainedAndMissingPackages() = runTest {
+        val unrelated = (0 until 64).associate { "unrelated.$it" to Record(installed = false) }
+        val changed = (0 until 8).associate { "changed.$it" to Record() }
+        val previous = unrelated + changed + mapOf("retained" to Record(installed = false),
+            "omitted" to Record(), "removed" to Record())
+        val updated = changed.mapValues { Record(revision = 1) }
+        val directlyObserved = mapOf("retained" to Record(installed = false, revision = 2),
+            "omitted" to Record(revision = 2))
+        val journal = cleanJournal().apply {
+            invalidate(changed.keys + setOf("retained", "omitted", "removed"))
+        }
+        val request = requireNotNull(journal.request())
+        val inventories = mutableListOf<Boolean>()
+        val directReads = mutableListOf<String>()
+        val current = refreshSnapshotRecords(previous, request, previous.keys, Record::installed,
+            inventory = { includeRetained ->
+                inventories += includeRetained
+                // The local inventory can contain retained metadata; it is not installed evidence.
+                updated + ("retained" to Record(installed = false))
+            }, find = { directReads += it; directlyObserved[it] })
+        assertTrue(journal.commit(request))
+        assertEquals(listOf(false), inventories)
+        assertEquals(setOf("retained", "omitted", "removed"), directReads.toSet())
+        assertEquals(3, directReads.size)
+        assertEquals((previous + updated + directlyObserved) - "removed", current)
+        unrelated.keys.forEach { assertSame(previous[it], current[it]) }
+    }
+
+    @Test fun rootBulkDeltaAvoidsMaterializingUnrelatedDisabledPackageSettings() = runTest {
+        val unrelated = (0 until 353).associate { "disabled.$it" to Record() }
+        val changed = (0 until 8).associate { "changed.$it" to Record() }
+        val previous = unrelated + changed
+        val updated = changed.mapValues { Record(revision = 1) }
+        val journal = cleanJournal().apply { invalidate(changed.keys) }
+        val request = requireNotNull(journal.request())
+        val directReads = mutableListOf<String>()
+        val current = refreshSnapshotRecords(previous, request, previous.keys, Record::installed,
+            allowBulkInventory = false,
+            inventory = { fail("Root deltas must not materialize settings for unrelated disabled apps"); emptyMap() },
+            find = { directReads += it; updated[it] })
+        assertTrue(journal.commit(request))
+        assertEquals(changed.keys, directReads.toSet())
+        assertEquals(8, directReads.size)
+        assertEquals(previous + updated, current)
+        unrelated.keys.forEach { assertSame(previous[it], current[it]) }
+    }
+
+    @Test fun trueFullResetStillRefreshesRetainedRecordsAndIgnoresTheBulkOptOut() = runTest {
+        val previous = (0 until 64).associate { "retained.$it" to Record(installed = false) } +
+            ("no-longer-present" to Record())
+        val updated = previous.filterKeys { it.startsWith("retained.") }
+            .mapValues { Record(installed = false, revision = 1) }
+        val journal = cleanJournal().apply { invalidate() }
+        val request = requireNotNull(journal.request())
+        val inventories = mutableListOf<Boolean>()
+        val directReads = mutableListOf<String>()
+        val current = refreshSnapshotRecords(previous, request, updated.keys, Record::installed,
+            allowBulkInventory = false,
+            inventory = { includeRetained -> inventories += includeRetained; updated },
+            find = { directReads += it; updated[it] })
+        assertTrue(journal.commit(request))
+        assertEquals(listOf(true), inventories)
+        assertEquals(updated.keys, directReads.toSet())
+        assertEquals(64, directReads.size)
+        assertEquals(updated, current)
+        assertFalse(current.containsKey("no-longer-present"))
+    }
+
+    @Test fun fullAndBulkReadsRecoverMetadataForInstalledInventoryPlaceholders() = runTest {
+        for (full in listOf(true, false)) {
+            val previous = (0 until 8).associate { "app.$it" to Record() }
+            val updated = previous.mapValues { Record(revision = 1) }
+            val journal = if (full) SnapshotInvalidations() else cleanJournal().apply { invalidate(previous.keys) }
+            val request = requireNotNull(journal.request())
+            val directReads = mutableListOf<String>()
+            val inventories = mutableListOf<Boolean>()
+            val current = refreshSnapshotRecords(previous, request, previous.keys,
+                installed = { it.installed && it.hasMetadata },
+                inventory = { includeRetained ->
+                    inventories += includeRetained
+                    updated + ("app.0" to Record(hasMetadata = false))
+                }, find = { directReads += it; updated[it] })
+            assertTrue(journal.commit(request))
+            assertEquals(listOf(full), inventories)
+            assertEquals(listOf("app.0"), directReads)
+            assertEquals(updated, current)
+        }
     }
 
     @Test fun retainedAndMissingManagedEntriesKeepTheirDirectCurrentUserFallback() = runTest {
