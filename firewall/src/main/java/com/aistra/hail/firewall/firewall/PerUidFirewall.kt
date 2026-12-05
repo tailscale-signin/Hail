@@ -170,6 +170,10 @@ object PerUidFirewall {
     /** Foreground policy is evaluated for the UID group, never just one alias. */
     suspend fun foregroundGroup(context: Context, key: String): List<String> {
         val uid = resolveUidChecked(context, key) ?: return emptyList()
+        return foregroundGroup(context, uid)
+    }
+
+    private suspend fun foregroundGroup(context: Context, uid: Int): List<String> {
         val user = uid / AppIds.PER_USER_RANGE
         val localUser = context.applicationInfo.uid / AppIds.PER_USER_RANGE
         val names = if (user == localUser) context.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
@@ -389,7 +393,9 @@ object PerUidFirewall {
                 return Prepared.Skipped(RuleOutcome(false, "System UID is excluded from automatic whitelist blocking"))
             }
             // A package name alone cannot establish that a shared UID is safe to block.
-            val aliases = foregroundGroup(context, key).map { AppKey.packageOf(it) }
+            // Validate aliases of the same UID that will receive this rule. Resolving the
+            // package again adds a lookup and can refer to a different UID after reinstall.
+            val aliases = foregroundGroup(context, uid).map { AppKey.packageOf(it) }
             if (AppIds.isSystemUid(uid) && (aliases.isEmpty() || AppKey.packageOf(key) !in aliases)) {
                 return Prepared.Skipped(RuleOutcome(false, "System UID package group could not be verified"))
             }

@@ -6,11 +6,13 @@ import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.utils.AppIconCache
 import com.aistra.hail.utils.AppRisks
 import com.aistra.hail.utils.AppSearchIndex
+import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.HPackages
 import com.aistra.hail.utils.PackageLookup
 import com.aistra.hail.utils.ShizukuConnection
 import com.aistra.hail.utils.SharedLoad
 import com.aistra.hail.utils.RefreshSignals
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +102,8 @@ object AppMetadataRepository {
     }
 
     suspend fun snapshot(forceRefresh: Boolean = false, refreshRoles: Boolean = false): Snapshot {
+        val trace = DecisionLog.begin("metadata", "snapshot")
+        trace?.event("snapshot_started", null, "forceRefresh" to forceRefresh, "refreshRoles" to refreshRoles)
         // Preserve direct lookup for managed packages omitted by an OEM's inventory.
         // Read Hail's mutable membership only on its owning main thread.
         val requested = withContext(Dispatchers.Main.immediate) { HailData.checkedList.map { it.packageName } }
@@ -107,21 +111,59 @@ object AppMetadataRepository {
         if (added.isNotEmpty()) dirty.invalidate(added)
         if (forceRefresh) dirty.invalidate()
         if (refreshRoles) dirty.invalidateRoles()
+        var attempt = 0
         while (true) {
-            val result = shared.await(Unit) { loadSnapshot() }
+            attempt++
+            val waitStarted = if (trace != null) SystemClock.elapsedRealtime() else 0L
+            trace?.event("load_wait_started", null, "attempt" to attempt)
+            val result = try {
+                shared.await(Unit) { loadSnapshot() }
+            } catch (cancelled: CancellationException) {
+                trace?.event("snapshot_cancelled", null, "attempt" to attempt)
+                throw cancelled
+            } catch (error: Exception) {
+                trace?.error("snapshot_failed", null, error)
+                throw error
+            }
+            trace?.event("load_wait_complete", null, "attempt" to attempt,
+                "waitMs" to (SystemClock.elapsedRealtime() - waitStarted))
             // An invalidation can race the completion/consumer handoff of a shared load.
-            if (result.key == key() && dirty.request() == null) return result
+            if (result.key == key() && dirty.request() == null) {
+                trace?.event("snapshot_ready", null, "attempts" to attempt, "entries" to result.entries.size,
+                    "snapshotAgeMs" to (SystemClock.elapsedRealtime() - result.capturedAt))
+                return result
+            }
+            trace?.event("snapshot_retry", null, "reason" to "Snapshot changed before consumer handoff")
         }
     }
 
     private suspend fun loadSnapshot(): Snapshot {
+        val trace = DecisionLog.begin("metadata", "load")
+        val lockStarted = if (trace != null) SystemClock.elapsedRealtime() else 0L
         return loads.withLock {
+            trace?.event("load_started", null, "lockWaitMs" to (SystemClock.elapsedRealtime() - lockStarted))
+            var pass = 0
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val requestedKey = key()
                 val previous = cached?.takeIf { it.key == requestedKey }
                 val stale = previous == null || SystemClock.elapsedRealtime() - previous.capturedAt >= MAX_SNAPSHOT_AGE_MS
-                val request = dirty.request(forceFull = stale) ?: return@withLock requireNotNull(previous)
+                val request = dirty.request(forceFull = stale)
+                if (request == null) {
+                    trace?.event("cache_hit", null, "entries" to previous?.entries?.size,
+                        "snapshotAgeMs" to previous?.let { SystemClock.elapsedRealtime() - it.capturedAt })
+                    return@withLock requireNotNull(previous)
+                }
+                pass++
+                val passStarted = if (trace != null) SystemClock.elapsedRealtime() else 0L
+                var inventoryRequests = 0
+                var directLookupRequests = 0
+                trace?.event("load_pass_started", null, "pass" to pass, "path" to when {
+                    request.full || previous == null -> "full"
+                    request.packages.isEmpty() -> "roles_only"
+                    else -> "incremental"
+                }, "dirtyPackages" to request.packages.size,
+                    "metadataChanges" to request.packages.values.count { it }, "stale" to stale)
                 val next = withContext(Dispatchers.IO) {
                     val risks = AppRisks.snapshot()
                     // Screen resume checks only Home/IME/admin role evidence. If it is unchanged,
@@ -136,8 +178,15 @@ object AppMetadataRepository {
                         // Root inventory materialization reads an exact setting for every disabled
                         // package. Direct dirty lookups already share its lazy shell inventory.
                         allowBulkInventory = requestedKey.mode != HailData.MODE_SU_DISABLE,
-                        inventory = { includeRetainedSystem -> lookup.all(includeRetainedSystem) },
-                        find = { lookup.find(it)?.takeIf { record -> record.info != null } })
+                        // Count repository requests, not individual Binder calls; never log an inventory.
+                        inventory = { includeRetainedSystem ->
+                            if (trace != null) inventoryRequests++
+                            lookup.all(includeRetainedSystem)
+                        },
+                        find = {
+                            if (trace != null) directLookupRequests++
+                            lookup.find(it)?.takeIf { record -> record.info != null }
+                        })
                     val sameRoles = previous?.roleEvidence?.let(risks::hasSameRoles) == true
                     val metadata = records.mapNotNull { (pkg, record) ->
                         currentCoroutineContext().ensureActive()
@@ -163,12 +212,24 @@ object AppMetadataRepository {
                         else previous.capturedAt
                     Snapshot(requestedKey, metadata, capturedAt, risks)
                 }
+                trace?.event("load_pass_complete", null, "pass" to pass,
+                    "durationMs" to (SystemClock.elapsedRealtime() - passStarted),
+                    "inventoryRequests" to inventoryRequests, "directLookupRequests" to directLookupRequests,
+                    "entries" to next.entries.size, "sameSnapshot" to (next === previous))
                 // A binder replacement, locale/mode change or package event invalidates an in-flight read.
-                if (key() != requestedKey) { dirty.invalidate(); continue }
+                if (key() != requestedKey) {
+                    trace?.event("load_retry", null, "pass" to pass, "reason" to "Snapshot key changed during read")
+                    dirty.invalidate()
+                    continue
+                }
                 // Keep completed reads even when another package changed in flight. The journal
                 // retains newer events and the next pass rereads only those affected packages.
                 cached = next
-                if (!dirty.commit(request)) continue
+                if (!dirty.commit(request)) {
+                    trace?.event("load_retry", null, "pass" to pass, "reason" to "Newer invalidations remain")
+                    continue
+                }
+                trace?.event("load_complete", null, "passes" to pass, "entries" to next.entries.size)
                 return@withLock next
             }
             @Suppress("UNREACHABLE_CODE") error("Unreachable")

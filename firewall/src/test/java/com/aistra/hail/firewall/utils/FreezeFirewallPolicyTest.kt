@@ -6,6 +6,25 @@ import org.junit.Test
 class FreezeFirewallPolicyTest {
     private val aliases = setOf("app.one", "app.alias")
 
+    @Test fun scopedRetryKeepsPendingIntentWithoutClaimingUntrackedApps() {
+        assertEquals(setOf("pending.app"), FreezeFirewallPolicy.retryKeys(
+            setOf("verified.owner"), setOf("pending.app"),
+            setOf("verified.owner", "pending.app", "untracked.app")))
+    }
+
+    @Test fun rebootRetriesAllOwnersUntilFreshVerification() {
+        val owners = setOf("app.one", "app.alias")
+        assertEquals(owners + "pending.app",
+            FreezeFirewallPolicy.retryKeys(owners, setOf("pending.app"), emptySet()))
+    }
+
+    @Test fun verifiedOwnersDoNotAddUnrelatedWorkToPackageEvent() {
+        val owners = setOf("app.one", "app.alias", "needs.verification")
+        assertEquals(setOf("needs.verification"),
+            FreezeFirewallPolicy.retryKeys(owners, setOf("app.one"), aliases))
+        assertTrue(FreezeFirewallPolicy.retryKeys(aliases, emptySet(), aliases).isEmpty())
+    }
+
     @Test fun existingManualDenyIsNotClaimedByFreeze() {
         assertFalse(FreezeFirewallPolicy.needsOwner(aliases, emptySet(), setOf("app.alias")))
     }

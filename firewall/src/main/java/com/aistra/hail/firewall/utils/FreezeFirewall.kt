@@ -34,6 +34,12 @@ object FreezeFirewall {
     private fun pending(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_PENDING, emptySet()).orEmpty().toSet()
     fun tracked(context: Context): Set<String> = prefs(context).let { owners(it) + pending(it) }
 
+    /** Include unverified ownership and pending intent when a package event narrows a retry. */
+    fun retryKeys(context: Context): Set<String> {
+        val prefs = prefs(context)
+        return FreezeFirewallPolicy.retryKeys(owners(prefs), pending(prefs), verifiedKeys(context, prefs))
+    }
+
     private fun boot(context: Context): Int = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
     private fun bootVerified(context: Context, prefs: SharedPreferences): Boolean =
         boot(context).let { it >= 0 && prefs.getInt(KEY_BOOT, -2) == it }
@@ -228,8 +234,7 @@ object FreezeFirewall {
     /** Only retry previously recorded ownership; never claim externally frozen or manually unblocked apps. */
     suspend fun reconcile(context: Context, frozen: Set<String>, thawed: Set<String>) {
         if (thawed.isNotEmpty()) onTransition(context, thawed, false).forEach { (key, error) -> Log.w(TAG, "$key: $error") }
-        val verified = verifiedKeys(context, prefs(context))
-        val retry = frozen.intersect(tracked(context)).filterTo(linkedSetOf()) { it !in verified || it !in owners(context) }
+        val retry = frozen.intersect(retryKeys(context))
         if (retry.isNotEmpty()) onTransition(context, retry, true).forEach { (key, error) -> Log.w(TAG, "$key: $error") }
     }
 

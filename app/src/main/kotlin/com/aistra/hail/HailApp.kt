@@ -17,6 +17,7 @@ import androidx.core.content.getSystemService
 import androidx.core.view.OneShotPreDrawListener
 import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.AppMetadataRepository
+import com.aistra.hail.app.FreezeReconcileRequests
 import com.aistra.hail.app.HailData
 import com.aistra.hail.services.AutoFreezeService
 import com.aistra.hail.shortcut.ShortcutBatchController
@@ -114,7 +115,8 @@ class HailApp : Application() {
         ContextCompat.registerReceiver(this, object : android.content.BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val pkg = intent.data?.schemeSpecificPart ?: return
-                if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context)) scheduleFreezeFirewallReconcile()
+                if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context))
+                    scheduleFreezeFirewallReconcile(setOf(pkg))
             }
         }, packages, ContextCompat.RECEIVER_NOT_EXPORTED)
         appScope.launch {
@@ -128,31 +130,32 @@ class HailApp : Application() {
     private val shortcutDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var serviceUpdate: Job? = null
     private var firewallReconcile: Job? = null
-    private var firewallReconcileRequested = false
+    private val firewallReconcileRequests = FreezeReconcileRequests()
     private var shortcutIconRepair: Job? = null
     private var maintenanceDraw: OneShotPreDrawListener? = null
     private var shortcutIconRepairRequested = false
     private var startupWidgetsChecked = false
     private var lastServiceState: Pair<Boolean, Boolean>? = null
 
-    private fun scheduleFreezeFirewallReconcile() {
+    private fun scheduleFreezeFirewallReconcile(packages: Set<String>? = null) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         if (com.aistra.hail.firewall.utils.FreezeFirewall.tracked(app).isEmpty()) return
-        firewallReconcileRequested = true
+        firewallReconcileRequests.request(packages)
         if (firewallReconcile?.isActive == true) return
         firewallReconcile = appScope.launch {
             do {
-                firewallReconcileRequested = false
-                delay(250)
+                // This scan covers events received during the debounce window. Only events
+                // arriving after consumption can require a trailing scan.
+                val request = firewallReconcileRequests.awaitBatch() ?: break
                 try {
-                    AppManager.reconcileFreezeFirewall()
+                    AppManager.reconcileFreezeFirewall(request.packages)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     HLog.e(e)
                 }
                 // A package/backend event during reconciliation must not be discarded.
-            } while (firewallReconcileRequested)
+            } while (firewallReconcileRequests.hasPending())
         }
     }
 

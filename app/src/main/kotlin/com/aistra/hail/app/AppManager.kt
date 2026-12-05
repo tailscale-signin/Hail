@@ -289,35 +289,64 @@ object AppManager {
         }
     }
 
-    /** Restore or release persisted automatic rules after a reconnect or external enable. */
-    suspend fun reconcileFreezeFirewall() = mutations.withLock {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withLock
-        withContext(Dispatchers.IO) {
-            val pending = FreezeFirewall.tracked(app)
-            if (pending.isEmpty()) return@withContext
-            val frozen = linkedSetOf<String>()
-            val thawed = linkedSetOf<String>()
-            // Prefer the authoritative current-user enabled setting over cached ApplicationInfo
-            // flags, which may still reflect the previous state when a package broadcast arrives.
-            val privileged = if (HShizuku.isAuthorized()) runCatching { HShizuku.Packages() }.getOrNull() else null
-            pending.forEach { pkg ->
-                val setting = if (privileged != null) runCatching { privileged.setting(pkg) }.getOrNull()
-                    else HPackages.currentEnabledSetting(pkg)
-                when (setting) {
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER -> frozen.add(pkg)
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> thawed.add(pkg)
-                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> {
-                        val info = if (privileged != null) runCatching { privileged.application(pkg) }.getOrNull()
-                            else HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
-                        if (info?.enabled == true) thawed.add(pkg)
-                        else if (info != null) frozen.add(pkg)
+    /** Package broadcasts are scoped; resume/reconnect requests still verify every tracked rule. */
+    suspend fun reconcileFreezeFirewall(packages: Set<String>? = null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val request = FreezeReconcileRequests.Request(packages?.toSet())
+        val trace = DecisionLog.begin("freeze_firewall", "reconcile")
+        trace?.event("queued", null, "full" to (request.packages == null),
+            "requestedPackages" to request.packages?.size)
+        try {
+            mutations.withLock {
+                trace?.event("mutation_started")
+                withContext(Dispatchers.IO) {
+                    val tracked = FreezeFirewall.tracked(app)
+                    // Pending and unverified rules remain retryable even when a different
+                    // tracked package triggered this scan. Never acquire an untracked rule.
+                    val retry = if (request.packages == null || tracked.isEmpty()) emptySet() else FreezeFirewall.retryKeys(app)
+                    val targets = request.targets(tracked, retry)
+                    trace?.event("reconcile_scope", null, "tracked" to tracked.size,
+                        "packages" to targets.size,
+                        "retryPackages" to retry.intersect(tracked).size.takeIf { request.packages != null })
+                    if (targets.isEmpty()) {
+                        trace?.event("reconcile_complete", null, "packages" to 0)
+                        return@withContext
                     }
-                    // Missing/uncertain observations do not relinquish a verified automatic rule.
-                    else -> Unit
+                    val frozen = linkedSetOf<String>()
+                    val thawed = linkedSetOf<String>()
+                    // Prefer the authoritative current-user enabled setting over cached ApplicationInfo
+                    // flags, which may still reflect the previous state when a package broadcast arrives.
+                    val privileged = if (HShizuku.isAuthorized()) runCatching { HShizuku.Packages() }.getOrNull() else null
+                    targets.forEach { pkg ->
+                        currentCoroutineContext().ensureActive()
+                        val setting = if (privileged != null) runCatching { privileged.setting(pkg) }.getOrNull()
+                            else HPackages.currentEnabledSetting(pkg)
+                        when (setting) {
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER -> frozen.add(pkg)
+                            PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> thawed.add(pkg)
+                            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> {
+                                val info = if (privileged != null) runCatching { privileged.application(pkg) }.getOrNull()
+                                    else HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
+                                if (info?.enabled == true) thawed.add(pkg)
+                                else if (info != null) frozen.add(pkg)
+                            }
+                            // Missing/uncertain observations do not relinquish a verified automatic rule.
+                            else -> Unit
+                        }
+                    }
+                    trace?.event("reconcile_readback_complete", null, "frozen" to frozen.size,
+                        "thawed" to thawed.size, "unconfirmed" to targets.size - frozen.size - thawed.size)
+                    FreezeFirewall.reconcile(app, frozen, thawed)
+                    trace?.event("reconcile_complete", null, "packages" to targets.size)
                 }
             }
-            FreezeFirewall.reconcile(app, frozen, thawed)
+        } catch (cancelled: CancellationException) {
+            trace?.event("cancelled")
+            throw cancelled
+        } catch (error: Exception) {
+            trace?.error("operation_failed", null, error)
+            throw error
         }
     }
 

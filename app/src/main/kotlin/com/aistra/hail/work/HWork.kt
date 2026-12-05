@@ -16,7 +16,11 @@ object HWork {
     internal const val SCREEN_OFF_ELAPSED = "screen_off_elapsed"
     private const val SCREEN_OFF_WORK = HailApi.ACTION_FREEZE_ALL + ".screen_off"
 
-    fun cancelScreenOffAutoFreeze() = cancelWork(SCREEN_OFF_WORK)
+    fun cancelScreenOffAutoFreeze() = cancelWork(SCREEN_OFF_WORK).also {
+        // WorkManager returns before cancellation completes; only report the request.
+        DecisionLog.begin("screen_on", "cancel_work")?.event("work_cancel_requested", null,
+            "workName" to SCREEN_OFF_WORK, "status" to "REQUESTED", "reason" to "Screen-on broadcast received")
+    }
 
     fun cancelWork(name: String) =
         WorkManager.getInstance(app).cancelUniqueWork(name)
