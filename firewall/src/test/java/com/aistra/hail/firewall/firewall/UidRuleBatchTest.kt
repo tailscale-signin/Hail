@@ -9,6 +9,8 @@ class UidRuleBatchTest {
         val values = mutableMapOf<Pair<Int, Int>, Int>()
         val writes = mutableListOf<Pair<Int, Int>>()
         val released = mutableListOf<Pair<Int, Int>>()
+        val activeLeases = mutableSetOf<Pair<Int, Int>>()
+        val readsAtRelease = mutableListOf<Int>()
         var reads = 0
         var snapshots = 0
         var failAfterWrite = false
@@ -20,7 +22,11 @@ class UidRuleBatchTest {
             if (malformedPostSnapshot && snapshots > 1) return "incomplete"
             return "OK 1" + values.filterValues { it == 2 }.keys.joinToString("") { ";${it.first}:${it.second}" }
         }
-        override fun beforeWrite(chain: Int, uid: Int) { released += chain to uid }
+        override fun afterVerified(chain: Int, uid: Int) {
+            released += chain to uid
+            readsAtRelease += reads
+            activeLeases.remove(chain to uid)
+        }
         override fun write(chain: Int, uid: Int, rule: Int) {
             writes += chain to uid
             if (!ignoreWrites) values[chain to uid] = rule
@@ -55,18 +61,24 @@ class UidRuleBatchTest {
     @Test fun concurrentWriterConflictPreservesThatUidAndVerifiesOtherTargets() {
         val access = Access()
         access.values[9 to 10001] = 2
+        access.activeLeases += setOf(9 to 10001, 9 to 10002)
         val result = SystemDaemon.applyUidRuleBatch(35, intArrayOf(9, 9), intArrayOf(10001, 10002),
             intArrayOf(0, 0), intArrayOf(0, 2), access)
         assertTrue(result[0].contains("UID_RULE_CONFLICT"))
         assertEquals("OK 9:10002 2", result[1])
         assertEquals(listOf(9 to 10002), access.writes)
         assertEquals(2, access.values[9 to 10001])
+        assertEquals("A conflicted target retains its expiry", setOf(9 to 10001), access.activeLeases)
+        assertEquals(listOf(9 to 10002), access.released)
     }
 
     @Test fun thrownWriteRequiresFreshReadbackRatherThanAnAssumedFailureOrSuccess() {
         val access = Access().apply { failAfterWrite = true }
+        access.activeLeases += 9 to 10001
         val result = SystemDaemon.applyUidRuleBatch(35, intArrayOf(9), intArrayOf(10001), intArrayOf(0), intArrayOf(2), access)
         assertArrayEquals(arrayOf("OK 9:10001 2"), result)
+        assertTrue(access.activeLeases.isEmpty())
+        assertEquals(listOf(2), access.readsAtRelease)
         val ignored = Access().apply { ignoreWrites = true }
         assertTrue(SystemDaemon.applyUidRuleBatch(35, intArrayOf(9), intArrayOf(10001), intArrayOf(0), intArrayOf(2), ignored)
             .single().contains("UID_BATCH_READBACK"))
@@ -74,16 +86,30 @@ class UidRuleBatchTest {
 
     @Test fun unreadablePostSnapshotRetainsAnUncertainOutcome() {
         val access = Access().apply { malformedPostSnapshot = true }
+        access.activeLeases += 12 to 10001
         val result = SystemDaemon.applyUidRuleBatch(33, intArrayOf(12), intArrayOf(10001), intArrayOf(0), intArrayOf(2), access)
         assertTrue(result.single().contains("UID_RULE_UNCERTAIN"))
+        assertTrue("Unverified normal writes must retain helper expiry", 12 to 10001 in access.activeLeases)
     }
 
     @Test fun idempotentRestoreStillCancelsLeaseAndVerifies() {
         val access = Access()
+        access.activeLeases += 9 to 10001
         assertEquals("OK 9:10001 0", SystemDaemon.applyUidRuleBatch(35, intArrayOf(9), intArrayOf(10001), intArrayOf(0), intArrayOf(0), access).single())
         assertEquals(listOf(9 to 10001), access.released)
         assertTrue(access.writes.isEmpty())
         assertEquals(2, access.reads)
+        assertEquals("Lease cleanup follows fresh post-readback", listOf(2), access.readsAtRelease)
+        assertTrue(access.activeLeases.isEmpty())
+    }
+
+    @Test fun failedDenyRetainsTheLeaseThatWillRestoreTemporaryAccess() {
+        val access = Access().apply { ignoreWrites = true }
+        access.activeLeases += 9 to 10001
+        val result = SystemDaemon.applyUidRuleBatch(35, intArrayOf(9), intArrayOf(10001), intArrayOf(0), intArrayOf(2), access)
+        assertTrue(result.single().contains("UID_BATCH_READBACK"))
+        assertTrue("A failed deny must not strand the previous temporary allow", 9 to 10001 in access.activeLeases)
+        assertTrue(access.released.isEmpty())
     }
 
     @Test fun unsupportedSystemTargetDoesNotPreventIndependentUserTarget() {

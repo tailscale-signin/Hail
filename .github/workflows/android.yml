@@ -58,7 +58,7 @@ jobs:
         with:
           packages: 'platforms;android-37.2 build-tools;36.0.0'
       - name: Test and build the candidate once for every device gate
-        run: ./gradlew :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
+        run: ./gradlew :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :firewall:assembleDebugAndroidTest :app:assembleRelease
       - name: Preserve unit test reports
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -72,7 +72,7 @@ jobs:
           if-no-files-found: ignore
       - name: Record candidate APK checksums
         run: |
-          for directory in app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug app/build/outputs/apk/release; do
+          for directory in app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug firewall/build/outputs/apk/androidTest/debug app/build/outputs/apk/release; do
             (cd "$directory" && sha256sum *.apk > SHA256SUMS)
           done
       - uses: actions/upload-artifact@v7.0.2
@@ -91,6 +91,15 @@ jobs:
             app/build/outputs/apk/androidTest/debug/*.apk
             app/build/outputs/apk/androidTest/debug/output-metadata.json
             app/build/outputs/apk/androidTest/debug/SHA256SUMS
+          if-no-files-found: error
+      - name: Upload firewall library instrumentation APK
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Hail-firewall-debug-androidTest
+          path: |
+            firewall/build/outputs/apk/androidTest/debug/*.apk
+            firewall/build/outputs/apk/androidTest/debug/output-metadata.json
+            firewall/build/outputs/apk/androidTest/debug/SHA256SUMS
           if-no-files-found: error
       - name: Upload optimized unsigned APK for verification and offline release signing
         uses: actions/upload-artifact@v7.0.2
@@ -125,6 +134,10 @@ jobs:
           path: .ci-apks/androidTest
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: Hail-firewall-debug-androidTest
+          path: .ci-apks/firewall-androidTest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: Hail-unsigned-release
           path: .ci-apks/release
       - name: Enable emulator acceleration
@@ -145,6 +158,7 @@ jobs:
           path: |
             app/build/reports/androidTests/connected/
             app/build/outputs/androidTest-results/connected/
+            firewall/build/outputs/androidTest-results/connected/
 
   verify_firewall_migration:
     needs: build_candidate

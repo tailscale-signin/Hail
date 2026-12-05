@@ -420,9 +420,10 @@ public class SystemDaemon {
 
     public static void applyUidRule(Object service, Method setter, int chain, int uid, int rule) throws Exception {
         synchronized (RULE_LOCK) {
-            foregroundLeases.remove(chain + ":" + uid);
             try {
                 applyVerifiedUidRule(service, setter, chain, uid, rule);
+                // A failed restore must leave the helper's expiry/retry protection intact.
+                foregroundLeases.remove(chain + ":" + uid);
             } finally {
                 scheduleLeaseExpiryLocked();
             }
@@ -1195,7 +1196,7 @@ public class SystemDaemon {
         int read(int chain, int uid) throws Exception;
         String snapshot() throws Exception;
         void write(int chain, int uid, int rule) throws Exception;
-        default void beforeWrite(int chain, int uid) throws Exception { }
+        default void afterVerified(int chain, int uid) throws Exception { }
     }
 
     private static RuleBatchAccess ruleBatchAccess() throws Exception {
@@ -1207,9 +1208,8 @@ public class SystemDaemon {
         return new RuleBatchAccess() {
             public int read(int chain, int uid) throws Exception { return readUidRule(service, chain, uid); }
             public String snapshot() { return firewallSnapshot(); }
-            public void beforeWrite(int chain, int uid) {
+            public void afterVerified(int chain, int uid) {
                 foregroundLeases.remove(chain + ":" + uid);
-                scheduleLeaseExpiryLocked();
             }
             public void write(int chain, int uid, int rule) throws Exception {
                 if (chain == FIREWALL_CHAIN_METERED_DENY_ADMIN && android.os.Build.VERSION.SDK_INT < 35) {
@@ -1313,9 +1313,6 @@ public class SystemDaemon {
             }
             eligible[i] = true;
             try {
-                access.beforeWrite(chains[i], uids[i]); // Cancel an old lease even for an idempotent restore.
-            } catch (Exception failure) { eligible[i] = false; failures[i] = batchErrorDetail(failure); continue; }
-            try {
                 if (before.values[i] != rules[i]) access.write(chains[i], uids[i], rules[i]);
             } catch (Exception failure) { failures[i] = batchErrorDetail(failure); }
         }
@@ -1324,7 +1321,14 @@ public class SystemDaemon {
         for (int i = 0; i < uids.length; i++) {
             if (eligible[i]) {
                 if (after.errors[i] != null) failures[i] = after.errors[i] + " [UID_RULE_UNCERTAIN]";
-                else if (after.values[i] == rules[i]) failures[i] = null;
+                else if (after.values[i] == rules[i]) {
+                    try {
+                        // Keep expiry protection until fresh readback confirms the normal rule,
+                        // including a successful idempotent restoration that required no write.
+                        access.afterVerified(chains[i], uids[i]);
+                        failures[i] = null;
+                    } catch (Exception failure) { failures[i] = batchErrorDetail(failure) + " [UID_RULE_UNCERTAIN]"; }
+                }
                 else if (failures[i] == null) failures[i] = "Rule readback did not match [UID_BATCH_READBACK]";
             }
             results[i] = batchReply(chains[i], uids[i], rules[i], failures[i]);
@@ -1362,6 +1366,8 @@ public class SystemDaemon {
                 String[] results = new String[uids.length];
                 for (int i = 0; i < uids.length; i++) results[i] = batchReply(chains[i], uids[i], 0, batchErrorDetail(failure));
                 return results;
+            } finally {
+                scheduleLeaseExpiryLocked();
             }
         }
     }
