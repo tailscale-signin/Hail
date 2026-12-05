@@ -51,5 +51,23 @@ for build, version, code in (("baseline", "1.13.3", 40), ("current", release_ver
         median = statistics.median(samples[1:])
         times[build, action] = median
         print(f"{build} {action}: {median:g} ms median, measured {samples[1:]}, warm-up {samples[0]}, explicit force-stops {stops[1:]}")
+        # Report stage timings for the exact same complete operations, without treating
+        # omitted or older-schema events as zero latency.
+        if build == "current":
+            for label, begin, finish in (
+                ("queue", "queued", "mutation_started"),
+                ("package and verification", "mutation_started", "package_verification_complete"),
+                ("firewall", "freeze_firewall_started", "freeze_firewall_complete"),
+                ("post-mutation", "mutation_released", "operation_returned"),
+            ):
+                measurements = []
+                matching = [trace for trace in operations.values() if trace[0]["action"] == action]
+                for trace in matching[1:]:
+                    start = next((e["elapsedMs"] for e in trace if e["step"] == begin), None)
+                    end = next((e["elapsedMs"] for e in trace if e["step"] == finish), None)
+                    if start is not None and end is not None and end >= start:
+                        measurements.append(end - start)
+                if measurements:
+                    print(f"  {label}: {statistics.median(measurements):g} ms median ({len(measurements)} complete samples)")
 for action in ("freeze", "unfreeze"):
     print(f"{action}: {times['baseline', action]:g} ms to {times['current', action]:g} ms for 12 packages")

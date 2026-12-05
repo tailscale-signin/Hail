@@ -269,7 +269,7 @@ open class ApiActivity : FragmentActivity() {
             trace?.skipped(pkg, "API freeze requires a package in the Hail list")
             throw SecurityException("Package not checked")
         }
-        val result = AppManager.changeFrozen(listOf(pkg), frozen, trace = trace)
+        val result = AppManager.changeFrozen(listOf(pkg), frozen, includeLabel = false, source = requestSource, trace = trace)
         if (frozen) {
             FreezeFeedback.show(result)
             return
@@ -295,7 +295,7 @@ open class ApiActivity : FragmentActivity() {
                 null
             }
         }
-        val result = AppManager.changeFrozen(packages, frozen, trace = trace)
+        val result = AppManager.changeFrozen(packages, frozen, includeLabel = false, source = requestSource, trace = trace)
         if (frozen) {
             FreezeFeedback.show(result)
             return 0

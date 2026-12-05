@@ -72,6 +72,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     private var _binding: FragmentPagerBinding? = null
     private val binding get() = _binding!!
     private lateinit var pagerAdapter: PagerAdapter
+    private val launchingPackages = mutableSetOf<String>()
     private var listJob: Job? = null
     private var queryJob: Job? = null
     private var metadata: AppMetadataRepository.Snapshot? = null
@@ -151,6 +152,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 actions.state.collect { state ->
                     val completed = state.completed != observedActionCompletions
                     observedActionCompletions = state.completed
+                    pagerAdapter.setPendingPackages(state.pendingPackages + launchingPackages)
                     // A replacement view observes completion too; the action's original binding
                     // is deliberately not used to deliver feedback or refresh the new view.
                     if (completed && activeOperations == 0) updateCurrentList(origin = "action_complete")
@@ -232,17 +234,28 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     "sameSnapshot" to reused,
                     "snapshotAgeMs" to (android.os.SystemClock.elapsedRealtime() - source.capturedAt))
                 val baseKey = source to members
-                val ordered = baseRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.IO) {
-                    val collator = Collator.getInstance()
-                    // Only Home's members resolve labels/risks; the shared inventory stays lazy.
-                    members.map { row ->
+                val previousRows = baseRows
+                val ordered = previousRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.IO) {
+                    // A freeze changes state, not membership, pins or label order. Reuse the
+                    // last ordering on state-only deltas, but sort again after a label change.
+                    val previous = previousRows?.takeIf {
+                        it.first.first.key == source.key && it.first.second == members
+                    }?.second
+                    var orderChanged = previous == null
+                    val updated = (previous ?: members).map { row ->
                         ensureActive()
                         val entry = source.entries[row.info.packageName]
-                        row.copy(application = entry?.info, label = entry?.label ?: row.info.packageName,
+                        val label = entry?.label ?: row.info.packageName
+                        if (row.label != label) orderChanged = true
+                        row.copy(application = entry?.info, label = label,
                             state = entry?.state ?: AppInfo.State.NOT_FOUND, risk = entry?.risk ?: com.aistra.hail.app.AppRisk(),
                             iconVersion = entry?.iconVersion ?: AppIconCache.version(row.info.packageName))
-                    }.sortedWith(compareByDescending<HomeRow> { it.pinned }
-                        .thenComparator { a, b -> collator.compare(a.label, b.label) })
+                    }
+                    if (!orderChanged) updated else {
+                        val collator = Collator.getInstance()
+                        updated.sortedWith(compareByDescending<HomeRow> { it.pinned }
+                            .thenComparator { a, b -> collator.compare(a.label, b.label) })
+                    }
                 }.also { baseRows = baseKey to it }
                 val blocked = withContext(Dispatchers.IO) { FreezeFirewall.enabledKeys(app) }
                 val rows = withContext(Dispatchers.Default) {
@@ -631,6 +644,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     }
 
     private fun launchApp(packageName: String) {
+        if (!launchingPackages.add(packageName)) return
+        pagerAdapter.setPendingPackages(activity.homeActions.state.value.pendingPackages + launchingPackages)
         val mode = HailData.workingMode
         val trace = DecisionLog.begin("home", "launch", mode, packageName)
         binding.root.showActionFeedback(null)
@@ -656,6 +671,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             } catch (e: RuntimeException) {
                 trace?.error("launch_failed", packageName, e)
                 _binding?.root?.showActionFeedback(e.localizedMessage ?: getString(R.string.activity_not_found))
+            } finally {
+                launchingPackages.remove(packageName)
+                if (_binding != null) pagerAdapter.setPendingPackages(
+                    activity.homeActions.state.value.pendingPackages + launchingPackages)
             }
         }
     }
@@ -694,7 +713,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     }
                     return@launch
                 }
-                val result = AppManager.changeFrozen(packages, frozen, mode = mode, trace = trace)
+                val result = AppManager.changeFrozen(packages, frozen, includeLabel = false, mode = mode, source = source, trace = trace)
                 if (removeAfter) {
                     val removable = packages.filter { result.reachedTarget(it, frozen) }
                     if (removable.isNotEmpty()) {
@@ -726,6 +745,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }
         if (job == null) trace?.event("action_joined", null, "packages" to packages.distinct().size,
             "reason" to "Identical Home action is already in flight")
+        pagerAdapter.setPendingPackages(host.homeActions.state.value.pendingPackages + launchingPackages)
         updateActionControls()
     }
 
@@ -888,6 +908,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     }
 
     override fun onDestroyView() {
+        launchingPackages.clear()
         queryJob?.cancel()
         listJob?.cancel()
         baseRows = null

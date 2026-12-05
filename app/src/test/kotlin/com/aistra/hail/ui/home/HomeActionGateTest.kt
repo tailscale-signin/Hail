@@ -19,6 +19,21 @@ class HomeActionGateTest {
                         user: Int = 0, removeAfter: Boolean = false) =
         HomeActionGate.Request(packages.toSet(), frozen, mode, user, removeAfter)
 
+    @Test fun pendingPackagesRemainUntilAllOverlappingActionsFinish() = runTest {
+        val gate = HomeActionGate()
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        val a = gate.launch(this, request("a", "b")) { first.await() }!!
+        val b = gate.launch(this, request("b", "c", frozen = false)) { second.await() }!!
+        assertEquals(setOf("a", "b", "c"), gate.state.value.pendingPackages)
+        first.complete(Unit)
+        a.join()
+        assertEquals(setOf("b", "c"), gate.state.value.pendingPackages)
+        second.complete(Unit)
+        b.join()
+        assertTrue(gate.state.value.pendingPackages.isEmpty())
+    }
+
     @Test fun repeatedClicksBeforeDispatchRunOneActionAndOneFeedback() = runTest {
         val gate = HomeActionGate()
         val finish = CompletableDeferred<Unit>()

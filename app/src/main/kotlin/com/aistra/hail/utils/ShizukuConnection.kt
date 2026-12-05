@@ -46,12 +46,14 @@ object ShizukuConnection {
     private val received = Shizuku.OnBinderReceivedListener {
         synchronized(monitor) { generation++ }
         // A replacement binder can arrive without a preceding death notification.
+        HShizuku.invalidateCachedServices()
         ShizukuCommandClient.disconnect()
         refreshAsync()
     }
     private val dead = Shizuku.OnBinderDeadListener {
         val stoppedGeneration = synchronized(monitor) { ++generation }
         publish(State(generation = stoppedGeneration), stoppedGeneration)
+        HShizuku.invalidateCachedServices()
         ShizukuCommandClient.disconnect()
     }
     private val permission = Shizuku.OnRequestPermissionResultListener { _, _ -> refreshAsync() }
@@ -104,7 +106,10 @@ object ShizukuConnection {
             mutableState.value.also { mutableState.value = next }
         }
         // Never hold our state monitor while calling another service or notifying UI observers.
-        if (previous.ready && !next.ready) ShizukuCommandClient.disconnect()
+        if (previous.ready && !next.ready) {
+            HShizuku.invalidateCachedServices()
+            ShizukuCommandClient.disconnect()
+        }
         AppMetadataRepository.invalidate()
         MultiUserApps.invalidate()
         DecisionLog.begin("shizuku", "connection")?.event("connection_state", null,

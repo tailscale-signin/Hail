@@ -17,6 +17,7 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
 import rikka.shizuku.SystemServiceHelper
+import java.util.concurrent.atomic.AtomicLong
 
 object HShizuku {
     val isRoot get() = Shizuku.getUid() == 0
@@ -29,6 +30,43 @@ object HShizuku {
 
     private fun asInterface(className: String, serviceName: String): Any =
         asInterface(className, SystemServiceHelper.getSystemService(serviceName))
+
+    private data class CachedPackages(val server: IBinder, val epoch: Long, val service: Packages)
+    private data class CachedActivityManager(val server: IBinder, val epoch: Long, val service: Any)
+    private val serviceEpoch = AtomicLong()
+    @Volatile private var cachedPackages: CachedPackages? = null
+    @Volatile private var cachedActivityManager: CachedActivityManager? = null
+
+    /** Proxies are reusable; package observations remain fresh and operation-scoped.
+     * Do not hold a monitor over Binder discovery: a main-thread death callback must never wait.
+     */
+    internal fun packageService(): Packages {
+        val epoch = serviceEpoch.get()
+        val server = requireNotNull(Shizuku.getBinder())
+        check(server.isBinderAlive) { "Shizuku is disconnected" }
+        cachedPackages?.takeIf { it.server == server && it.epoch == epoch }?.let { return it.service }
+        return Packages().also {
+            check(serviceEpoch.get() == epoch && Shizuku.getBinder() == server) { "Shizuku connection changed" }
+            cachedPackages = CachedPackages(server, epoch, it)
+        }
+    }
+
+    private fun activityManager(): Any {
+        val epoch = serviceEpoch.get()
+        val server = requireNotNull(Shizuku.getBinder())
+        check(server.isBinderAlive) { "Shizuku is disconnected" }
+        cachedActivityManager?.takeIf { it.server == server && it.epoch == epoch }?.let { return it.service }
+        return asInterface("android.app.IActivityManager", Context.ACTIVITY_SERVICE).also {
+            check(serviceEpoch.get() == epoch && Shizuku.getBinder() == server) { "Shizuku connection changed" }
+            cachedActivityManager = CachedActivityManager(server, epoch, it)
+        }
+    }
+
+    internal fun invalidateCachedServices() {
+        serviceEpoch.incrementAndGet()
+        cachedPackages = null
+        cachedActivityManager = null
+    }
 
     val lockScreen
         get() = runCatching {
@@ -50,7 +88,7 @@ object HShizuku {
         }
 
     fun forceStopApp(packageName: String, trace: DecisionTrace? = null): Boolean = runCatching {
-        asInterface("android.app.IActivityManager", Context.ACTIVITY_SERVICE).let {
+        activityManager().let {
             if (HTarget.P) HiddenApiBypass.invoke(
                 it::class.java, it, "forceStopPackage", packageName, HPackages.myUserId
             ) else it::class.java.getMethod(
@@ -88,7 +126,7 @@ object HShizuku {
             "setApplicationEnabledSetting", String::class.java, Int::class.java, Int::class.java,
             Int::class.java, String::class.java
         ) }
-        private var batchUsable = HTarget.T
+        @Volatile private var batchUsable = HTarget.T
         val disableSetting by lazy {
             if (isRoot) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
         }
