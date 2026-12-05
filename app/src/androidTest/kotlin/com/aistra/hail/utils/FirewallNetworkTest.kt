@@ -370,18 +370,54 @@ class FirewallNetworkTest {
             assertTrue(changedBackend.errors.values.any { it.contains("[RECOVERY_REFUSED]") })
             assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
 
-            // Even saved intent without a valid elapsed-time marker forbids recovery.
-            assertTrue(prefs.edit().putBoolean(FirewallSettings.KEY_FIREWALL_ENABLED, true)
-                .remove(FirewallSettings.KEY_FIREWALL_SAVED_ELAPSED).commit())
-            try {
+            suspend fun assertIntentRefusesRecovery(label: String) {
+                assertTrue(label, ManualFirewallState.intent(prefs))
+                assertFalse(label, FirewallUtils.loadFirewallEnabled(prefs))
+                val journal = PerUidFirewall.journalStatus(context)
+                assertTrue(label, journal.readable && journal.recordCount > 0)
+                val ownership = context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap()
                 val pendingIntent = FirewallUtils.recoverResult(context, prefs, WorkingMode.SHIZUKU.name)
-                assertFalse(pendingIntent.success)
-                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
-                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
-            } finally {
-                assertTrue(prefs.edit().remove(FirewallSettings.KEY_FIREWALL_ENABLED).commit())
+                assertFalse(label, pendingIntent.success)
+                assertTrue(label, pendingIntent.manualIntent)
+                assertFalse(label, pendingIntent.manualEnabled)
+                assertFalse(label, pendingIntent.canRecover)
+                assertTrue(label, pendingIntent.errors.values.any { it.contains("[RECOVERY_REFUSED]") })
+                assertEquals(label, journal, PerUidFirewall.journalStatus(context))
+                assertEquals(label, ownership, context.getSharedPreferences("hail_firewall_ownership", Context.MODE_PRIVATE).all.toMap())
+                assertEquals(label, 2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(label, 2, PerUidFirewall.readRule(context, controlUid, 9))
+                assertEquals(label, true, PerUidFirewall.chainEnabled(context))
             }
 
+            try {
+                // The earlier recovery attempt initialized v2 intent to false. Remove it
+                // explicitly to exercise the legacy fallback, with no verified-enable marker.
+                FirewallUtils.stateLock.withLock {
+                    assertTrue(prefs.edit().remove(ManualFirewallState.KEY_INTENT)
+                        .putBoolean(FirewallSettings.KEY_FIREWALL_ENABLED, true)
+                        .remove(FirewallSettings.KEY_FIREWALL_SAVED_ELAPSED).commit())
+                    assertFalse(prefs.contains(ManualFirewallState.KEY_INTENT))
+                }
+                assertIntentRefusesRecovery("Legacy saved intent prevents recovery")
+
+                // Current intent is authoritative even when the old enabled flag is false.
+                FirewallUtils.stateLock.withLock {
+                    assertTrue(prefs.edit().putBoolean(FirewallSettings.KEY_FIREWALL_ENABLED, false).commit())
+                    ManualFirewallState.recordIntent(prefs, true)
+                    assertTrue(prefs.getBoolean(ManualFirewallState.KEY_INTENT, false))
+                }
+                assertIntentRefusesRecovery("Authoritative saved intent prevents recovery")
+            } finally {
+                FirewallUtils.stateLock.withLock {
+                    // A stale legacy true flag cannot override an explicit modern stop.
+                    assertTrue(prefs.edit().putBoolean(FirewallSettings.KEY_FIREWALL_ENABLED, true)
+                        .remove(FirewallSettings.KEY_FIREWALL_SAVED_ELAPSED).commit())
+                    ManualFirewallState.recordIntent(prefs, false)
+                }
+            }
+
+            assertFalse(ManualFirewallState.intent(prefs))
+            assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
             val recovered = FirewallUtils.recoverResult(context, prefs, WorkingMode.SHIZUKU.name)
             assertTrue(recovered.errors.toString(), recovered.success)
             assertFalse(recovered.recoveryRecords)
