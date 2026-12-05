@@ -29,7 +29,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -46,6 +47,9 @@ public class SystemDaemon {
     private static final String FW_CHAIN_COMMAND = "fw-chain";
     private static final String FW_SNAPSHOT_COMMAND = "fw-snapshot";
     private static final String FW_GET_COMMAND = "fw-uid-get";
+    private static final String FW_GET_BATCH_COMMAND = "fw-uid-get-batch";
+    private static final String FW_CHECKED_COMMAND = "fw-uid-checked";
+    public static final int UID_BATCH_LIMIT = 128;
     private static final String FW_LEASE_COMMAND = "fw-uid-lease";
     private static final String FW_PACKAGE_COMMAND = "fw-package-uid";
     private static final String FW_CHAIN_GET_COMMAND = "fw-chain-get";
@@ -80,12 +84,15 @@ public class SystemDaemon {
     private static final Object RULE_LOCK = new Object();
     private static final long FOREGROUND_LEASE_MS = 10000;
     private static final Map<String, Long> foregroundLeases = new LinkedHashMap<>();
-    private static final ScheduledExecutorService leaseExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+    private static final ScheduledThreadPoolExecutor leaseExecutor = new ScheduledThreadPoolExecutor(1, r -> {
         Thread thread = new Thread(r, "hail-firewall-leases");
         thread.setDaemon(true);
         return thread;
     });
-    private static final AtomicBoolean leaseTimerStarted = new AtomicBoolean();
+    private static ScheduledFuture<?> leaseExpiryTask;
+    private static long leaseExpiryAt = Long.MAX_VALUE;
+    private static long leaseScheduleGeneration;
+    static { leaseExecutor.setRemoveOnCancelPolicy(true); }
 
     private static void logD(String message) {
         System.out.println(TAG + " [D] " + message);
@@ -293,7 +300,7 @@ public class SystemDaemon {
             if (command.trim().equalsIgnoreCase("ping")) {
                 result = "pong";
             } else if (command.trim().equals("fw-daemon-info")) {
-                result = "OK HAIL-FIREWALL 2";
+                result = "OK HAIL-FIREWALL 3";
             } else if (command.trim().equals("fw-stop-idle")) {
                 result = requestIdleStop();
             } else if (command.trim().startsWith(FW_UID_RULES_COMMAND + " ")) {
@@ -306,6 +313,10 @@ public class SystemDaemon {
                 result = firewallSnapshot();
             } else if (command.trim().startsWith(FW_GET_COMMAND + " ")) {
                 result = readRuleCommand(command.trim().substring(FW_GET_COMMAND.length() + 1));
+            } else if (command.trim().startsWith(FW_GET_BATCH_COMMAND + " ")) {
+                result = ruleBatchCommand(command.trim().substring(FW_GET_BATCH_COMMAND.length() + 1), false);
+            } else if (command.trim().startsWith(FW_CHECKED_COMMAND + " ")) {
+                result = ruleBatchCommand(command.trim().substring(FW_CHECKED_COMMAND.length() + 1), true);
             } else if (command.trim().startsWith(FW_LEASE_COMMAND + " ")) {
                 result = setLeasedUidRules(command.trim().substring(FW_LEASE_COMMAND.length() + 1));
             } else if (command.trim().startsWith(FW_PACKAGE_COMMAND + " ")) {
@@ -409,8 +420,13 @@ public class SystemDaemon {
 
     public static void applyUidRule(Object service, Method setter, int chain, int uid, int rule) throws Exception {
         synchronized (RULE_LOCK) {
-            foregroundLeases.remove(chain + ":" + uid);
-            applyVerifiedUidRule(service, setter, chain, uid, rule);
+            try {
+                applyVerifiedUidRule(service, setter, chain, uid, rule);
+                // A failed restore must leave the helper's expiry/retry protection intact.
+                foregroundLeases.remove(chain + ":" + uid);
+            } finally {
+                scheduleLeaseExpiryLocked();
+            }
         }
     }
 
@@ -425,16 +441,18 @@ public class SystemDaemon {
             if (expectedTask == null || !expectedTask.equals(foregroundTask())) {
                 throw new IllegalStateException("Foreground task changed before the helper could grant access");
             }
-            if (leaseTimerStarted.compareAndSet(false, true)) {
-                leaseExecutor.scheduleWithFixedDelay(() -> expireForegroundLeases(false), 1, 1, TimeUnit.SECONDS);
-            }
             // Register before mutation so interruption cannot leave an untracked allow.
             foregroundLeases.put(chain + ":" + uid, expiresAt);
-            applyVerifiedUidRule(service, setter, chain, uid, 0);
-            if (android.os.SystemClock.elapsedRealtime() >= expiresAt || !expectedTask.equals(foregroundTask())) {
-                applyVerifiedUidRule(service, setter, chain, uid, FIREWALL_RULE_DENY);
-                foregroundLeases.remove(chain + ":" + uid);
-                throw new IllegalStateException("Foreground confirmation expired during the rule update");
+            scheduleLeaseExpiryLocked();
+            try {
+                applyVerifiedUidRule(service, setter, chain, uid, 0);
+                if (android.os.SystemClock.elapsedRealtime() >= expiresAt || !expectedTask.equals(foregroundTask())) {
+                    applyVerifiedUidRule(service, setter, chain, uid, FIREWALL_RULE_DENY);
+                    foregroundLeases.remove(chain + ":" + uid);
+                    throw new IllegalStateException("Foreground confirmation expired during the rule update");
+                }
+            } finally {
+                scheduleLeaseExpiryLocked();
             }
         }
     }
@@ -542,6 +560,40 @@ public class SystemDaemon {
         }
     }
 
+    /** No timer is needed without leases. Expired, unrestored rules retry after one second. */
+    static long nextLeaseDelay(Iterable<Long> deadlines, long now) {
+        long earliest = Long.MAX_VALUE;
+        for (long deadline : deadlines) earliest = Math.min(earliest, deadline);
+        if (earliest == Long.MAX_VALUE) return -1;
+        return earliest <= now ? 1000 : earliest - now;
+    }
+
+    private static void scheduleLeaseExpiryLocked() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        long delay = nextLeaseDelay(foregroundLeases.values(), now);
+        long deadline = delay < 0 ? Long.MAX_VALUE : now + delay;
+        boolean restorationPending = false;
+        for (long expiresAt : foregroundLeases.values()) {
+            if (expiresAt <= now) { restorationPending = true; break; }
+        }
+        // Other writes must not keep postponing a failed expiry's bounded retry.
+        if (leaseExpiryTask != null && !leaseExpiryTask.isDone()
+                && (leaseExpiryAt == deadline || (restorationPending && leaseExpiryAt <= deadline))) return;
+        if (leaseExpiryTask != null) leaseExpiryTask.cancel(false);
+        leaseExpiryTask = null;
+        leaseExpiryAt = deadline;
+        final long generation = ++leaseScheduleGeneration;
+        if (delay < 0) return;
+        leaseExpiryTask = leaseExecutor.schedule(() -> {
+            synchronized (RULE_LOCK) {
+                if (generation != leaseScheduleGeneration) return;
+                leaseExpiryTask = null;
+                leaseExpiryAt = Long.MAX_VALUE;
+                expireForegroundLeases(false);
+            }
+        }, delay, TimeUnit.MILLISECONDS);
+    }
+
     public static void expireForegroundLeases(boolean all) {
         synchronized (RULE_LOCK) {
             long now = android.os.SystemClock.elapsedRealtime();
@@ -555,10 +607,11 @@ public class SystemDaemon {
                     applyVerifiedUidRule(service, setter, Integer.parseInt(fields[0]), Integer.parseInt(fields[1]), FIREWALL_RULE_DENY);
                     foregroundLeases.remove(key);
                 } catch (Throwable failure) {
-                    // Retain the expired lease and retry on the next tick.
+                    // Retain the expired lease and schedule a bounded restoration retry.
                     logW("Foreground lease restoration pending: " + failure);
                 }
             }
+            scheduleLeaseExpiryLocked();
         }
     }
 
@@ -1138,6 +1191,204 @@ public class SystemDaemon {
         return setUidFirewallRules(encodedRules, null, 0);
     }
 
+    /** The same bounded protocol serves Binder and the authenticated root/ADB transports. */
+    public interface RuleBatchAccess {
+        int read(int chain, int uid) throws Exception;
+        String snapshot() throws Exception;
+        void write(int chain, int uid, int rule) throws Exception;
+        default void afterVerified(int chain, int uid) throws Exception { }
+    }
+
+    private static RuleBatchAccess ruleBatchAccess() throws Exception {
+        requireFirewallPlatform();
+        final Object service = connectivityService();
+        if (service == null) throw new IllegalStateException("connectivity service unavailable");
+        final Method setter = Class.forName("android.net.IConnectivityManager")
+                .getMethod("setUidFirewallRule", int.class, int.class, int.class);
+        return new RuleBatchAccess() {
+            public int read(int chain, int uid) throws Exception { return readUidRule(service, chain, uid); }
+            public String snapshot() { return firewallSnapshot(); }
+            public void afterVerified(int chain, int uid) {
+                foregroundLeases.remove(chain + ":" + uid);
+            }
+            public void write(int chain, int uid, int rule) throws Exception {
+                if (chain == FIREWALL_CHAIN_METERED_DENY_ADMIN && android.os.Build.VERSION.SDK_INT < 35) {
+                    Class.forName("android.net.IConnectivityManager").getMethod("updateMeteredNetworkDenyList", int.class, boolean.class)
+                            .invoke(service, uid, rule == FIREWALL_RULE_DENY);
+                } else setter.invoke(service, chain, uid, rule);
+            }
+        };
+    }
+
+    private static void validateRuleBatch(int[] chains, int[] uids) {
+        if (chains == null || uids == null || chains.length != uids.length || uids.length > UID_BATCH_LIMIT) {
+            throw new IllegalArgumentException("Invalid UID rule batch length");
+        }
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < uids.length; i++) {
+            if ((chains[i] != FIREWALL_CHAIN_OEM_DENY_3 && chains[i] != FIREWALL_CHAIN_METERED_DENY_ADMIN)
+                    || uids[i] < 0 || !seen.add(chains[i] + ":" + uids[i])) {
+                throw new IllegalArgumentException("Invalid or duplicate UID rule batch target");
+            }
+        }
+    }
+
+    private static final class BatchReadback {
+        final int[] values;
+        final String[] errors;
+        BatchReadback(int size) { values = new int[size]; errors = new String[size]; }
+    }
+
+    private static Set<String> meteredTargets(String snapshot) {
+        if (snapshot == null) throw new IllegalStateException("Missing metered snapshot [UID_BATCH_SNAPSHOT]");
+        String[] fields = snapshot.split(";", -1);
+        if (!fields[0].equals("OK 0") && !fields[0].equals("OK 1")) {
+            throw new IllegalStateException("Metered snapshot could not be verified [UID_BATCH_SNAPSHOT]");
+        }
+        Set<String> targets = new HashSet<>();
+        for (int i = 1; i < fields.length; i++) {
+            if (!fields[i].matches("(?:9|12):[0-9]+") || !targets.add(fields[i])) {
+                throw new IllegalStateException("Malformed metered snapshot [UID_BATCH_SNAPSHOT]");
+            }
+            if (Long.parseLong(fields[i].substring(fields[i].indexOf(':') + 1)) > Integer.MAX_VALUE) {
+                throw new IllegalStateException("Invalid metered snapshot UID [UID_BATCH_SNAPSHOT]");
+            }
+        }
+        return targets;
+    }
+
+    private static BatchReadback readRuleBatch(int sdk, int[] chains, int[] uids, RuleBatchAccess access) {
+        BatchReadback result = new BatchReadback(uids.length);
+        Set<String> metered = null;
+        String snapshotError = null;
+        boolean snapshotRead = false;
+        for (int i = 0; i < uids.length; i++) {
+            try {
+                if (uids[i] % 100000 < 10000) throw new IllegalArgumentException("Unsupported system UID");
+                if (chains[i] == FIREWALL_CHAIN_METERED_DENY_ADMIN && sdk < 35) {
+                    if (!snapshotRead) {
+                        snapshotRead = true;
+                        try { metered = meteredTargets(access.snapshot()); }
+                        catch (Exception failure) { snapshotError = batchErrorDetail(failure); }
+                    }
+                    if (snapshotError != null) throw new IllegalStateException(snapshotError);
+                    result.values[i] = metered.contains(chains[i] + ":" + uids[i]) ? FIREWALL_RULE_DENY : 0;
+                } else result.values[i] = access.read(chains[i], uids[i]);
+                if (result.values[i] != 0 && result.values[i] != FIREWALL_RULE_DENY) {
+                    throw new IllegalStateException("Unknown firewall rule [UID_BATCH_READBACK]");
+                }
+            } catch (Exception failure) { result.errors[i] = batchErrorDetail(failure); }
+        }
+        return result;
+    }
+
+    /** Exposed with an injected access boundary so snapshot reuse and conflicts are testable on the JVM. */
+    public static String[] readUidRuleBatch(int sdk, int[] chains, int[] uids, RuleBatchAccess access) {
+        validateRuleBatch(chains, uids);
+        BatchReadback read = readRuleBatch(sdk, chains, uids, access);
+        String[] results = new String[uids.length];
+        for (int i = 0; i < uids.length; i++) results[i] = batchReply(chains[i], uids[i], read.values[i], read.errors[i]);
+        return results;
+    }
+
+    /** Fresh expected-state checks precede writes; one fresh post-snapshot verifies all metered outcomes. */
+    public static String[] applyUidRuleBatch(int sdk, int[] chains, int[] uids, int[] expected, int[] rules, RuleBatchAccess access) {
+        validateRuleBatch(chains, uids);
+        if (expected == null || rules == null || expected.length != uids.length || rules.length != uids.length) {
+            throw new IllegalArgumentException("Invalid checked UID rule batch length");
+        }
+        for (int i = 0; i < uids.length; i++) {
+            if ((rules[i] != 0 && rules[i] != FIREWALL_RULE_DENY) || (expected[i] != 0 && expected[i] != FIREWALL_RULE_DENY)) {
+                throw new IllegalArgumentException("Unknown checked UID rule");
+            }
+        }
+        BatchReadback before = readRuleBatch(sdk, chains, uids, access);
+        boolean[] eligible = new boolean[uids.length];
+        String[] failures = new String[uids.length];
+        for (int i = 0; i < uids.length; i++) {
+            if (before.errors[i] != null) { failures[i] = before.errors[i]; continue; }
+            if (before.values[i] != expected[i]) {
+                failures[i] = "Rule changed after preflight; external state preserved [UID_RULE_CONFLICT]";
+                continue;
+            }
+            eligible[i] = true;
+            try {
+                if (before.values[i] != rules[i]) access.write(chains[i], uids[i], rules[i]);
+            } catch (Exception failure) { failures[i] = batchErrorDetail(failure); }
+        }
+        BatchReadback after = readRuleBatch(sdk, chains, uids, access);
+        String[] results = new String[uids.length];
+        for (int i = 0; i < uids.length; i++) {
+            if (eligible[i]) {
+                if (after.errors[i] != null) failures[i] = after.errors[i] + " [UID_RULE_UNCERTAIN]";
+                else if (after.values[i] == rules[i]) {
+                    try {
+                        // Keep expiry protection until fresh readback confirms the normal rule,
+                        // including a successful idempotent restoration that required no write.
+                        access.afterVerified(chains[i], uids[i]);
+                        failures[i] = null;
+                    } catch (Exception failure) { failures[i] = batchErrorDetail(failure) + " [UID_RULE_UNCERTAIN]"; }
+                }
+                else if (failures[i] == null) failures[i] = "Rule readback did not match [UID_BATCH_READBACK]";
+            }
+            results[i] = batchReply(chains[i], uids[i], rules[i], failures[i]);
+        }
+        return results;
+    }
+
+    private static String batchReply(int chain, int uid, int rule, String error) {
+        return error == null ? "OK " + chain + ":" + uid + " " + rule : "Error " + chain + ":" + uid + " " + error;
+    }
+
+    private static String batchErrorDetail(Throwable failure) {
+        Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+        String detail = cause.toString().replace(';', ',').replace('\n', ' ').replace('\r', ' ');
+        return detail.length() <= 400 ? detail : detail.substring(0, 400);
+    }
+
+    public static String[] getUidRules(int[] chains, int[] uids) {
+        validateRuleBatch(chains, uids);
+        synchronized (RULE_LOCK) {
+            try { return readUidRuleBatch(android.os.Build.VERSION.SDK_INT, chains, uids, ruleBatchAccess()); }
+            catch (Exception failure) {
+                String[] results = new String[uids.length];
+                for (int i = 0; i < uids.length; i++) results[i] = batchReply(chains[i], uids[i], 0, batchErrorDetail(failure));
+                return results;
+            }
+        }
+    }
+
+    public static String[] setUidRulesChecked(int[] chains, int[] uids, int[] expected, int[] rules) {
+        validateRuleBatch(chains, uids);
+        synchronized (RULE_LOCK) {
+            try { return applyUidRuleBatch(android.os.Build.VERSION.SDK_INT, chains, uids, expected, rules, ruleBatchAccess()); }
+            catch (Exception failure) {
+                String[] results = new String[uids.length];
+                for (int i = 0; i < uids.length; i++) results[i] = batchReply(chains[i], uids[i], 0, batchErrorDetail(failure));
+                return results;
+            } finally {
+                scheduleLeaseExpiryLocked();
+            }
+        }
+    }
+
+    private static String ruleBatchCommand(String encoded, boolean write) {
+        try {
+            String[] entries = encoded.split(",", -1);
+            if (entries.length > UID_BATCH_LIMIT) throw new IllegalArgumentException("UID batch is too large");
+            int[] chains = new int[entries.length], uids = new int[entries.length];
+            int[] expected = new int[entries.length], rules = new int[entries.length];
+            for (int i = 0; i < entries.length; i++) {
+                String[] fields = entries[i].split(":", -1);
+                if (fields.length != (write ? 4 : 2)) throw new IllegalArgumentException("Invalid UID batch target");
+                for (String field : fields) if (!field.matches("[0-9]+")) throw new IllegalArgumentException("Invalid UID batch number");
+                chains[i] = Integer.parseInt(fields[0]); uids[i] = Integer.parseInt(fields[1]);
+                if (write) { expected[i] = Integer.parseInt(fields[2]); rules[i] = Integer.parseInt(fields[3]); }
+            }
+            return String.join(";", write ? setUidRulesChecked(chains, uids, expected, rules) : getUidRules(chains, uids));
+        } catch (Exception failure) { return "Error: " + batchErrorDetail(failure); }
+    }
+
     private static String setLeasedUidRules(String command) {
         try {
             String[] fields = command.split("\\|", 3);
@@ -1379,13 +1630,11 @@ public class SystemDaemon {
             }
             // Unknown/no-visible-task must revoke a foreground exemption too.
             if (current.startsWith("Error")) { emitter.emit(current); last = null; continue; }
-            boolean alive;
-            if (current.equals(last)) {
-                alive = !keepalive || emitter.emit(FG_KEEPALIVE);
-            } else {
-                last = current;
-                alive = emitter.emit(current);
-            }
+            // A heartbeat carries the newly observed task, allowing the app to renew a
+            // lease without a second periodic foreground query. The rule helper still
+            // verifies the expected task immediately before and after granting access.
+            last = current;
+            boolean alive = emitter.emit(current);
             if (!alive) {
                 logD("Foreground watch client disconnected");
                 return;
@@ -1414,6 +1663,12 @@ public class SystemDaemon {
                     result = firewallSnapshot();
                 } else if (command.startsWith(FW_GET_COMMAND + " ")) {
                     result = readRuleCommand(command.substring(FW_GET_COMMAND.length() + 1));
+                } else if (command.startsWith(FW_GET_BATCH_COMMAND + " ")) {
+                    result = ruleBatchCommand(command.substring(FW_GET_BATCH_COMMAND.length() + 1), false);
+                } else if (command.startsWith(FW_CHECKED_COMMAND + " ")) {
+                    result = ruleBatchCommand(command.substring(FW_CHECKED_COMMAND.length() + 1), true);
+                } else if ("fw-daemon-info".equals(command)) {
+                    result = "OK HAIL-FIREWALL 3";
                 } else if (command.startsWith(FW_LEASE_COMMAND + " ")) {
                     result = setLeasedUidRules(command.substring(FW_LEASE_COMMAND.length() + 1));
                 } else if (command.startsWith(FW_PACKAGE_COMMAND + " ")) {

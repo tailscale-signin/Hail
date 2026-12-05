@@ -1,13 +1,17 @@
 package com.aistra.hail.firewall.utils
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.aistra.hail.firewall.R
+import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.shell.ShellExecutorProvider
 import com.aistra.hail.firewall.ui.MainActivity
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import java.util.Collections
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -44,12 +48,18 @@ object MultiUserApps {
         val key: String get() = AppKey.of(userId, packageName)
     }
 
-    data class Snapshot(
-        val apps: List<SecondaryApp>,
-        val userNames: Map<Int, String>
-    ) {
+    class Snapshot(apps: List<SecondaryApp>, userNames: Map<Int, String>) {
+        val apps: List<SecondaryApp> = Collections.unmodifiableList(ArrayList(apps.distinctBy { it.key }))
+        val userNames: Map<Int, String> = Collections.unmodifiableMap(LinkedHashMap(userNames))
+        val keyToUid: Map<String, Int> = Collections.unmodifiableMap(this.apps.associate { it.key to it.uid })
+        val uidToPackages: Map<Int, List<String>> = immutableIndex(this.apps.groupBy({ it.uid }, { it.packageName }))
+        val packageToCopies: Map<String, List<String>> = immutableIndex(this.apps.groupBy({ it.packageName }, { it.key }))
+
         companion object {
             val EMPTY = Snapshot(emptyList(), emptyMap())
+
+            private fun <K> immutableIndex(values: Map<K, List<String>>): Map<K, List<String>> =
+                Collections.unmodifiableMap(values.mapValues { Collections.unmodifiableList(ArrayList(it.value.distinct())) })
         }
     }
 
@@ -59,40 +69,57 @@ object MultiUserApps {
     @Volatile
     private var memoryCache: Snapshot? = null
 
-    private val invalidations = AtomicLong(1L)
-
-    @Volatile
-    private var scannedAtGeneration = 0L
-
-    private val scanMutex = Mutex()
+    private val cacheLock = Any()
+    @Volatile private var cacheLoaded = false
+    private var persistedCache: Snapshot? = null
+    private var backendMode: WorkingMode? = null
+    private val scans = ProfileSnapshotCache<Snapshot>(
+        CoroutineScope(SupervisorJob() + Dispatchers.IO), SystemClock::elapsedRealtime
+    )
 
     fun invalidate() {
-        invalidations.incrementAndGet()
+        scans.invalidate()
     }
 
-    private fun isFresh(): Boolean = scannedAtGeneration == invalidations.get()
-
-    suspend fun snapshot(context: Context): Snapshot {
-        if (isFresh()) readCache(context)?.let { return it }
-        return scanMutex.withLock {
-            if (isFresh()) readCache(context)?.let { return@withLock it }
-            val generation = invalidations.get()
-            val scanned = scan(context)
-            when {
-                scanned != null -> {
-                    writeCache(context, scanned)
-                    scannedAtGeneration = generation
-                    scanned
-                }
-                else -> readCache(context) ?: Snapshot.EMPTY
+    /** Failed scans may serve display data, but can never authorize a profile-wide rule change. */
+    suspend fun snapshot(context: Context, forceRefresh: Boolean = false, requireFresh: Boolean = false): Snapshot {
+        val app = context.applicationContext
+        val mode = WorkingMode.of(app)
+        val changedBackend = synchronized(cacheLock) {
+            (backendMode != mode).also { backendMode = mode }
+        }
+        if (changedBackend) scans.invalidate()
+        scans.seed(readCache(app))
+        val result = scans.read(forceRefresh) {
+            try {
+                scan(app)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not refresh profiles", error)
+                ProfileSnapshotCache.Loaded(null, false)
             }
         }
+        val fresh = scans.publishIfCurrent(result) { snapshot ->
+            synchronized(cacheLock) {
+                memoryCache = snapshot
+                cacheLoaded = true
+                if (result.fresh && persistedCache !== snapshot) {
+                    writeCache(app, snapshot)
+                    persistedCache = snapshot
+                }
+            }
+        }
+        check(!requireFresh || fresh) {
+            "[PROFILE_SCAN_UNAVAILABLE] Profile data could not be refreshed; reconnect the backend or refresh the app list"
+        }
+        return result.value ?: Snapshot.EMPTY
     }
 
     fun cachedUid(context: Context, key: String): Int? {
         if (!AppKey.isSecondary(key)) return null
         val snapshot = readCache(context) ?: return null
-        return snapshot.apps.firstOrNull { it.key == key }?.uid
+        return snapshot.keyToUid[key]
     }
 
     fun cachedSnapshot(context: Context): Snapshot = readCache(context) ?: Snapshot.EMPTY
@@ -103,28 +130,32 @@ object MultiUserApps {
         return name ?: "User $userId"
     }
 
-    private suspend fun scan(context: Context): Snapshot? {
+    private suspend fun scan(context: Context): ProfileSnapshotCache.Loaded<Snapshot> {
         val executor = ShellExecutorProvider.forContext(context)
         val selfPkg = context.packageName
 
         val usersResult = try {
             executor.exec("pm list users")
-        } catch (t: Throwable) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             Log.w(TAG, "Could not list users", t)
-            return null
+            return ProfileSnapshotCache.Loaded(null, false)
         }
         if (!usersResult.isEffectivelySuccess) {
             Log.w(TAG, "pm list users failed: ${usersResult.stderr.ifEmpty { usersResult.stdout }}")
-            return null
+            return ProfileSnapshotCache.Loaded(null, false)
         }
 
         val userNames = mutableMapOf<Int, String>()
-        USER_LINE.findAll(usersResult.stdout).forEach { match ->
+        val users = USER_LINE.findAll(usersResult.stdout).toList()
+        if (users.isEmpty()) return ProfileSnapshotCache.Loaded(null, false)
+        users.forEach { match ->
             val id = match.groupValues[1].toIntOrNull() ?: return@forEach
             if (id == 0) return@forEach
             userNames[id] = match.groupValues[2].trim()
         }
-        if (userNames.isEmpty()) return Snapshot(emptyList(), emptyMap())
+        if (userNames.isEmpty()) return ProfileSnapshotCache.Loaded(Snapshot.EMPTY, true)
 
         val known = readCache(context)?.apps.orEmpty().groupBy { it.userId }
         val apps = mutableListOf<SecondaryApp>()
@@ -139,13 +170,15 @@ object MultiUserApps {
                         "pm list packages -s -e -f -U --user $userId"
                     )
                 )
-            } catch (t: Throwable) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Exception) {
                 Log.w(TAG, "Could not list packages for user $userId", t)
                 blocked.add(userId)
                 continue
             }
 
-            if (results.none { it.isEffectivelySuccess }) {
+            if (results.size != 2 || results.any { !it.isEffectivelySuccess }) {
                 Log.w(TAG, "pm list packages failed for user $userId, falling back to dumpsys")
                 blocked.add(userId)
                 continue
@@ -170,36 +203,40 @@ object MultiUserApps {
         }
 
         val fallbackFor = blocked + empty
+        var complete = true
         if (fallbackFor.isNotEmpty()) {
             val fallback = scanViaDumpsys(context, fallbackFor.toSet())
+            complete = fallback != null
             fallbackFor.forEach { userId ->
-                val forUser = fallback[userId].orEmpty()
+                val forUser = fallback?.get(userId).orEmpty()
                 Log.i(TAG, "dumpsys fallback found ${forUser.size} apps for user $userId")
                 when {
                     forUser.isNotEmpty() -> apps.addAll(forUser)
-                    userId in blocked -> known[userId]?.let { apps.addAll(it) }
+                    fallback == null -> known[userId]?.let { apps.addAll(it) }
                 }
             }
         }
-        return Snapshot(apps, userNames)
+        return ProfileSnapshotCache.Loaded(Snapshot(apps, userNames), complete)
     }
 
     private suspend fun scanViaDumpsys(
         context: Context,
         userIds: Set<Int>
-    ): Map<Int, List<SecondaryApp>> {
+    ): Map<Int, List<SecondaryApp>>? {
         val executor = ShellExecutorProvider.forContext(context)
         val selfPkg = context.packageName
 
         val result = try {
             executor.exec(DUMPSYS_COMMAND)
-        } catch (t: Throwable) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Exception) {
             Log.w(TAG, "dumpsys package fallback failed", t)
-            return emptyMap()
+            return null
         }
         if (!result.isEffectivelySuccess) {
             Log.w(TAG, "dumpsys package fallback failed: ${result.stderr.ifEmpty { result.stdout }}")
-            return emptyMap()
+            return null
         }
 
         return parseDumpsysPackages(result.stdout, userIds) { pkg ->
@@ -346,20 +383,24 @@ object MultiUserApps {
     }
 
     private fun readCache(context: Context): Snapshot? {
-        memoryCache?.let { return it }
-        val json = prefs(context).getString(KEY_CACHE, null) ?: return null
-        return try {
-            val root = JSONObject(json)
-            val users = root.optJSONObject("users") ?: JSONObject()
-            val userNames = mutableMapOf<Int, String>()
-            users.keys().forEach { key ->
-                key.toIntOrNull()?.let { userNames[it] = users.optString(key) }
+        if (cacheLoaded) return memoryCache
+        return synchronized(cacheLock) {
+            if (cacheLoaded) return@synchronized memoryCache
+            cacheLoaded = true
+            val json = prefs(context).getString(KEY_CACHE, null) ?: return@synchronized null
+            try {
+                val root = JSONObject(json)
+                val users = root.optJSONObject("users") ?: JSONObject()
+                val userNames = mutableMapOf<Int, String>()
+                users.keys().forEach { key ->
+                    key.toIntOrNull()?.let { userNames[it] = users.optString(key) }
+                }
+                val apps = decodeApps(root.optJSONArray("apps") ?: JSONArray())
+                Snapshot(apps, userNames).also { memoryCache = it; persistedCache = it }
+            } catch (t: Exception) {
+                Log.w(TAG, "Corrupt secondary-user cache", t)
+                null
             }
-            val apps = decodeApps(root.optJSONArray("apps") ?: JSONArray())
-            Snapshot(apps, userNames).also { memoryCache = it }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Corrupt secondary-user cache", t)
-            null
         }
     }
 }

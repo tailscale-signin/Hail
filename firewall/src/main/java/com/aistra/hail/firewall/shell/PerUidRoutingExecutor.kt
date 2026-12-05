@@ -5,6 +5,7 @@ import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.firewall.FirewallCommands
+import kotlinx.coroutines.CancellationException
 class PerUidRoutingExecutor(
     private val context: Context,
     private val delegate: ShellExecutor
@@ -36,7 +37,13 @@ class PerUidRoutingExecutor(
 
         val requested = commands.map { parse(it.trim()) }
         val mirroring = mirroringClones()
-        val clones = if (mirroring) cloneIndex() else emptyMap()
+        val clones = try {
+            if (mirroring) cloneIndex() else emptyMap()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            return commands.map { ShellResult(1, "", error.message ?: "Profile scan unavailable") }
+        }
 
         val effective = LinkedHashMap<String, Int>()
         requested.forEach { (key, rule) ->
@@ -80,8 +87,7 @@ class PerUidRoutingExecutor(
     private fun mirroringClones(): Boolean = !MultiUserApps.isEnabled(context)
 
     private suspend fun cloneIndex(): Map<String, List<String>> =
-        MultiUserApps.snapshot(context).apps
-            .groupBy({ it.packageName }, { it.key })
+        MultiUserApps.snapshot(context, requireFresh = true).packageToCopies
 
     private fun resultFor(key: String, outcome: PerUidFirewall.RuleOutcome): ShellResult = when {
         outcome.success -> PER_UID_SUCCESS

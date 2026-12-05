@@ -19,71 +19,110 @@ import kotlinx.coroutines.Job
 data class HomeRow(val info: AppInfo, val application: ApplicationInfo?, val label: String,
                    val state: AppInfo.State, val pinned: Boolean, val whitelisted: Boolean,
                    val selected: Boolean, val grayscale: Boolean, val fontSize: Float,
-                   val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false)
+                   val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false, val iconVersion: Long = 0)
 
-class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(object : DiffUtil.ItemCallback<HomeRow>() {
-    override fun areItemsTheSame(oldItem: HomeRow, newItem: HomeRow) = oldItem.info == newItem.info
-    override fun areContentsTheSame(oldItem: HomeRow, newItem: HomeRow) =
-        oldItem.copy(application = newItem.application) == newItem
-}) {
+class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
+    data class Changes(val appearance: Boolean, val label: Boolean, val firewall: Boolean)
+
+    companion object {
+        val DIFF = object : DiffUtil.ItemCallback<HomeRow>() {
+            override fun areItemsTheSame(oldItem: HomeRow, newItem: HomeRow) = oldItem.info == newItem.info
+            override fun areContentsTheSame(oldItem: HomeRow, newItem: HomeRow) =
+                sameIconSource(oldItem, newItem) && oldItem.copy(application = newItem.application) == newItem
+
+            override fun getChangePayload(oldItem: HomeRow, newItem: HomeRow): Any? {
+                if (!sameIconSource(oldItem, newItem)) return null
+                // Moving a pin does not change its pixels. Risk data is not rendered by the Home row.
+                if (oldItem.copy(application = newItem.application, state = newItem.state,
+                        selected = newItem.selected, whitelisted = newItem.whitelisted,
+                        grayscale = newItem.grayscale, firewallBlocked = newItem.firewallBlocked,
+                        pinned = newItem.pinned, risk = newItem.risk) != newItem) return null
+                val appearance = oldItem.state != newItem.state || oldItem.grayscale != newItem.grayscale
+                return Changes(appearance, appearance || oldItem.selected != newItem.selected ||
+                    oldItem.whitelisted != newItem.whitelisted,
+                    oldItem.firewallBlocked != newItem.firewallBlocked || oldItem.state != newItem.state)
+            }
+        }
+
+        private fun sameIconSource(old: HomeRow, new: HomeRow) =
+            (old.application == null) == (new.application == null) &&
+                old.application?.sourceDir == new.application?.sourceDir && old.application?.icon == new.application?.icon
+    }
+
     lateinit var onItemClickListener: OnItemClickListener
     lateinit var onItemLongClickListener: OnItemLongClickListener
     val apps get() = currentList.map { it.info }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = ViewHolder(
         ItemHomeBinding.inflate(LayoutInflater.from(parent.context), parent, false)
-    )
+    ).also { holder ->
+        holder.binding.root.setOnClickListener { holder.bound?.let { onItemClickListener.onItemClick(it.info) } }
+        holder.binding.root.setOnLongClickListener {
+            holder.bound?.let { onItemLongClickListener.onItemLongClick(it.info) } ?: false
+        }
+    }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val row = getItem(position)
-        val frozen = row.state == AppInfo.State.FROZEN
-        val dim = frozen || row.state == AppInfo.State.NOT_INSTALLED
+        holder.bound = row
         holder.iconJob?.cancel()
         with(holder.binding) {
-            root.setOnClickListener { onItemClickListener.onItemClick(row.info) }
-            root.setOnLongClickListener { onItemLongClickListener.onItemLongClick(row.info) }
-            val ctx = root.context
             if (row.application != null) {
-                holder.iconJob = AppIconCache.loadIconBitmapAsync(ctx, row.application, myUserId, appIcon,
-                    row.grayscale && dim, darken = frozen)
+                holder.iconJob = AppIconCache.loadIconBitmapAsync(root.context, row.application, myUserId, appIcon,
+                    row.grayscale && (row.state == AppInfo.State.FROZEN || row.state == AppInfo.State.NOT_INSTALLED),
+                    darken = row.state == AppInfo.State.FROZEN)
             } else {
-                appIcon.setImageDrawable(ctx.packageManager.defaultActivityIcon)
-                AppIconCache.applyFilter(appIcon, grayscale = row.grayscale && frozen, darken = frozen)
+                appIcon.setImageDrawable(root.context.packageManager.defaultActivityIcon)
             }
-            appFirewallBadge.isVisible = row.firewallBlocked && !row.state.unavailable
+            appName.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+            appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, row.fontSize)
+            appAvailability.setText(com.aistra.hail.R.string.package_unavailable)
+        }
+        bindChanges(holder, row, Changes(appearance = true, label = true, firewall = true))
+    }
+
+    override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
+        val changes = payloads.filterIsInstance<Changes>()
+        if (changes.size != payloads.size || changes.isEmpty()) return onBindViewHolder(holder, position)
+        val row = getItem(position)
+        holder.bound = row
+        bindChanges(holder, row, Changes(changes.any { it.appearance }, changes.any { it.label }, changes.any { it.firewall }))
+    }
+
+    private fun bindChanges(holder: ViewHolder, row: HomeRow, changes: Changes) = with(holder.binding) {
+        val frozen = row.state == AppInfo.State.FROZEN
+        val dim = frozen || row.state == AppInfo.State.NOT_INSTALLED
+        if (changes.appearance) {
+            AppIconCache.applyFilter(appIcon, row.grayscale && dim, darken = frozen)
+            appName.isEnabled = !row.grayscale || row.state != AppInfo.State.NOT_INSTALLED
+            appAvailability.isVisible = row.state == AppInfo.State.NOT_FOUND
+            if (frozen) {
+                val color = holder.nameColors.getColorForState(appName.drawableState, holder.nameColors.defaultColor)
+                appName.setTextColor(Color.argb(Color.alpha(color), Color.red(color) / 2,
+                    Color.green(color) / 2, Color.blue(color) / 2))
+            } else appName.setTextColor(holder.nameColors)
+        }
+        if (changes.label) {
             appName.text = buildString {
                 if (row.selected) append("✓ ")
                 if (!row.grayscale && dim) append("❄️")
                 if (row.whitelisted) append("🔒")
                 append(row.label)
             }
-            // Frozen labels use explicit RGB brightness, without stacking the disabled palette's
-            // opacity reduction. Retained, uninstalled entries keep their separate presentation.
-            appName.isEnabled = !row.grayscale || row.state != AppInfo.State.NOT_INSTALLED
-            appName.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
-            val unavailable = row.state == AppInfo.State.NOT_FOUND
-            appAvailability.isVisible = unavailable
-            appAvailability.setText(com.aistra.hail.R.string.package_unavailable)
-            // The check mark identifies selection while app names keep the normal theme colours.
             root.isSelected = row.selected
-            if (frozen) {
-                val color = holder.nameColors.getColorForState(appName.drawableState, holder.nameColors.defaultColor)
-                appName.setTextColor(Color.argb(Color.alpha(color), Color.red(color) / 2,
-                    Color.green(color) / 2, Color.blue(color) / 2))
-            } else {
-                appName.setTextColor(holder.nameColors)
-            }
-            appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, row.fontSize)
         }
+        if (changes.firewall) appFirewallBadge.isVisible = row.firewallBlocked && !row.state.unavailable
     }
 
     override fun onViewRecycled(holder: ViewHolder) {
         holder.iconJob?.cancel()
+        holder.bound = null
         super.onViewRecycled(holder)
     }
 
     class ViewHolder(val binding: ItemHomeBinding) : RecyclerView.ViewHolder(binding.root) {
         var iconJob: Job? = null
+        var bound: HomeRow? = null
         val nameColors = binding.appName.textColors
     }
 

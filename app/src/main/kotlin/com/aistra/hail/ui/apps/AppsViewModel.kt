@@ -2,35 +2,27 @@ package com.aistra.hail.ui.apps
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
-import com.aistra.hail.HailApp
-import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.AppInfo
+import com.aistra.hail.app.AppMetadataRepository
 import com.aistra.hail.app.AppRisk
-import com.aistra.hail.app.AppRiskOrdering
 import com.aistra.hail.app.HailData
-import com.aistra.hail.utils.*
-import java.text.Collator
+import com.aistra.hail.utils.AppSearchIndex
+import com.aistra.hail.utils.AppIconCache
+import com.aistra.hail.utils.HLog
+import com.aistra.hail.utils.HPackages
 import kotlinx.coroutines.*
 
 data class InstalledRow(val info: ApplicationInfo, val label: String, val frozen: Boolean, val installed: Boolean,
                         val checked: Boolean, val grayscale: Boolean, val sortTime: Long,
-                        val risk: AppRisk = AppRisk())
+                        val risk: AppRisk = AppRisk(), val iconVersion: Long = 0)
 
 class AppsViewModel(application: Application) : AndroidViewModel(application) {
     val isRefreshing = MutableLiveData(false)
     val displayApps = MutableLiveData<List<InstalledRow>>()
-    // Entries live for a single package refresh. Searching and sorting reuse the Android metadata.
-    private class Entry(val record: HPackages.UserPackage, val info: ApplicationInfo, pm: PackageManager,
-                        val risk: AppRisk) {
-        val label by lazy { info.loadLabel(pm).toString() }
-        val packageInfo by lazy { HPackages.getUnhiddenPackageInfoOrNull(info.packageName) }
-    }
-
-    private var applications: List<Entry> = emptyList()
+    private var applications: AppMetadataRepository.Snapshot? = null
     private var query = ""
     private var loadJob: Job? = null
     private var filterJob: Job? = null
@@ -53,72 +45,50 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateAppList() {
+    fun updateAppList(forceRefresh: Boolean = false, refreshRoles: Boolean = false) {
         loadJob?.cancel()
         filterJob?.cancel()
         isRefreshing.value = true
         loadJob = viewModelScope.launch {
-            val pm = getApplication<HailApp>().packageManager
-            applications = withContext(Dispatchers.IO) {
-                val risks = AppRisks.snapshot(getApplication<HailApp>())
-                PackageLookup(HailData.workingMode).all(includeRetainedSystem = true).values.mapNotNull { record ->
-                    record.info?.let { Entry(record, it, pm, risks.classify(it)) }
-                }
+            try {
+                applications = AppMetadataRepository.snapshot(forceRefresh, refreshRoles)
+                updateDisplayAppList()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                HLog.e(error)
+                isRefreshing.value = false
             }
-            updateDisplayAppList()
         }
     }
 
     fun updateDisplayAppList() {
         filterJob?.cancel()
-        val source = applications
-        val search = query
-        val sort = HailData.sortBy
-        val mode = HailData.workingMode
+        val source = applications ?: return
+        val search = AppSearchIndex.Query(query, HailData.fuzzySearch, HailData.nineKeySearch)
+        val sort = HailData.sortBy ?: HailData.SORT_NAME
         val users = HailData.filterUserApps
         val system = HailData.filterSystemApps
         val frozenApps = HailData.filterFrozenApps
         val unfrozenApps = HailData.filterUnfrozenApps
         val riskFilter = HailData.appRiskFilter
         val gray = HailData.grayscaleIcon
-        val nineKey = HailData.nineKeySearch
         filterJob = viewModelScope.launch {
-            val filtered = withContext(Dispatchers.IO) {
-                val rows = source.mapNotNull { entry ->
+            val sorted = source.sorted(sort)
+            val filtered = withContext(Dispatchers.Default) {
+                sorted.mapNotNull { entry ->
                     ensureActive()
-                    val info = entry.info
-                    val record = entry.record
-                    val pkg = info.packageName
                     if (!riskFilter.matches(entry.risk.level)) return@mapNotNull null
-                    if (!(if (HPackages.isSystemApp(info)) system else users)) return@mapNotNull null
-                    val frozen = AppManager.state(record, mode) == AppInfo.State.FROZEN
-                    if (!(if (frozen) frozenApps else unfrozenApps)) return@mapNotNull null
-                    val label = entry.label
-                    if (search.isNotEmpty() && !(nineKey && NineKeySearch.search(search, pkg, label))
-                        && !FuzzySearch.search(pkg, search) && !FuzzySearch.search(label, search)
-                        && !PinyinSearch.searchPinyinAll(label, search)) return@mapNotNull null
+                    if (!(if (HPackages.isSystemApp(entry.info)) system else users)) return@mapNotNull null
+                    val frozen = entry.state == AppInfo.State.FROZEN
+                    if (!(if (frozen) frozenApps else unfrozenApps) || !entry.search.matches(search)) return@mapNotNull null
                     val timestamp = when (sort) {
-                        HailData.SORT_INSTALL -> entry.packageInfo?.firstInstallTime
-                        HailData.SORT_UPDATE -> entry.packageInfo?.lastUpdateTime
-                        else -> null
+                        HailData.SORT_INSTALL -> entry.firstInstallTime
+                        HailData.SORT_UPDATE -> entry.lastUpdateTime
+                        else -> 0L
                     }
-                    InstalledRow(info, label, frozen, record.installed,
-                        false, gray, timestamp ?: 0, entry.risk)
-                }
-                when (sort) {
-                    HailData.SORT_INSTALL -> rows.sortedBy { it.sortTime }
-                    HailData.SORT_UPDATE -> rows.sortedByDescending { it.sortTime }
-                    else -> {
-                        val collator = Collator.getInstance()
-                        val nameOrder = Comparator<InstalledRow> { first, second ->
-                            val labelOrder = collator.compare(first.label, second.label)
-                            if (labelOrder == 0) first.info.packageName.compareTo(second.info.packageName) else labelOrder
-                        }
-                        val ordering = if (sort == HailData.SORT_RISK_RECOMMENDED || sort == HailData.SORT_RISK_UNSAFE)
-                            AppRiskOrdering.comparator(sort == HailData.SORT_RISK_UNSAFE, { it.risk.level }, nameOrder)
-                        else nameOrder
-                        rows.sortedWith(ordering)
-                    }
+                    InstalledRow(entry.info, entry.label, frozen, entry.record.installed,
+                        false, gray, timestamp, entry.risk, maxOf(entry.iconVersion, AppIconCache.displayVersion(entry.info.packageName)))
                 }
             }
             val checked = HailData.checkedList.mapTo(hashSetOf()) { it.packageName }

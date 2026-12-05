@@ -22,6 +22,9 @@ import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.lang.reflect.InvocationTargetException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 
 object AppManager {
     val lockScreen: Boolean
@@ -41,6 +44,7 @@ object AppManager {
 
     /** Backend reconnects invalidate package availability just like a completed package change. */
     internal fun backendChanged() {
+        AppMetadataRepository.invalidate()
         changed.tryEmit(Unit)
     }
 
@@ -117,11 +121,14 @@ object AppManager {
                              mode: String = HailData.workingMode, source: String = "app_manager",
                              trace: DecisionTrace? = DecisionLog.change(source, frozen, mode)): FreezeResult {
         trace?.event("queued", null, "packages" to packages.size, "freeze" to frozen)
+        val touched = linkedSetOf<String>()
+        var refreshed = false
         return try {
             mutations.withLock {
                 withContext(Dispatchers.IO) {
+                    val mutationJob = currentCoroutineContext().job
                     val infoByPackage = mutableMapOf<String, ApplicationInfo>()
-                    val lookup = PackageLookup(mode, trace)
+                    val lookup = PackageLookup(mode, trace) { !mutationJob.isActive }
                     val targetSetting = if (frozen) lookup.disableSetting else PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                     trace?.event("backend_selected", null, "backend" to mode,
                         "requestedSetting" to targetSetting.takeIf { mode.endsWith(HailData.DISABLE) }, "reason" to when {
@@ -146,6 +153,7 @@ object AppManager {
                     }
                     val applied = FreezeBatch.run(packages, BuildConfig.APPLICATION_ID, frozen,
                         state = { pkg ->
+                            mutationJob.ensureActive()
                             val record = if (packages.size >= 8) lookup.fromInventory(pkg, forChange = true) else lookup.find(pkg)
                             if (shellDisable &&
                                 (record?.enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED ||
@@ -170,7 +178,12 @@ object AppManager {
                         },
                         trace = trace,
                         apply = { batch ->
+                            mutationJob.ensureActive()
+                            touched += batch
                             val succeeded = when (mode) {
+                                HailData.MODE_SU_DISABLE, HailData.MODE_SU_HIDE,
+                                HailData.MODE_SU_SUSPEND, HailData.MODE_SU_STOP ->
+                                    HShell.setAppsFrozen(batch, frozen, mode, trace, ::recordFailure) { !mutationJob.isActive }
                                 HailData.MODE_SHIZUKU_DISABLE -> {
                                     val service = lookup.shizuku
                                     if (service == null) {
@@ -178,6 +191,8 @@ object AppManager {
                                         emptySet()
                                     } else service.setDisabled(batch, frozen, singleWrites, trace, ::recordFailure)
                                 }
+                                HailData.MODE_SHIZUKU_SUSPEND ->
+                                    HShizuku.setAppsSuspended(batch, frozen, trace, ::recordFailure) { mutationJob.ensureActive() }
                                 HailData.MODE_OWNER_SUSPEND -> HPolicy.setSuspended(batch, frozen, trace)
                                 HailData.MODE_DHIZUKU_SUSPEND -> HDhizuku.setSuspended(batch, frozen, trace)
                                 else -> batch.filterTo(linkedSetOf()) { pkg ->
@@ -226,10 +241,13 @@ object AppManager {
                             failures.forEach { (pkg, detail) -> trace?.event("freeze_firewall_failed", pkg, "detail" to detail) }
                         }
                     } else emptyMap()
-                    if (applied.changed.isNotEmpty() || repaired.isNotEmpty() || unconfirmed.isNotEmpty()) {
+                    val refreshPackages = touched + repaired + unconfirmed
+                    if (refreshPackages.isNotEmpty()) {
+                        AppMetadataRepository.invalidate(refreshPackages)
                         changed.tryEmit(Unit)
                         app.setAutoFreezeService()
                     }
+                    refreshed = true
                     val single = result.changed.singleOrNull() ?: result.unchanged.singleOrNull()
                     val label = single?.let { pkg -> runCatching { infoByPackage[pkg]?.loadLabel(app.packageManager)?.toString() }.getOrNull() }
                     val failed = result.failed.singleOrNull()
@@ -255,6 +273,13 @@ object AppManager {
         } catch (e: Exception) {
             trace?.error("operation_failed", null, e)
             throw e
+        } finally {
+            // Cancellation or an uncertain backend response can still leave Android changed.
+            if (!refreshed && touched.isNotEmpty()) {
+                AppMetadataRepository.invalidate(touched)
+                changed.tryEmit(Unit)
+                app.setAutoFreezeService()
+            }
         }
     }
 

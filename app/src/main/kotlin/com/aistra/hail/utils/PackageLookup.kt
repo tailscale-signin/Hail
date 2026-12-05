@@ -4,15 +4,17 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import com.aistra.hail.app.HailData
 import com.aistra.hail.utils.HPackages.UserPackage
+import kotlinx.coroutines.CancellationException
 
 /** A current-user package view scoped to one refresh or batch. No state survives a mutation. */
-class PackageLookup(private val mode: String, private val trace: DecisionTrace? = null) {
+class PackageLookup(private val mode: String, private val trace: DecisionTrace? = null,
+                    private val isCancelled: () -> Boolean = { false }) {
     private val local by lazy { HPackages.packagesForUser() }
     val shizuku by lazy {
         if (mode == HailData.MODE_SHIZUKU_DISABLE && HShizuku.isAuthorized(trace))
             runCatching { HShizuku.Packages() }.onFailure { trace?.error("binder_open_failed", null, it) }.getOrNull() else null
     }
-    private val root by lazy { if (mode == HailData.MODE_SU_DISABLE) HShell.installedEnabledStates(trace) else null }
+    private val root by lazy { if (mode == HailData.MODE_SU_DISABLE) HShell.installedEnabledStates(trace, isCancelled) else null }
     val disableSetting: Int? get() = when (mode) {
         HailData.MODE_SHIZUKU_DISABLE -> runCatching { shizuku?.disableSetting }.onFailure { trace?.error("read_disable_setting_failed", null, it) }.getOrNull()
         HailData.MODE_SU_DISABLE, HailData.MODE_PRIVAPP_DISABLE, HailData.MODE_JAILBREAK_DISABLE ->
@@ -106,6 +108,7 @@ class PackageLookup(private val mode: String, private val trace: DecisionTrace? 
         val unconfirmed = mutableSetOf<String>()
         val confirmedRetained = mutableSetOf<String>()
         for (pkg in packages) {
+            if (isCancelled()) throw CancellationException("Package verification cancelled")
             val retained = if (pkg in retainedSettings) runCatching { service?.find(pkg) }
                 .onFailure { trace?.error("retained_readback_failed", pkg, it) }.getOrNull() else null
             if (pkg in retainedSettings && retained?.installed != true) {
@@ -122,7 +125,7 @@ class PackageLookup(private val mode: String, private val trace: DecisionTrace? 
                 stop = {
                     val accepted = when (mode) {
                         HailData.MODE_SHIZUKU_DISABLE -> service != null && HShizuku.forceStopApp(pkg, trace)
-                        HailData.MODE_SU_DISABLE -> HShell.forceStopApp(pkg, trace)
+                        HailData.MODE_SU_DISABLE -> HShell.forceStopApp(pkg, trace, isCancelled)
                         else -> HPackages.forceStopApp(pkg, trace)
                     }
                     trace?.event("force_stop", pkg, "succeeded" to accepted)
@@ -143,6 +146,7 @@ class PackageLookup(private val mode: String, private val trace: DecisionTrace? 
         val retained = mutableSetOf<String>()
         val unconfirmed = mutableSetOf<String>()
         for (pkg in packages) {
+            if (isCancelled()) throw CancellationException("Package verification cancelled")
             val record = runCatching { shizuku?.find(pkg) }
                 .onFailure { trace?.error("retained_readback_failed", pkg, it) }.getOrNull()
             val verified = record?.enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_ENABLED

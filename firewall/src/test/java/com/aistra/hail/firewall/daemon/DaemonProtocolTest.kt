@@ -20,7 +20,10 @@ class DaemonProtocolTest {
 
     @Test fun lifecycleRequiresExactCapabilityAndReceipt() {
         assertTrue(DaemonProtocol.isCurrent("OK HAIL-FIREWALL 2\n"))
-        for (reply in listOf("pong", "OK HAIL-FIREWALL 1", "OK HAIL-FIREWALL 3", "Error: Unauthorized", "")) {
+        assertTrue(DaemonProtocol.isCurrent("OK HAIL-FIREWALL 3"))
+        assertTrue(DaemonProtocol.supportsUidBatches("OK HAIL-FIREWALL 3"))
+        assertFalse(DaemonProtocol.supportsUidBatches("OK HAIL-FIREWALL 2"))
+        for (reply in listOf("pong", "OK HAIL-FIREWALL 1", "OK HAIL-FIREWALL 4", "Error: Unauthorized", "")) {
             assertFalse(DaemonProtocol.isCurrent(reply))
         }
         assertTrue(DaemonProtocol.stopAccepted("OK STOPPING"))

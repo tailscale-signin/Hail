@@ -69,6 +69,7 @@ shizuku_dir="$(adb shell pm path moe.shizuku.privileged.api | tr -d '\r' | sed -
 test -n "$shizuku_dir"
 adb shell "$shizuku_dir/lib/x86_64/libshizuku.so"
 classes=com.aistra.hail.app.DeviceFreezeTest,com.aistra.hail.ui.settings.BackupSettingsTest,com.aistra.hail.ui.settings.BulkShortcutLauncherTest,com.aistra.hail.ui.apps.SystemAppsTest,com.aistra.hail.ui.apps.AppRiskPresentationTest,com.aistra.hail.ui.FreezeFeedbackTest,com.aistra.hail.ui.settings.DebugLogTest,com.aistra.hail.ui.settings.IndividualShortcutBatchTest,com.aistra.hail.utils.AppIconFilterTest,com.aistra.hail.utils.ShortcutIconProviderTest,com.aistra.hail.utils.ShortcutPinStagingTest,com.aistra.hail.utils.ShizukuCompatibilityTest,com.aistra.hail.utils.ShizukuCommandServiceTest,com.aistra.hail.utils.DisabledNetworkTest,com.aistra.hail.utils.FirewallNetworkTest,com.aistra.hail.ui.firewall.FirewallTabTest,com.aistra.hail.ui.firewall.FirewallWidgetEntryTest
+classes+=,com.aistra.hail.ui.apps.RowPayloadTest,com.aistra.hail.utils.IconPackDecodingTest
 # Have the complete APK on the device before instrumentation starts. Keep Android's startup diagnostics on failure.
 capture_runner_state() {
     local prefix="$1"
@@ -77,6 +78,88 @@ capture_runner_state() {
     timeout 8s adb shell dumpsys activity activities > "$report/$prefix-activities.txt" || true
     timeout 8s adb shell dumpsys window windows > "$report/$prefix-windows.txt" || true
     timeout 8s adb shell ps -A > "$report/$prefix-processes.txt" || true
+}
+run_firewall_journal_suite() {
+    # A library's instrumentation APK contains its target; it runs in a separate
+    # package and uses disposable SQLite fixtures on this same emulator.
+    local directory=.ci-apks/firewall-androidTest
+    local journal_report=firewall/build/outputs/androidTest-results/connected/journal
+    local instrumentation rc=0
+    mkdir -p "$journal_report"
+    (cd "$directory" && sha256sum -c SHA256SUMS)
+    instrumentation=$(python3 - "$directory" <<'PY'
+from pathlib import Path
+import json
+import sys
+directory = Path(sys.argv[1])
+metadata = json.loads(directory.joinpath('output-metadata.json').read_text())
+assert metadata['applicationId'] == 'com.aistra.hail.firewall.test', 'Unexpected firewall test application ID'
+assert len(metadata['elements']) == 1, 'Expected one firewall instrumentation APK'
+filename = metadata['elements'][0]['outputFile']
+assert Path(filename).name == filename and filename.endswith('.apk'), 'Invalid APK filename'
+assert sorted(path.name for path in directory.glob('*.apk')) == [filename], 'APK and metadata disagree'
+print(directory / filename)
+PY
+    )
+    "$sdk_tools/apksigner" verify --print-certs "$instrumentation" > "$journal_report/instrumentation-certificate.txt"
+    adb install --no-incremental --no-streaming -t "$instrumentation"
+    timeout 2m adb shell am instrument -w -r \
+        -e class com.aistra.hail.firewall.firewall.FirewallJournalStoreTest \
+        com.aistra.hail.firewall.test/androidx.test.runner.AndroidJUnitRunner \
+        2>&1 | tr -d '\r' | tee "$journal_report/runner.txt" || rc=$?
+    if ! python3 - "$journal_report/runner.txt" "$rc" <<'PY'
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+log = Path(sys.argv[1])
+expected = {('com.aistra.hail.firewall.firewall.FirewallJournalStoreTest', name) for name in (
+    'migratesLegacyAndRetainsPendingRecordsAcrossReopen',
+    'unchangedSaveDoesNotRewriteAndFailedTransactionRollsBackEveryRow',
+    'staleWriterCannotDiscardAnotherOperationsRecoveryRecords',
+    'newBootDoesNotReuseOldKernelOwnership',
+    'missingOrCorruptMigratedDatabaseFailsClosedAndIsPreserved',
+)}
+bundle, results = {}, {}
+finished = False
+for line in log.read_text().splitlines():
+    if line.startswith('INSTRUMENTATION_STATUS: '):
+        key, sep, value = line.removeprefix('INSTRUMENTATION_STATUS: ').partition('=')
+        if sep:
+            bundle[key] = value
+    elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
+        code = int(line.split(': ', 1)[1])
+        if code != 1 and 'class' in bundle and 'test' in bundle:
+            results[(bundle['class'], bundle['test'])] = code
+        bundle.clear()
+    elif line == 'INSTRUMENTATION_CODE: -1':
+        finished = True
+expected |= set(results)
+suite = ET.Element('testsuite', name='Hail.FirewallJournal.Android16')
+failures = 0
+for cls, name in sorted(expected):
+    node = ET.SubElement(suite, 'testcase', classname=cls, name=name)
+    code = results.get((cls, name))
+    if code != 0:
+        failures += 1
+        message = 'No completion record' if code is None else f'Instrumentation status {code}'
+        ET.SubElement(node, 'failure', message=message)
+        print(f'{cls}.{name}: {message}', file=sys.stderr)
+if int(sys.argv[2]) != 0 or not finished:
+    failures += 1
+    node = ET.SubElement(suite, 'testcase', classname='AndroidJUnitRunner', name='completed')
+    ET.SubElement(node, 'failure', message=f'Runner exit {sys.argv[2]}; completed={finished}')
+suite.set('tests', str(len(suite)))
+suite.set('failures', str(failures))
+ET.ElementTree(suite).write(log.with_name('TEST-FirewallJournal.xml'), encoding='utf-8', xml_declaration=True)
+if failures:
+    raise SystemExit('Firewall journal instrumentation did not complete successfully.')
+print(f'Verified {len(expected)} firewall journal instrumentation scenarios.')
+PY
+    then
+        capture_runner_state firewall-journal-failure
+        return 1
+    fi
+    adb uninstall com.aistra.hail.firewall.test
 }
 capture_release_failure() {
     local prefix="$1"
@@ -122,6 +205,7 @@ run_device_suite() {
     cat "$report/runner.txt"
     return "$rc"
 }
+run_firewall_journal_suite
 rc=0
 run_device_suite || rc=$?
 if [[ $rc == 2 ]]; then

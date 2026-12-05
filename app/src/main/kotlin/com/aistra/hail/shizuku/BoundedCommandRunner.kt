@@ -35,10 +35,11 @@ internal object CommandLimits {
 
 /** Consumes the merged stdout/stderr pipe while the process runs, even after the retained output is full. */
 internal class BoundedCommandRunner {
-    fun execute(argv: List<String>, timeoutMs: Long, cancelled: AtomicBoolean): CommandResult {
+    fun execute(argv: List<String>, timeoutMs: Long, cancelled: AtomicBoolean,
+                isCancelled: () -> Boolean = { false }): CommandResult {
         CommandLimits.validate(argv)
         require(timeoutMs in 1..CommandLimits.MAX_TIMEOUT_MS)
-        if (cancelled.get()) return CommandResult(130, "Command cancelled")
+        if (cancelled.get() || isCancelled()) return CommandResult(130, "Command cancelled")
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         val process = ProcessBuilder(argv).redirectErrorStream(true).start()
         val retained = ByteArrayOutputStream()
@@ -69,7 +70,7 @@ internal class BoundedCommandRunner {
                     exit = finished
                     break
                 }
-                if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                if (cancelled.get() || isCancelled() || Thread.currentThread().isInterrupted) {
                     exit = 130
                     break
                 }

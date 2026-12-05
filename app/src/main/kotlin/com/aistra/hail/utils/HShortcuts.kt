@@ -10,11 +10,13 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.util.AtomicFile
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.aistra.hail.HailApp.Companion.app
+import com.aistra.hail.BuildConfig
 import com.aistra.hail.R
 import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.HailApi
@@ -25,9 +27,67 @@ import com.aistra.hail.ui.api.ApiActivity
 import com.aistra.hail.ui.api.InternalActionActivity
 import kotlinx.coroutines.CancellationException
 import me.zhanghai.android.appiconloader.AppIconLoader
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileNotFoundException
 import kotlin.math.roundToInt
 
 object HShortcuts {
+    private val maintenanceLock = Any()
+
+    /** Persist failed deltas so a shortcut approval or process restart cannot lose a package update. */
+    fun refreshPinnedAppShortcutsIfNeeded(changedPackages: Set<String> = emptySet(), forceFullRefresh: Boolean = false): Boolean =
+        synchronized(maintenanceLock) {
+            if (!HTarget.O) return@synchronized true
+            val journal = AtomicFile(File(app.noBackupFilesDir, "shortcut-metadata-v1.json"))
+            try {
+                val saved = try {
+                    // openRead also recovers AtomicFile's backup after an interrupted write.
+                    journal.openRead().bufferedReader().use { JSONObject(it.readText()) }
+                } catch (_: FileNotFoundException) {
+                    JSONObject()
+                } catch (error: Exception) {
+                    HLog.e(error)
+                    JSONObject()
+                }
+                @Suppress("DEPRECATION")
+                val locales = if (Build.VERSION.SDK_INT >= 24) app.resources.configuration.locales.toLanguageTags()
+                    else app.resources.configuration.locale.toLanguageTag()
+                val version = "1:${BuildConfig.VERSION_CODE}:$locales"
+                val dirty = LinkedHashSet<String>().apply {
+                    saved.optJSONArray("dirty")?.let { values ->
+                        for (index in 0 until values.length()) values.optString(index).takeIf(String::isNotBlank)?.let(::add)
+                    }
+                    addAll(changedPackages)
+                }
+                val full = forceFullRefresh || saved.optString("version") != version
+                if (!full && dirty.isEmpty()) return@synchronized true
+                fun persist(value: JSONObject) {
+                    val output = journal.startWrite()
+                    try {
+                        output.write(value.toString().toByteArray(Charsets.UTF_8))
+                        journal.finishWrite(output)
+                    } catch (error: Exception) {
+                        journal.failWrite(output)
+                        throw error
+                    }
+                }
+                // Preserve an unfinished full refresh as well as package deltas before touching Android.
+                persist(JSONObject().put("version", if (full) "" else version).put("dirty", JSONArray(dirty)))
+                val complete = ShortcutPinStaging.mutate(app) {
+                    refreshPinnedAppShortcutsNow(false, if (full) null else dirty, dirty)
+                }
+                if (complete) persist(JSONObject().put("version", version).put("dirty", JSONArray()))
+                complete
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                HLog.e(error)
+                false
+            }
+        }
+
     // Legacy pin broadcasts launch as the home app and use the public confirmation screen.
     private val shortcutActivity get() = if (HTarget.O) InternalActionActivity::class.java else ApiActivity::class.java
 
@@ -160,7 +220,8 @@ object HShortcuts {
         refreshPinnedAppShortcutsNow(regenerateIcons)
     }
 
-    private fun refreshPinnedAppShortcutsNow(regenerateIcons: Boolean): Boolean {
+    private fun refreshPinnedAppShortcutsNow(regenerateIcons: Boolean, packages: Set<String>? = null,
+                                            iconsForPackages: Set<String> = emptySet()): Boolean {
         if (!HTarget.O) return true
         return try {
             // Old backups can contain disabled records without an intent. Read the native
@@ -169,11 +230,13 @@ object HShortcuts {
                 "Shortcut service unavailable"
             }.pinnedShortcuts
             val updates = ArrayList<ShortcutInfoCompat>()
+            var updatesContainIcons = false
             var complete = true
             fun submit(): Boolean {
                 if (updates.isEmpty()) return true
                 val applied = ShortcutManagerCompat.updateShortcuts(app, updates)
                 updates.clear()
+                updatesContainIcons = false
                 return applied
             }
             for (pin in pins) {
@@ -186,25 +249,31 @@ object HShortcuts {
                     continue
                 }
                 val pkg = action.getStringExtra(HailData.KEY_PACKAGE)
+                if (packages != null && pkg !in packages) continue
+                val updateIcon = regenerateIcons || pkg in iconsForPackages
                 val info = pkg?.let {
-                    if (regenerateIcons) HPackages.findForUser(it, listed = { null })
+                    if (updateIcon) HPackages.findForUser(it, listed = { null })
                         ?.takeIf { target -> target.installed }?.info
                     else HPackages.getApplicationInfoOrNull(it)
                 }
                 if (pkg != null && info == null) {
                     // An app may not have finished installing during device restore. Preserve the
                     // pin and report a partial repair so first-open repair can retry next time.
-                    if (regenerateIcons) complete = false
+                    if (updateIcon) complete = false
                     continue
                 }
                 val label = if (action.action == HailApi.ACTION_LAUNCH && info != null) {
                     info.loadLabel(app.packageManager).ifBlank { pkg ?: pin.id }
                 } else pin.shortLabel?.takeIf { it.isNotBlank() } ?: pin.id
+                if (!updateIcon && pin.shortLabel?.toString() == label.toString() &&
+                    request.component?.packageName == app.packageName &&
+                    request.component?.className == InternalActionActivity::class.java.name &&
+                    request.getStringExtra(HailApi.EXTRA_ORIGIN) == HailApi.SHORTCUT) continue
                 val update = ShortcutInfoCompat.Builder(app, pin.id)
                     .setShortLabel(label)
                     .setIntent(Intent(request).putExtra(HailApi.EXTRA_ORIGIN, HailApi.SHORTCUT)
                         .setClass(app, InternalActionActivity::class.java))
-                if (regenerateIcons) {
+                if (updateIcon) {
                     val icon = when (action.action) {
                         HailApi.ACTION_LAUNCH, HailApi.ACTION_FREEZE, HailApi.ACTION_UNFREEZE,
                         Intent.ACTION_SHOW_APP_INFO -> appShortcutIconOrNull(info)
@@ -224,9 +293,11 @@ object HShortcuts {
                     update.setIcon(icon)
                 }
                 updates.add(update.build())
+                updatesContainIcons = updatesContainIcons || updateIcon
                 // Legacy bitmap updates remain below Binder's parcel budget. URI updates are small;
                 // metadata-only refresh omits icons and retains the current launcher image.
-                if (regenerateIcons && updates.size == ICON_REFRESH_BATCH_SIZE && !submit()) return false
+                if (updates.size >= (if (updatesContainIcons) ICON_REFRESH_BATCH_SIZE else METADATA_REFRESH_BATCH_SIZE) &&
+                    !submit()) return false
             }
             submit() && complete
         } catch (e: CancellationException) {
@@ -351,4 +422,5 @@ object HShortcuts {
     // Even a launcher reporting an excessive maximum must not receive a multi-megabyte icon.
     private const val MAX_ICON_EDGE = 256
     private const val ICON_REFRESH_BATCH_SIZE = 2
+    private const val METADATA_REFRESH_BATCH_SIZE = 64
 }

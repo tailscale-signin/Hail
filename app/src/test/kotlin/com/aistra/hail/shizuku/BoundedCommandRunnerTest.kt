@@ -61,4 +61,17 @@ class BoundedCommandRunnerTest {
             }
         }
     }
+
+    @Test fun callerCancellationIsObservedWithoutCancellingASharedService() {
+        val active = AtomicBoolean(true)
+        val trigger = thread(isDaemon = true) { Thread.sleep(100); active.set(false) }
+        val result = BoundedCommandRunner().execute(
+            listOf("/bin/sh", "-c", "printf 'started'; exec sleep 20"), 5_000, AtomicBoolean(false)) { !active.get() }
+        trigger.join()
+        assertEquals(130, result.exitCode)
+        assertFalse(result.timedOut)
+        assertEquals("started", result.output)
+        assertEquals(130, BoundedCommandRunner().execute(listOf("/no/such/command"), 100,
+            AtomicBoolean(false)) { true }.exitCode)
+    }
 }

@@ -2,6 +2,15 @@ package com.aistra.hail.utils
 
 import android.os.Build
 import androidx.annotation.RequiresApi
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import com.aistra.hail.app.HailData
+import com.aistra.hail.HailApp.Companion.app
+import com.aistra.hail.shizuku.BoundedCommandRunner
+import com.aistra.hail.shizuku.CommandLimits
+import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.io.File
 
 object HShell {
     private val userArg: String
@@ -15,26 +24,35 @@ object HShell {
         }
     }.getOrElse { 1 to it.stackTraceToString() }
 
-    private fun execSU(command: String) = execute(command, true)
+    private fun execSU(command: String, isCancelled: () -> Boolean = { false }): Pair<Int, String?> = try {
+        val result = BoundedCommandRunner().execute(listOf("su", "-c", command),
+            CommandLimits.MAX_TIMEOUT_MS, AtomicBoolean(false), isCancelled)
+        if (result.exitCode == 130 && isCancelled()) throw CancellationException("Root command cancelled")
+        (if (result.exitCode == 0 && result.truncated) result.copy(exitCode = 1) else result).asPair()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        1 to error.stackTraceToString()
+    }
 
     val checkSU get() = execSU("whoami").first == 0
 
     val lockScreen get() = execSU("input keyevent KEYCODE_POWER").first == 0
 
-    private fun packageCommand(command: String, pkg: String, trace: DecisionTrace?): Boolean {
-        val (code, message) = execSU(command)
+    private fun packageCommand(command: String, pkg: String, trace: DecisionTrace?, isCancelled: () -> Boolean = { false }): Boolean {
+        val (code, message) = execSU(command, isCancelled)
         trace?.event("root_response", pkg, "exitCode" to code,
             "error" to if (code == 0) null else message?.lineSequence()?.firstOrNull())
         return code == 0
     }
 
-    fun forceStopApp(packageName: String, trace: DecisionTrace? = null): Boolean =
-        packageCommand("am force-stop $userArg $packageName", packageName, trace)
+    fun forceStopApp(packageName: String, trace: DecisionTrace? = null, isCancelled: () -> Boolean = { false }): Boolean =
+        packageCommand("am force-stop $userArg $packageName", packageName, trace, isCancelled)
 
     /** Query once per batch as the same root identity and Android user that will perform the write. */
-    fun installedEnabledStates(trace: DecisionTrace? = null): Map<String, Boolean>? {
+    fun installedEnabledStates(trace: DecisionTrace? = null, isCancelled: () -> Boolean = { false }): Map<String, Boolean>? {
         val user = HPackages.myUserId
-        val (code, output) = execSU("pm list packages --user $user && echo HAIL_DISABLED && pm list packages -d --user $user")
+        val (code, output) = execSU("pm list packages --user $user && echo HAIL_DISABLED && pm list packages -d --user $user", isCancelled)
         trace?.event("root_inventory", null, "user" to user, "exitCode" to code)
         if (code != 0 || output == null) return null
         val sections = output.lineSequence().map(String::trim).toList()
@@ -66,6 +84,74 @@ object HShell {
         val verified = exact && "package:$packageName" in lines
         trace?.event("readback", packageName, "reader" to "root pm list packages $filter", "exitCode" to code,
             "settingReader" to "local PackageManager", "observedSetting" to observed, "verified" to verified)
+        return verified
+    }
+
+    /** One bounded root process per chunk, with independently verified per-package results. */
+    fun setAppsFrozen(packages: List<String>, frozen: Boolean, mode: String, trace: DecisionTrace?,
+                      onFailure: (String, Exception) -> Unit, isCancelled: () -> Boolean = { false }): Set<String> {
+        // The permit check adds bytes per command; 32 worst-case package names fit
+        // the command runner's argument budget with the app-private token path.
+        if (packages.size > 32) return packages.chunked(32).flatMapTo(linkedSetOf()) {
+            setAppsFrozen(it, frozen, mode, trace, onFailure, isCancelled)
+        }
+        val action = when (mode) {
+            HailData.MODE_SU_DISABLE -> if (frozen) "disable" else "enable"
+            HailData.MODE_SU_HIDE -> if (frozen) "hide" else "unhide"
+            HailData.MODE_SU_SUSPEND -> if (frozen) "suspend" else "unsuspend"
+            HailData.MODE_SU_STOP -> if (frozen) "force-stop" else return emptySet()
+            else -> return emptySet()
+        }
+        val disable = mode == HailData.MODE_SU_DISABLE
+        val permit = try { File.createTempFile("hail-root-batch-", ".active", app.cacheDir) }
+        catch (error: Exception) { packages.forEach { onFailure(it, error) }; return emptySet() }
+        val (batch, result) = try {
+            val request = RootPackageBatch.create(packages, HPackages.myUserId, action,
+                if (disable) if (frozen) "-d" else "-e" else null, permit.absolutePath)
+            request to BoundedCommandRunner().execute(listOf("su", "-c", request.script),
+                CommandLimits.MAX_TIMEOUT_MS, AtomicBoolean(false), isCancelled)
+        } catch (error: Exception) {
+            packages.forEach { onFailure(it, error) }
+            return emptySet()
+        } finally {
+            // Killing su need not kill its privileged child. The shell also checks this
+            // permit before each target, so cancellation cannot continue through the chunk.
+            permit.delete()
+        }
+        if (result.exitCode == 130 && isCancelled()) throw CancellationException("Root package batch cancelled")
+        val parsed = batch.parse(result.output)
+        trace?.event("root_batch", null, "size" to packages.size, "action" to action,
+            "complete" to parsed.complete, "exitCode" to result.exitCode, "timedOut" to result.timedOut)
+        val verified = linkedSetOf<String>()
+        packages.forEachIndexed { index, pkg ->
+            try {
+                val receipt = parsed.receipts[index]
+                check(parsed.complete && receipt != null && receipt.exitCode == 0 &&
+                    !result.truncated && !result.timedOut && result.exitCode == 0) {
+                    receipt?.output?.take(350)?.takeIf(String::isNotBlank)
+                        ?: "Root batch result is incomplete for $pkg; inspect state before retrying"
+                }
+                val info = HPackages.getApplicationInfoOrNull(pkg)
+                val observedSetting = if (disable) HPackages.currentEnabledSetting(pkg) else null
+                val expected = if (frozen) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                val reached = when (mode) {
+                    HailData.MODE_SU_DISABLE -> pkg in parsed.inventory.orEmpty() &&
+                        (if (observedSetting != null) observedSetting == expected else
+                            "Package $pkg new state: ${if (frozen) "disabled" else "enabled"}" in receipt.output.lineSequence().map(String::trim))
+                    HailData.MODE_SU_HIDE -> info != null && HPackages.isHidden(info) == frozen
+                    HailData.MODE_SU_SUSPEND -> info != null && HTarget.N &&
+                        (info.flags and ApplicationInfo.FLAG_SUSPENDED != 0) == frozen
+                    HailData.MODE_SU_STOP -> info != null && info.flags and ApplicationInfo.FLAG_STOPPED != 0
+                    else -> false
+                }
+                trace?.event("readback", pkg, "reader" to "root batch and PackageManager", "observedSetting" to observedSetting,
+                    "verified" to reached)
+                check(reached) { "Root package state could not be verified for $pkg" }
+                verified += pkg
+            } catch (error: Exception) {
+                onFailure(pkg, error)
+            }
+        }
         return verified
     }
 

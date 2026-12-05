@@ -16,4 +16,6 @@ interface IShizuWallUserService {
     String resolvePackageUid(int userId, String packageName) = 10;
     String getFirewallChainState() = 11;
     String finishForegroundLeases() = 12;
+    String[] getUidFirewallRules(in int[] chains, in int[] uids) = 13;
+    String[] setUidFirewallRulesChecked(in int[] chains, in int[] uids, in int[] expected, in int[] rules) = 14;
 }
