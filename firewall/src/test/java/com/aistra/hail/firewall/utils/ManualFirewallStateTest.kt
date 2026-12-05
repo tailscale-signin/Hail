@@ -146,6 +146,49 @@ class ManualFirewallStateTest {
         assertEquals(FirewallProtectionState.PROTECTED, ManualFirewallState.protection(legacy))
     }
 
+    @Test fun freshAutomaticObservationCompletesOnlyExactEligibleManualClaims() {
+        val prefs = MemoryPreferences()
+        prefs.edit().putInt(ManualFirewallState.KEY_BOOT, 5).commit()
+        val requested = setOf("fresh", "unobserved.alias", "scope", "allow")
+        ManualFirewallState.recordRequest(prefs, requested, emptySet(), intent = true)
+        ManualFirewallState.recordResults(prefs, requested, emptySet(), requested, emptySet())
+        ManualFirewallState.invalidateVerification(prefs, requested)
+        ManualFirewallState.recordScopeRequest(prefs, "scope", MainActivity.KEY_MOBILE_ONLY_APPS, setOf("scope"))
+        ManualFirewallState.recordRequest(prefs, emptySet(), setOf("allow"))
+        ManualFirewallState.recordRetryability(prefs, mapOf("fresh" to "[UID_BATCH_READBACK]",
+            "unobserved.alias" to "[UID_READBACK_UNAVAILABLE]", "_watcher" to "[BACKEND_NOT_READY]"))
+        ManualFirewallState.requestChain(prefs, true)
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("fresh", "scope", "allow", "automatic.only"))
+        assertEquals(setOf("fresh"), ManualFirewallState.verifiedKeys(prefs))
+        assertEquals(setOf("unobserved.alias", "scope"), ManualFirewallState.pendingBlocks(prefs))
+        assertEquals(setOf("allow"), ManualFirewallState.pendingAllows(prefs))
+        assertEquals(setOf("scope"), ManualFirewallState.pendingScopes(prefs))
+        assertEquals(requested - "allow", ManualFirewallState.requestedKeys(prefs))
+        assertEquals("ENABLE", ManualFirewallState.pendingChain(prefs))
+        assertEquals(2, prefs.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+    }
+
+    @Test fun freshObservationRequiresLiveIntentAndMatchingKnownBootAndPreservesLegacyFailures() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("a"), emptySet(), intent = true)
+        prefs.edit().putInt(ManualFirewallState.KEY_FAILURE_COUNT, 1).commit()
+        ManualFirewallState.recordFreshVerification(prefs, -1, setOf("a"))
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("a"))
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        prefs.edit().putInt(ManualFirewallState.KEY_BOOT, 4).commit()
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("a"))
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        prefs.edit().putInt(ManualFirewallState.KEY_BOOT, 5).commit()
+        ManualFirewallState.recordIntent(prefs, false)
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("a"))
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        ManualFirewallState.recordIntent(prefs, true)
+        ManualFirewallState.recordFreshVerification(prefs, 5, setOf("a"))
+        assertEquals(setOf("a"), ManualFirewallState.verifiedKeys(prefs))
+        assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+        assertEquals(1, prefs.getInt(ManualFirewallState.KEY_FAILURE_COUNT, -1))
+    }
+
     private class MemoryPreferences : SharedPreferences {
         private val values = linkedMapOf<String, Any?>()
         val committed = mutableListOf<Map<String, Any?>>()

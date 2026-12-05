@@ -187,6 +187,15 @@ class FirewallNetworkTest {
             try {
                 AppManager.changeFrozen(listOf(target), true, mode = HailData.MODE_SHIZUKU_DISABLE)
                 assertTrue(target in FreezeFirewall.activeKeys(context))
+                // The automatic owner predates an overlapping manual request for this exact key.
+                prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target)).commit()
+                val manual = FirewallUtils.toggleResult(context, prefs, true)
+                assertTrue(manual.diagnosticSummary(), manual.success && manual.errors.isEmpty())
+                assertTrue(target in ManualFirewallState.verifiedKeys(prefs))
+                val helper = requireNotNull(ShizukuUserServiceManager.obtain(context))
+                fun writes(): Long = Regex("(?:^|\\s)writes=([0-9]+)(?=\\s|$)")
+                    .find(helper.firewallVerificationMetrics)?.groupValues?.get(1)?.toLong()
+                    ?: error("The current helper must expose verification counters")
                 // Model an earlier acquisition queued before its package state became unreadable.
                 FirewallUtils.stateLock.withLock {
                     assertTrue(prefs.edit().putStringSet("freeze_firewall_pending", setOf(control)).commit())
@@ -196,8 +205,19 @@ class FirewallNetworkTest {
                 assertEquals(2, unknown.pending)
                 assertTrue("PACKAGE_STATE_UNAVAILABLE" in unknown.categories)
                 assertFalse(target in FreezeFirewall.activeKeys(context))
+                assertFalse(target in ManualFirewallState.verifiedKeys(prefs))
+                assertTrue(target in ManualFirewallState.pendingBlocks(prefs))
                 assertFalse(control in FreezeFirewall.owners(context))
                 assertEquals("Unknown metadata never grants permission for a new deny", 0, PerUidFirewall.readRule(context, controlUid, 9))
+                val before = writes()
+                val recovered = FreezeFirewall.reconcile(context, setOf(target), emptySet())
+                assertTrue(recovered.errors.toString(), recovered.errors.isEmpty())
+                assertEquals(1, recovered.verified)
+                assertTrue(target in FreezeFirewall.activeKeys(context))
+                assertTrue(target in ManualFirewallState.verifiedKeys(prefs))
+                assertFalse(target in ManualFirewallState.pendingBlocks(prefs))
+                assertEquals(FirewallProtectionState.PROTECTED, ManualFirewallState.protection(prefs))
+                assertEquals("Fresh shared evidence completes manual policy without replaying UID rules", before, writes())
                 // Model process death after the explicit release intent was durably written.
                 FirewallUtils.stateLock.withLock {
                     assertTrue(prefs.edit().putStringSet("freeze_firewall_pending_releases_v2", setOf(target)).commit())

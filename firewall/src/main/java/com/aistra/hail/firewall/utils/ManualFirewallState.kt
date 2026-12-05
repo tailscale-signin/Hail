@@ -101,6 +101,14 @@ object ManualFirewallState {
         }
     }
 
+    /** A fresh exact-key observation may complete an existing claim, never create policy. */
+    internal fun recordFreshVerification(prefs: SharedPreferences, currentBoot: Int, freshKeys: Set<String>) {
+        if (!intent(prefs) || currentBoot < 0 || prefs.getInt(KEY_BOOT, -1) != currentBoot) return
+        val verified = freshKeys.intersect(requestedKeys(prefs)) - pendingAllows(prefs) - pendingScopes(prefs)
+        if (verified.isEmpty()) return
+        recordDynamicResults(prefs, verified, emptySet(), verified, emptySet(), emptyMap())
+    }
+
     fun recordDynamicRequest(prefs: SharedPreferences, blocks: Set<String>, allows: Set<String>) {
         check((blocks + allows).intersect(pendingScopes(prefs)).isEmpty()) {
             "A scope transition still requires verified restoration [UID_RULE_UNCERTAIN]"

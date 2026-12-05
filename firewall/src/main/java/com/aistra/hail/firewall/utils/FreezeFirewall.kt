@@ -436,6 +436,7 @@ object FreezeFirewall {
             val prefs = prefs(context)
             val remaining = tracked(context).intersect(considered)
             val verified = fresh.intersect(owners(prefs)).intersect(verifiedKeys(context, prefs)) - releases(prefs)
+            ManualFirewallState.recordFreshVerification(prefs, boot(context), verified)
             FreezeFirewallReconcileResult(checked.size, verified.size, (remaining - verified).size,
                 (original - remaining).size, errors.filterKeys { it in remaining }.toMap())
         }
