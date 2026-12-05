@@ -64,6 +64,8 @@ internal class FirewallReconciliationGate {
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
     private val requested = java.util.concurrent.atomic.AtomicLong(0)
 
+    fun isRunning(): Boolean = running.get()
+
     fun request(): Boolean {
         requested.incrementAndGet()
         return running.compareAndSet(false, true)

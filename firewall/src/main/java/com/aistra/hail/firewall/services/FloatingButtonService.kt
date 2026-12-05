@@ -9,9 +9,12 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.core.app.NotificationCompat
 import com.aistra.hail.firewall.R
+import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.ui.MainActivity
-import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.FirewallControlPresentation
+import com.aistra.hail.firewall.utils.FirewallControlTrace
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 
 class FloatingButtonService : Service() {
 
@@ -64,11 +67,8 @@ class FloatingButtonService : Service() {
     private val scope = CoroutineScope(Dispatchers.Main + job)
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (FirewallControlPresentation.changed(key)) updateFabAppearance()
         when (key) {
-            MainActivity.KEY_FIREWALL_ENABLED,
-            MainActivity.KEY_ACTIVE_PACKAGES,
-            MainActivity.KEY_FIREWALL_SAVED_ELAPSED -> updateFabAppearance()
-
             KEY_FLOATING_IDLE_OPACITY,
             KEY_FLOATING_SIZE,
             KEY_FLOATING_FADE_DELAY,
@@ -89,6 +89,7 @@ class FloatingButtonService : Service() {
         startForeground(NOTIFICATION_ID, createNotification())
         sharedPreferences.registerOnSharedPreferenceChangeListener(prefsListener)
         showFloatingButton()
+        scope.launch { FirewallOperations.state.collect { updateFabAppearance() } }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -335,7 +336,8 @@ class FloatingButtonService : Service() {
     }
 
     private fun updateFabAppearance() {
-        val enabled = loadFirewallEnabled()
+        val state = FirewallControlPresentation.state(this, sharedPreferences)
+        val enabled = state.manualIntent
         fabIcon?.setImageResource(
             if (enabled) R.drawable.hail_fw_ic_quick_tile else R.drawable.hail_fw_ic_firewall_enabled 
         )
@@ -345,15 +347,13 @@ class FloatingButtonService : Service() {
             android.content.res.ColorStateList.valueOf(0xFFBDBDBD.toInt())
         }
         fabIcon?.imageTintList = tint
+        floatingView?.contentDescription = listOf(FirewallControlPresentation.title(this, state),
+            FirewallControlPresentation.detail(this, state)).filter(String::isNotBlank).joinToString(". ")
     }
 
     private fun onFabClicked() {
-        val enable = !loadFirewallEnabled()
-        scope.launch {
-            FirewallUtils.toggle(this@FloatingButtonService, sharedPreferences, enable)
-            updateFabAppearance()
-        }
+        // Closing the overlay may destroy this service; accepted work belongs to the application.
+        FirewallOperations.control(applicationContext, FirewallControlTrace.Source.FLOATING_BUTTON)
+        updateFabAppearance()
     }
-
-    private fun loadFirewallEnabled(): Boolean = FirewallUtils.loadFirewallEnabled(sharedPreferences)
 }

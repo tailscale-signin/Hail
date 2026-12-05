@@ -15,7 +15,7 @@ object FirewallControlTrace {
     private const val KEY = "firewall_control_trace_v1"
     private const val LIMIT = 16
     private val sequence = AtomicLong()
-    enum class Source { QUICK_SETTINGS, NOTIFICATION }
+    enum class Source { QUICK_SETTINGS, NOTIFICATION, FLOATING_BUTTON, WIDGET }
     enum class Action { TOGGLE, ENABLE, DISABLE }
     enum class Phase { QUEUED, STARTED, COMPLETED, FAILED }
     enum class Result { SUCCESS, PARTIAL, FAILED, CANCELLED }

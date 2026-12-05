@@ -39,4 +39,12 @@ class FirewallControlTraceTest {
         assertEquals(0, FirewallControlTrace.snapshot(preferences("not json")).length())
         assertEquals(0, FirewallControlTrace.snapshot(preferences("x".repeat(32_769))).length())
     }
+
+    @Test fun widgetAndFloatingControlsRetainTheirOwnSanitizedSource() {
+        val sources = listOf(FirewallControlTrace.Source.WIDGET, FirewallControlTrace.Source.FLOATING_BUTTON)
+        val saved = JSONArray()
+        sources.forEachIndexed { index, source -> saved.put(event(index + 1).put("source", source.name)) }
+        val snapshot = FirewallControlTrace.snapshot(preferences(saved.toString()))
+        assertEquals(sources.map { it.name }, (0 until snapshot.length()).map { snapshot.getJSONObject(it).getString("source") })
+    }
 }

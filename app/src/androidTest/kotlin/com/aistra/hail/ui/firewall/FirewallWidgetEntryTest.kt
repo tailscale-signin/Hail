@@ -3,11 +3,13 @@ package com.aistra.hail.ui.firewall
 import android.Manifest
 import android.app.Activity
 import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
@@ -21,14 +23,26 @@ import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.UiDevice
 import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.security.AppLock
+import com.aistra.hail.firewall.WorkingMode
+import com.aistra.hail.firewall.FirewallMode
+import com.aistra.hail.firewall.daemon.PersistentDaemonManager
+import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.ui.FirewallWidgetConfigActivity
 import com.aistra.hail.firewall.ui.MainActivity as FirewallEntry
 import com.aistra.hail.firewall.ui.ProfileWidgetConfigActivity
 import com.aistra.hail.firewall.widgets.FirewallWidgetProvider
 import com.aistra.hail.firewall.widgets.ProfileWidgetProvider
 import com.aistra.hail.firewall.widgets.WidgetTheme
+import com.aistra.hail.firewall.utils.FirewallControlTrace
+import com.aistra.hail.firewall.utils.FirewallReconciler
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.FreezeFirewall
+import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.R as FirewallR
 import com.aistra.hail.ui.DeviceUnlock
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.*
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
@@ -122,6 +136,85 @@ class FirewallWidgetEntryTest {
         }
     }
 
+    @Test fun widgetToggleAcceptsOfflineStopAndRefreshesPendingState() {
+        requireFixtures()
+        val prefs = context.getSharedPreferences(FirewallEntry.PREF_NAME, Context.MODE_PRIVATE)
+        val original = prefs.all.toMap()
+        val target = "com.aistra.hail.testfixture.network"
+        assertFalse("This test must not replace an existing daemon", PersistentDaemonManager(context).isDaemonRunning())
+        assertFalse("The fixture must not replace active manual protection", ManualFirewallState.intent(prefs))
+        assertTrue("The fixture must not replace automatic protection", FreezeFirewall.tracked(context).isEmpty())
+        assertFalse("The fixture must not replace existing ownership", runBlocking { PerUidFirewall.hasRecoveryState(context) })
+        awaitCondition("Previous control work has completed") { !FirewallOperations.state.value.busy && !FirewallReconciler.isRunning }
+        try {
+            runBlocking {
+                FirewallUtils.stateLock.withLock {
+                    prefs.edit().clear().putString(FirewallEntry.KEY_WORKING_MODE, WorkingMode.LADB.name)
+                        .putString(FirewallEntry.KEY_FIREWALL_MODE, FirewallMode.ADAPTIVE.name)
+                        .putBoolean(FirewallEntry.KEY_FIREWALL_ENABLED, false)
+                        .putStringSet(FirewallEntry.KEY_SELECTED_APPS, setOf(target)).commit()
+                    ManualFirewallState.initialize(context, prefs)
+                    // An interrupted activation leaves intent ON while the old enable flag is OFF.
+                    ManualFirewallState.recordRequest(prefs, setOf(target), emptySet(), intent = true, replace = true)
+                }
+            }
+            assertFalse("The real selected backend is unavailable", FirewallUtils.checkBackendReady(context, showToast = false))
+            withBoundWidgetHost(FirewallWidgetProvider::class.java) { id, host ->
+                lateinit var view: AppWidgetHostView
+                instrumentation.runOnMainSync {
+                    host.startListening()
+                    view = host.createView(context, id, manager.getAppWidgetInfo(id))
+                    FirewallWidgetProvider.updateAppWidget(context, manager, id)
+                }
+                fun description(): String {
+                    var value = ""
+                    instrumentation.runOnMainSync {
+                        value = view.findViewById<View>(FirewallR.id.hail_fw_widget_layout)?.contentDescription?.toString().orEmpty()
+                    }
+                    return value
+                }
+                try {
+                    awaitCondition("The widget renders pending ON intent despite the stale OFF flag") {
+                        description().startsWith(context.getString(FirewallR.string.hail_fw_control_failed))
+                    }
+                    // Execute the PendingIntent installed by the real RemoteViews, not the dispatcher directly.
+                    instrumentation.runOnMainSync {
+                        assertTrue(view.findViewById<View>(FirewallR.id.hail_fw_widget_layout).performClick())
+                    }
+                    awaitCondition("The real widget receiver completes the accepted OFF request") {
+                        val trace = FirewallControlTrace.snapshot(prefs)
+                        (0 until trace.length()).any { index -> trace.getJSONObject(index).let {
+                            it.getString("source") == "WIDGET" && it.getString("phase") == "COMPLETED" &&
+                                !it.getBoolean("manualIntent")
+                        } } && !FirewallOperations.state.value.busy
+                    }
+                    assertFalse("Unavailable cleanup cannot discard the user's OFF request", ManualFirewallState.intent(prefs))
+                    assertTrue(ManualFirewallState.requestedKeys(prefs).isEmpty())
+                    assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+                    assertEquals(setOf(target), ManualFirewallState.pendingAllows(prefs))
+                    assertEquals("DISABLE", ManualFirewallState.pendingChain(prefs))
+                    assertEquals(setOf(target), prefs.getStringSet(FirewallEntry.KEY_SELECTED_APPS, emptySet()))
+                    awaitCondition("Completion refreshes the actual widget to cleanup pending, not a speculative success") {
+                        description().startsWith(context.getString(FirewallR.string.hail_fw_control_cleanup_pending))
+                    }
+                } finally {
+                    instrumentation.runOnMainSync { host.stopListening() }
+                }
+            }
+        } finally {
+            // Keep the backend unavailable until accepted work and its bounded recovery have drained.
+            awaitCondition("The widget operation finishes before fixture cleanup") { !FirewallOperations.state.value.busy }
+            runBlocking {
+                FirewallUtils.stateLock.withLock {
+                    prefs.edit().clear().putString(FirewallEntry.KEY_WORKING_MODE, WorkingMode.LADB.name)
+                        .putBoolean(ManualFirewallState.KEY_INTENT, false).commit()
+                }
+            }
+            awaitCondition("No queued recovery may follow the restored backend") { !FirewallReconciler.isRunning }
+            runBlocking { FirewallUtils.stateLock.withLock { restore(prefs, original) } }
+        }
+    }
+
     private fun requireFixtures() {
         assumeTrue("Widget entry fixtures require a disposable CI emulator",
             InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
@@ -160,7 +253,10 @@ class FirewallWidgetEntryTest {
         }
     }
 
-    private fun withBoundWidget(provider: Class<out AppWidgetProvider>, action: (Int) -> Unit) {
+    private fun withBoundWidget(provider: Class<out AppWidgetProvider>, action: (Int) -> Unit) =
+        withBoundWidgetHost(provider) { id, _ -> action(id) }
+
+    private fun withBoundWidgetHost(provider: Class<out AppWidgetProvider>, action: (Int, AppWidgetHost) -> Unit) {
         val host = AppWidgetHost(context, 0x484657)
         val id = host.allocateAppWidgetId()
         try {
@@ -170,11 +266,33 @@ class FirewallWidgetEntryTest {
                 finally { instrumentation.uiAutomation.dropShellPermissionIdentity() }
             assertTrue("The fixture needs a real Android-bound widget", bound)
             assertEquals(component, manager.getAppWidgetInfo(id)?.provider)
-            action(id)
+            action(id, host)
         } finally {
             host.deleteAppWidgetId(id)
             WidgetTheme.clear(context, intArrayOf(id))
         }
+    }
+
+    private fun awaitCondition(message: String, predicate: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 12_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (predicate()) return
+            SystemClock.sleep(50)
+        }
+        assertTrue(message, predicate())
+    }
+
+    private fun restore(prefs: SharedPreferences, values: Map<String, *>) {
+        prefs.edit().clear().apply {
+            for ((key, value) in values) when (value) {
+                is Boolean -> putBoolean(key, value)
+                is String -> putString(key, value)
+                is Int -> putInt(key, value)
+                is Long -> putLong(key, value)
+                is Float -> putFloat(key, value)
+                is Set<*> -> putStringSet(key, value.filterIsInstance<String>().toSet())
+            }
+        }.commit()
     }
 
     private fun awaitConfiguration(): FirewallWidgetConfigActivity {

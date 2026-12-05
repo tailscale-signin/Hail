@@ -30,6 +30,7 @@ expected = {
     ("FirewallWidgetEntryTest", "unboundWidgetIdsCannotReachConfiguration"),
     ("FirewallWidgetEntryTest", "validWidgetStillRequiresHostAuthentication"),
     ("FirewallWidgetEntryTest", "widgetEntryForwardsTheLauncherConfigurationResult"),
+    ("FirewallWidgetEntryTest", "widgetToggleAcceptsOfflineStopAndRefreshesPendingState"),
     ("ShizukuCompatibilityTest", "shizukuListenersCanBeAddedAndRemovedOnSupportedAndroidVersions"),
     ("ShizukuCommandServiceTest", "executesDrainsAndRebindsWithoutEscalation"),
     ("DisabledNetworkTest", "disabledPackageStopsServicesAndSocketTrafficUntilEnabledAgain"),

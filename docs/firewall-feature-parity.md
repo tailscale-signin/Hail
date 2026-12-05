@@ -110,12 +110,14 @@ independent network policies.
 The manual firewall tile follows the durable on/off request, including partial
 operations. Accepted taps run in an application-owned queue, and each toggle is
 resolved under the firewall mutation lock. A disappearing tile service does not
-cancel its accepted operation. Status and mode notifications expose explicit
+cancel its accepted operation. The floating control and home widget use the
+same path, including recording an off request when the backend is unavailable.
+Status and mode notifications expose explicit
 Turn on/Turn off actions and retain a click target that opens Firewall. Manual
 off can coexist with automatic protection from frozen apps; unresolved cleanup
 is displayed separately. Turning manual mode off releases only its own claims.
 
-The debug export retains bounded aggregate tile/notification control events and
+The debug export retains bounded aggregate control events and
 saved per-target failure categories. A successful update to one app does not
 erase unresolved failures for other targets. Historical operation errors and
 current pending-policy evidence have separate fields, including boot/age and
