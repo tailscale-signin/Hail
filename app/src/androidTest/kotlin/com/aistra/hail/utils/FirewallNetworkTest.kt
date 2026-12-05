@@ -22,6 +22,7 @@ import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 import com.aistra.hail.firewall.daemon.SystemDaemon
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.shizuku.IShizuWallUserService
@@ -31,8 +32,11 @@ import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import com.aistra.hail.firewall.services.ForegroundDetectionService
 import com.aistra.hail.firewall.ui.MainActivity as FirewallSettings
 import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.ManualFirewallState
+import com.aistra.hail.firewall.utils.FirewallProtectionState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -40,7 +44,7 @@ import org.junit.runner.RunWith
 import rikka.shizuku.Shizuku
 import java.util.regex.Pattern
 
-/** Actual network policy on the disposable CI emulator, independent of package freezing. */
+/** Actual network policy on the CI emulator; selected policy-only cases also support an opt-in test device. */
 @RunWith(AndroidJUnit4::class)
 class FirewallNetworkTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -52,6 +56,101 @@ class FirewallNetworkTest {
     private val prefs = context.getSharedPreferences(FirewallSettings.PREF_NAME, Context.MODE_PRIVATE)
     private val targetUid get() = pm.getApplicationInfo(target, 0).uid
     private val controlUid get() = pm.getApplicationInfo(control, 0).uid
+
+    @Test fun partialActivationPreservesSelectionAndPendingRequests() = runBlocking {
+        fixtureSession {
+            val missing = "com.aistra.hail.testfixture.missing"
+            val selected = setOf(target, missing)
+            prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, selected).commit()
+            val receipt = FirewallUtils.toggleResult(context, prefs, true)
+            assertTrue("The installed app is actually denied", PerUidFirewall.readRule(context, targetUid, 9) == 2)
+            assertTrue("An unresolved package cannot be reported as fully protected", receipt.errors.isNotEmpty())
+            assertEquals("Failure preserves the complete user selection", selected,
+                prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+            assertEquals(selected, ManualFirewallState.requestedKeys(prefs))
+            assertTrue(ManualFirewallState.intent(prefs))
+            assertEquals(setOf(missing), ManualFirewallState.pendingBlocks(prefs))
+            assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
+            assertEquals(setOf(target), ManualFirewallState.verifiedKeys(prefs))
+            assertEquals(FirewallProtectionState.PARTIAL, ManualFirewallState.protection(prefs))
+            assertFalse("Unverified intent never becomes a Home protection badge", missing in FreezeFirewall.activeKeys(context))
+            assertEquals(2, receipt.requestedCount)
+            assertEquals(1, receipt.verifiedCount)
+            assertEquals(1, receipt.pendingCount)
+            assertEquals(FirewallProtectionState.PARTIAL, receipt.protection)
+            assertTrue(receipt.diagnosticSummary().startsWith("Hail firewall diagnostic v2\n"))
+            assertFalse("The summary exposes counts rather than package identities", receipt.diagnosticSummary().contains(missing))
+        }
+    }
+
+    @Test fun reconciliationCompletesPendingChangesAndPreservesOtherRules() = runBlocking {
+        fixtureSession {
+            prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target, control)).commit()
+            val enabled = FirewallUtils.toggleResult(context, prefs, true)
+            assertTrue(enabled.diagnosticSummary(), enabled.success && enabled.errors.isEmpty())
+            // Simulate losing the completion record after a real, journal-owned kernel write.
+            // Only persistence is staged; reconciliation below uses the live Shizuku backend.
+            FirewallUtils.stateLock.withLock {
+                ManualFirewallState.recordRequest(prefs, setOf(target), emptySet(), intent = true)
+                ManualFirewallState.recordResults(prefs, setOf(target), emptySet(), emptySet(), emptySet(),
+                    retryable = setOf(target))
+                assertEquals(setOf(target), ManualFirewallState.pendingBlocks(prefs))
+                assertEquals(setOf(control), ManualFirewallState.verifiedKeys(prefs))
+                assertTrue(ManualFirewallState.intent(prefs))
+            }
+            val blockRetry = FirewallUtils.reconcileResult(context, prefs)
+            assertTrue(blockRetry.diagnosticSummary(), blockRetry.success && blockRetry.errors.isEmpty())
+            assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+            assertEquals("Retrying one UID preserves another verified deny", 2,
+                PerUidFirewall.readRule(context, controlUid, 9))
+            assertEquals(setOf(target, control), ManualFirewallState.verifiedKeys(prefs))
+            assertFalse(ManualFirewallState.hasPending(prefs))
+
+            FirewallUtils.stateLock.withLock {
+                prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target)).commit()
+                ManualFirewallState.recordRequest(prefs, emptySet(), setOf(control))
+                ManualFirewallState.recordResults(prefs, emptySet(), setOf(control), emptySet(), emptySet(),
+                    retryable = setOf(control))
+                assertEquals(setOf(control), ManualFirewallState.pendingAllows(prefs))
+                assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+                assertEquals(setOf(target), ManualFirewallState.verifiedKeys(prefs))
+            }
+            val allowRetry = FirewallUtils.reconcileResult(context, prefs)
+            assertTrue(allowRetry.diagnosticSummary(), allowRetry.success && allowRetry.errors.isEmpty())
+            assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+            assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+            assertEquals(setOf(target), ManualFirewallState.requestedKeys(prefs))
+            assertEquals(setOf(target), ManualFirewallState.verifiedKeys(prefs))
+            assertFalse(ManualFirewallState.hasPending(prefs))
+        }
+    }
+
+    @Test fun foregroundWatcherRestartsAfterItsStreamStops() = runBlocking {
+        fixtureSession {
+            prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.SMART_FOREGROUND.name)
+                .putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target)).commit()
+            val enabled = FirewallUtils.toggleResult(context, prefs, true)
+            assertTrue(enabled.diagnosticSummary(), enabled.success && enabled.errors.isEmpty())
+            waitFor("A real foreground stream is connected") { ForegroundTaskWatcher.isActive }
+            val restarts = ForegroundTaskWatcher.restartCount
+            ForegroundTaskWatcher.stop()
+            waitFor("The service replaces the stopped stream", 20_000) {
+                ForegroundTaskWatcher.isActive && ForegroundTaskWatcher.restartCount > restarts
+            }
+            assertEquals("A background app remains blocked during recovery", 2,
+                PerUidFirewall.readRule(context, targetUid, 9))
+            launch(target, hostTraffic = false)
+            waitFor("The replacement stream observes the actual visible app") {
+                PerUidFirewall.readRule(context, targetUid, 9) == 0
+            }
+            device.pressHome()
+            waitFor("Leaving the app restores the deny after stream recovery") {
+                PerUidFirewall.readRule(context, targetUid, 9) == 2
+            }
+            assertTrue(ManualFirewallState.intent(prefs))
+            assertEquals(setOf(target), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+        }
+    }
 
     @Test fun firewallBlocksTrafficWithoutFreezingAndExpiresTemporaryAccess() = runBlocking {
         fixtureSession {
@@ -175,6 +274,24 @@ class FirewallNetworkTest {
                 AppManager.reconcileFreezeFirewall()
                 assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
                 assertFalse(target in FreezeFirewall.tracked(context))
+                change(target, false)
+
+                // Simulate death after the explicit allow was verified but before the old
+                // automatic owner and selection were cleaned up. A frozen package event
+                // must finish the durable release, never replay the obsolete deny.
+                change(target, true)
+                assertTrue(target in FreezeFirewall.owners(context))
+                assertTrue(prefs.edit().putStringSet("freeze_firewall_pending_releases_v2", setOf(target)).commit())
+                ManualFirewallState.recordRequest(prefs, emptySet(), setOf(target))
+                val restoredBeforeCrash = PerUidFirewall.setRules(context,
+                    listOf(target to PerUidFirewall.RULE_DEFAULT)).single()
+                assertTrue(restoredBeforeCrash.error, restoredBeforeCrash.success)
+                AppManager.reconcileFreezeFirewall(setOf(target))
+                assertEquals("A durable explicit release wins after interrupted cleanup",
+                    0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertFalse(target in FreezeFirewall.tracked(context))
+                assertFalse(target in ManualFirewallState.pendingBlocks(prefs))
+                assertFalse(target in ManualFirewallState.pendingAllows(prefs))
                 change(target, false)
 
                 // A manual rule added after freezing survives thaw, while turning manual
@@ -346,7 +463,15 @@ class FirewallNetworkTest {
     }
 
     private suspend fun fixtureSession(block: suspend () -> Unit) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
+        val arguments = InstrumentationRegistry.getArguments()
+        val physical = arguments.getString("hailFirewallDeviceValidation") == "true"
+        assumeTrue(arguments.getString("hailCiFixtures") == "true" || physical)
+        if (physical) {
+            assertEquals("Device validation uses the separate debug package", "com.aistra.hail.debug", context.packageName)
+            assertFalse("Turn off the debug app's manual firewall before device validation", ManualFirewallState.intent(prefs))
+            assertTrue("Clear debug app automatic protection through its UI first", FreezeFirewall.tracked(context).isEmpty())
+            assertFalse("Recover the debug app's outstanding ownership before device validation", PerUidFirewall.hasRecoveryState(context))
+        }
         val original = prefs.all.toMap()
         val enabled = listOf(target, control).associateWith(pm::getApplicationEnabledSetting)
         var originalChain: Boolean? = null
@@ -378,7 +503,9 @@ class FirewallNetworkTest {
                 PerUidFirewall.setChainEnabled(context, false)
                 // Only disposable fixture UIDs are touched by this simulated external writer.
                 for (pkg in listOf(target, control)) shell("cmd connectivity set-package-networking-enabled true $pkg")
-                if (originalChain == false) shell("cmd connectivity set-chain3-enabled false")
+                // On a physical device another firewall could have acquired the chain meanwhile.
+                // Its restoration goes only through the ownership-aware Hail cleanup above.
+                if (originalChain == false && !physical) shell("cmd connectivity set-chain3-enabled false")
                 for ((pkg, state) in enabled) {
                     shell("am force-stop --user ${HPackages.myUserId} $pkg")
                     val command = when (state) {
@@ -416,9 +543,10 @@ class FirewallNetworkTest {
         assertTrue(results.joinToString { it.error }, results.all { it.success })
     }
 
-    private fun launch(pkg: String) {
+    private fun launch(pkg: String, hostTraffic: Boolean = true) {
         context.startActivity(Intent().setComponent(ComponentName(pkg,
-            "com.aistra.hail.testfixture.network.FirewallProbeActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            "com.aistra.hail.testfixture.network.${if (hostTraffic) "FirewallProbeActivity" else "ProbeActivity"}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         assertTrue("Fixture is visible", device.wait(Until.hasObject(By.pkg(pkg)), 10_000))
     }
 

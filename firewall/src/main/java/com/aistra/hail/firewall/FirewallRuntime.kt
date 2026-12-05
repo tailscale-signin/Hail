@@ -15,6 +15,7 @@ import com.aistra.hail.firewall.receivers.FirewallControlReceiver
 import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.FirewallReconciler
 import com.aistra.hail.firewall.vpn.FirewallVpnService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.collect
@@ -33,6 +34,8 @@ object FirewallRuntime {
         if (initialized || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         initialized = true
         val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+        // Reuse the host connection and durable pending state across process restarts.
+        FirewallReconciler.initialize(app)
         // External requests are opt-in; simply opening Hail never checks a remote service.
         if (!prefs.contains(MainActivity.KEY_AUTO_CHECK_UPDATES)) {
             prefs.edit().putBoolean(MainActivity.KEY_AUTO_CHECK_UPDATES, false).apply()
@@ -45,7 +48,7 @@ object FirewallRuntime {
             override fun onActivityStarted(activity: Activity) { startedActivities++ }
             override fun onActivityStopped(activity: Activity) { startedActivities = (startedActivities - 1).coerceAtLeast(0) }
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
-            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) { FirewallReconciler.request(app) }
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit

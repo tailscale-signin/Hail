@@ -127,6 +127,8 @@ import com.aistra.hail.firewall.daemon.PersistentDaemonManager
 import com.aistra.hail.firewall.BuildConfig
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FirewallOperationReceipt
+import com.aistra.hail.firewall.utils.FirewallProtectionState
+import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.utils.UpdateChecker
 import com.aistra.hail.firewall.utils.WhitelistFilter
 import kotlinx.coroutines.flow.collect
@@ -447,9 +449,10 @@ class FirewallFragment : FirewallFragmentHost() {
                         activeFirewallPackages.addAll(state.activePackages)
 
                         if (firewallToggleRef.isInitialized) {
-                            setToggleChecked(state.enabled)
+                            setToggleChecked(state.manualIntent)
                         }
 
+                        updateProtectionStatus(state)
                         syncSelectionFromState(state)
 
                         appListAdapter.setSelectionEnabled(!state.enabled || firewallMode.allowsDynamicSelection())
@@ -539,7 +542,7 @@ class FirewallFragment : FirewallFragmentHost() {
 
         isFirewallEnabled = loadFirewallEnabled()
         activeFirewallPackages.addAll(loadActivePackages())
-        setToggleChecked(isFirewallEnabled)
+        setToggleChecked(ManualFirewallState.intent(sharedPreferences))
 
         appListAdapter.setSelectionEnabled(!isFirewallEnabled || firewallMode.allowsDynamicSelection())
         updateInteractiveViews()
@@ -570,7 +573,7 @@ class FirewallFragment : FirewallFragmentHost() {
         }
 
         if (!isFirewallProcessRunning) {
-            setToggleChecked(loadFirewallEnabled())
+            setToggleChecked(ManualFirewallState.intent(sharedPreferences))
         }
 
         firewallMode = FirewallMode.fromName(sharedPreferences.getString(KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name))
@@ -1432,21 +1435,9 @@ class FirewallFragment : FirewallFragmentHost() {
                 }
                 showFirewallConfirmDialog(selectedApps, targetAppPkgs, whitelistAllowPkgs)
             } else {
-                if (!isFirewallEnabled) {
-                    return@setOnCheckedChangeListener
-                }
-
-                val requestedKeys = activeFirewallPackages.toSet()
-                if (!checkPermission {
-                        if (!isFirewallProcessRunning && loadFirewallEnabled() &&
-                            activeFirewallPackages.toSet() == requestedKeys) {
-                            setToggleChecked(false)
-                            applyFirewallState(false, requestedKeys.toList())
-                        }
-                    }) {
-                    setToggleChecked(true)
-                    return@setOnCheckedChangeListener
-                }
+                if (!isFirewallEnabled && !ManualFirewallState.intent(sharedPreferences) &&
+                    !ManualFirewallState.hasPending(sharedPreferences)) return@setOnCheckedChangeListener
+                // Persist a stop request even while disconnected, so a reconnect cannot replay denies.
                 applyFirewallState(false, activeFirewallPackages.toList())
             }
         }
@@ -2221,10 +2212,48 @@ class FirewallFragment : FirewallFragmentHost() {
             isFirewallEnabled = loadFirewallEnabled()
             activeFirewallPackages.clear()
             activeFirewallPackages.addAll(loadActivePackages())
-            setToggleChecked(isFirewallEnabled)
+            setToggleChecked(ManualFirewallState.intent(sharedPreferences))
             if (!isFirewallEnabled) profileEnableActive = false
             showOperationResult(result)
         }
+    }
+
+    private fun updateProtectionStatus(state: com.aistra.hail.firewall.repo.FirewallState) {
+        val status = when (state.protectionState) {
+            FirewallProtectionState.PROTECTED -> R.string.hail_fw_status_protected
+            FirewallProtectionState.PARTIAL -> R.string.hail_fw_status_partial
+            FirewallProtectionState.RECOVERING -> R.string.hail_fw_status_recovering
+            FirewallProtectionState.FAILED -> R.string.hail_fw_status_failed
+            FirewallProtectionState.DISABLED -> R.string.hail_fw_status_disabled
+        }
+        val targetCount = state.requestedPackages.size
+        val verified = state.verifiedPackages.intersect(state.requestedPackages).size
+        val pending = (state.pendingBlocks + state.pendingAllows).size
+        val label = findViewById<TextView>(R.id.hail_fw_protectionStatus)
+        label.text = getString(R.string.hail_fw_status_details, getString(status), verified, targetCount, pending)
+        label.setOnClickListener { showLatestProtectionReport() }
+        if (firewallToggleRef.isInitialized) firewallToggle.contentDescription = label.text
+    }
+
+    private fun showLatestProtectionReport() {
+        val report = sharedPreferences.getString(ManualFirewallState.KEY_LAST_REPORT, null)
+            ?: getString(R.string.hail_fw_status_report_unavailable)
+        val builder = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
+            .setTitle(R.string.hail_fw_operation_report_title)
+            .setMessage(report)
+            .setNegativeButton(android.R.string.ok, null)
+            .setNeutralButton(R.string.hail_fw_copy_redacted_report) { _, _ ->
+                val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Hail firewall diagnostic", report))
+                Toast.makeText(firewallContext, R.string.hail_fw_operation_report_copied, Toast.LENGTH_SHORT).show()
+            }
+        if (ManualFirewallState.hasPending(sharedPreferences)) {
+            builder.setPositiveButton(R.string.hail_fw_retry_pending_rules) { _, _ ->
+                val operation = FirewallOperations.reconcile(requireContext())
+                viewLifecycleOwner.lifecycleScope.launch { showOperationResult(operation.await()) }
+            }
+        }
+        builder.show()
     }
 
     private suspend fun showOperationResult(result: FirewallOperationReceipt) {
@@ -2276,7 +2305,7 @@ class FirewallFragment : FirewallFragmentHost() {
                             isFirewallEnabled = loadFirewallEnabled()
                             activeFirewallPackages.clear()
                             activeFirewallPackages.addAll(loadActivePackages())
-                            setToggleChecked(isFirewallEnabled)
+                            setToggleChecked(ManualFirewallState.intent(sharedPreferences))
                             if (restored.success && restored.errors.isEmpty()) {
                                 Toast.makeText(firewallContext, R.string.hail_fw_owned_restore_verified, Toast.LENGTH_SHORT).show()
                             } else showOperationResult(restored)
@@ -2671,7 +2700,7 @@ class FirewallFragment : FirewallFragmentHost() {
             isFirewallEnabled = loadFirewallEnabled()
             activeFirewallPackages.clear()
             activeFirewallPackages.addAll(loadActivePackages())
-            setToggleChecked(isFirewallEnabled)
+            setToggleChecked(ManualFirewallState.intent(sharedPreferences))
             if (result.success) profilesBottomSheet?.notifyActivated(profile.id)
             showOperationResult(result)
             sortAndFilterApps(preserveScrollPosition = false, scrollToTop = true)

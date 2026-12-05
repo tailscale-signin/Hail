@@ -47,6 +47,10 @@ object FirewallOperations {
         FirewallUtils.recoverResult(app, app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE), backend)
     }
 
+    fun reconcile(context: Context): Deferred<FirewallOperationReceipt> = submit(context, null) { app ->
+        FirewallUtils.reconcileResult(app, app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE))
+    }
+
     private fun submit(context: Context, enable: Boolean?, action: suspend (Context) -> FirewallOperationReceipt): Deferred<FirewallOperationReceipt> {
         val app = context.applicationContext
         return scope.async {

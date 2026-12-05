@@ -218,6 +218,7 @@ adb logcat -d -s HailTiming:I > "$report/timings.txt"
 adb logcat -d -s Hail:E HailSystemApp:I > "$report/system-app.log"
 adb pull /sdcard/Android/data/com.aistra.hail.debug/files/verification "$report/screenshots" >/dev/null 2>&1 || true
 python3 .github/scripts/check-device-results.py "$report/runner.txt"
+bash .github/scripts/test-firewall-engine.sh --ci-log "$report/runner.txt" --report "$report/firewall-engine"
 
 bash .github/scripts/test-shortcut-staging.sh "$report"
 

@@ -16,8 +16,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
         buildConfigField("String", "APPLICATION_ID", "\"com.aistra.hail\"")
-        buildConfigField("String", "VERSION_NAME", "\"1.13.21\"")
-        buildConfigField("int", "VERSION_CODE", "58")
+        buildConfigField("String", "VERSION_NAME", "\"1.13.22\"")
+        buildConfigField("int", "VERSION_CODE", "59")
     }
     buildTypes {
         debug { buildConfigField("String", "APPLICATION_ID", "\"com.aistra.hail.debug\"") }

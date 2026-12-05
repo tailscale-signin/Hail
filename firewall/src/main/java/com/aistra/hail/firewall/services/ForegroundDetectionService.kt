@@ -130,10 +130,17 @@ class ForegroundDetectionService : Service() {
 
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.Default + serviceJob)
+    private val watchOwner = Any()
 
     private var pollJob: Job? = null
     private val reconcile = Channel<Unit>(Channel.CONFLATED)
-    private val samples = Channel<String>(Channel.CONFLATED)
+    private data class Sample(val generation: Long, val key: String)
+    private val samples = Channel<Sample>(Channel.CONFLATED)
+    private val foregroundStateLock = kotlinx.coroutines.sync.Mutex()
+    private val sampleGeneration = java.util.concurrent.atomic.AtomicLong()
+    private fun offerSample(key: String, generation: Long = sampleGeneration.get()) {
+        samples.trySend(Sample(generation, key))
+    }
     @Volatile private var lastWatchSampleAt = -1L
     @Volatile private var lastRecoveryAt = -1L
     @Volatile private var recoveryRequested = true
@@ -187,7 +194,7 @@ class ForegroundDetectionService : Service() {
             }
             MainActivity.KEY_FIREWALL_MODE -> {
                 cachedFirewallMode = FirewallMode.fromName(prefs.getString(MainActivity.KEY_FIREWALL_MODE, null))
-                samples.trySend("")
+                offerSample("")
                 reconcile.trySend(Unit)
             }
             MainActivity.KEY_WORKING_MODE -> {
@@ -197,12 +204,12 @@ class ForegroundDetectionService : Service() {
             }
             MainActivity.KEY_SELECTED_APPS -> {
                 selectedPackages = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()) ?: emptySet()
-                samples.trySend("")
+                offerSample("")
                 reconcile.trySend(Unit)
             }
             MainActivity.KEY_APP_MODES -> {
                 cachedAppModes = FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))
-                samples.trySend("")
+                offerSample("")
                 reconcile.trySend(Unit)
             }
         }
@@ -239,7 +246,7 @@ class ForegroundDetectionService : Service() {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_OFF) samples.trySend("")
+            if (intent.action == Intent.ACTION_SCREEN_OFF) offerSample("")
             recoveryRequested = true
             reconcile.trySend(Unit)
         }
@@ -277,7 +284,7 @@ class ForegroundDetectionService : Service() {
                 reconcile.trySend(Unit)
                 if (!available && cachedFirewallEnabled && WorkingMode.of(this@ForegroundDetectionService) == WorkingMode.SHIZUKU) {
                     protectionError("The privileged firewall helper is unavailable; the last temporary rule has not been verified.")
-                    samples.trySend("")
+                    offerSample("")
                     reconcile.trySend(Unit)
                 }
             }
@@ -313,14 +320,15 @@ class ForegroundDetectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        ForegroundTaskWatcher.stop()
+        sampleGeneration.incrementAndGet()
+        ForegroundTaskWatcher.stop(watchOwner)
         sharedPreferences.unregisterOnSharedPreferenceChangeListener(prefListener)
         try { unregisterReceiver(packageReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         serviceScope.cancel()
         // An orderly service stop restores immediately. Abrupt app death is
         // bounded by the privileged helper's independently expiring leases.
-        CoroutineScope(Dispatchers.IO).launch { revokeTemporaryAccess() }
+        CoroutineScope(Dispatchers.IO).launch { foregroundStateLock.withLock { revokeTemporaryAccess() } }
         Log.d(TAG, "Service destroyed")
         super.onDestroy()
     }
@@ -330,22 +338,24 @@ class ForegroundDetectionService : Service() {
         pollJob = serviceScope.launch {
             revokeTemporaryAccess()
             val consumer = launch {
-                for (key in samples) {
+                for (sample in samples) {
                     try {
-                        onForegroundSample(key)
+                        foregroundStateLock.withLock {
+                            if (sample.generation == sampleGeneration.get()) onForegroundSample(sample.key)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Log.w(TAG, "Foreground sample handling failed", e)
                         protectionError(e.message ?: "Foreground access could not be verified")
-                        revokeTemporaryAccess()
+                        foregroundStateLock.withLock { revokeTemporaryAccess() }
                     }
                 }
             }
             try {
                 while (isActive) {
                     if (!cachedFirewallEnabled || !cachedFirewallMode.requiresForegroundDetection()) {
-                        revokeTemporaryAccess()
+                        foregroundStateLock.withLock { revokeTemporaryAccess() }
                         stopDetection()
                         return@launch
                     }
@@ -353,9 +363,12 @@ class ForegroundDetectionService : Service() {
                         if (!deviceUnlocked()) {
                             // Screen-off access is restored once; an idle locked device
                             // does not need foreground queries or chain polling.
-                            ForegroundTaskWatcher.stop()
-                            lastWatchSampleAt = -1L
-                            samples.trySend("")
+                            foregroundStateLock.withLock {
+                                sampleGeneration.incrementAndGet()
+                                ForegroundTaskWatcher.stop(watchOwner)
+                                lastWatchSampleAt = -1L
+                                revokeTemporaryAccess()
+                            }
                             val pending = sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty().isNotEmpty()
                             if (pending || lastManagedPackage != null) {
                                 withTimeoutOrNull(RECONCILE_INTERVAL_MS) { reconcile.receive() }
@@ -363,12 +376,22 @@ class ForegroundDetectionService : Service() {
                             continue
                         }
                         val working = WorkingMode.fromName(sharedPreferences.getString(MainActivity.KEY_WORKING_MODE, null))
-                        if (!ForegroundTaskWatcher.isActive || ForegroundTaskWatcher.mode != working) {
-                            lastWatchSampleAt = -1L
-                            ForegroundTaskWatcher.start(applicationContext) {
-                                lastWatchSampleAt = SystemClock.elapsedRealtime()
-                                samples.trySend(it)
-                                reconcile.trySend(Unit)
+                        if (!ForegroundTaskWatcher.isActiveFor(watchOwner) || ForegroundTaskWatcher.mode != working ||
+                            ForegroundTaskWatcher.isStale()) {
+                            // A fallback task query cannot keep a dead subscription alive.
+                            // Revoke outstanding exceptions before replacing stale evidence.
+                            foregroundStateLock.withLock {
+                                val generation = sampleGeneration.incrementAndGet()
+                                ForegroundTaskWatcher.stop(watchOwner)
+                                revokeTemporaryAccess()
+                                lastWatchSampleAt = -1L
+                                ForegroundTaskWatcher.start(applicationContext, watchOwner) {
+                                    if (sampleGeneration.get() == generation) {
+                                        lastWatchSampleAt = SystemClock.elapsedRealtime()
+                                        offerSample(it, generation)
+                                        reconcile.trySend(Unit)
+                                    }
+                                }
                             }
                             recoveryRequested = true
                         }
@@ -383,10 +406,10 @@ class ForegroundDetectionService : Service() {
                             }
                             lastRecoveryAt = SystemClock.elapsedRealtime()
                         }
-                        if (ForegroundMonitorPolicy.needsProbe(ForegroundTaskWatcher.isActive, lastWatchSampleAt, now)) {
+                        if (ForegroundMonitorPolicy.needsProbe(ForegroundTaskWatcher.isActiveFor(watchOwner), lastWatchSampleAt, now)) {
                             val sample = ForegroundTaskProbe.query(applicationContext)
                             if (sample == null) protectionError("The foreground app could not be verified; temporary access is being restored to blocked.")
-                            samples.trySend(sample.orEmpty())
+                            offerSample(sample.orEmpty())
                             // A missing/legacy watcher uses this bounded fallback. Its
                             // old keepalives cannot masquerade as fresh task evidence.
                             lastWatchSampleAt = SystemClock.elapsedRealtime()
@@ -397,7 +420,7 @@ class ForegroundDetectionService : Service() {
                         Log.w(TAG, "Reconcile iteration failed", e)
                         recoveryRequested = true
                         protectionError(e.message ?: "Foreground firewall recovery is pending")
-                        samples.trySend("")
+                        offerSample("")
                     }
                     val wait = if (recoveryRequested) RECONCILE_INTERVAL_MS else
                         ForegroundMonitorPolicy.nextDelay(lastWatchSampleAt, lastRecoveryAt, SystemClock.elapsedRealtime())
@@ -406,7 +429,7 @@ class ForegroundDetectionService : Service() {
             } finally {
                 consumer.cancel()
                 samples.close()
-                ForegroundTaskWatcher.stop()
+                ForegroundTaskWatcher.stop(watchOwner)
             }
         }
     }

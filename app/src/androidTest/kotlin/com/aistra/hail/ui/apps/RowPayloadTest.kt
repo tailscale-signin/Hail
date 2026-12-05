@@ -31,6 +31,10 @@ class RowPayloadTest {
             false, false, false, true, 14f)
         assertEquals(PagerAdapter.Changes(false, false, true),
             PagerAdapter.DIFF.getChangePayload(row, row.copy(firewallBlocked = true)))
+        assertEquals(PagerAdapter.Changes(false, false, true),
+            PagerAdapter.DIFF.getChangePayload(row, row.copy(firewallPending = true)))
+        assertEquals(PagerAdapter.Changes(false, false, true),
+            PagerAdapter.DIFF.getChangePayload(row.copy(firewallPending = true), row.copy(firewallBlocked = true)))
         assertEquals(PagerAdapter.Changes(false, true, false),
             PagerAdapter.DIFF.getChangePayload(row, row.copy(selected = true)))
         val missing = row.copy(application = null, state = AppInfo.State.NOT_FOUND)

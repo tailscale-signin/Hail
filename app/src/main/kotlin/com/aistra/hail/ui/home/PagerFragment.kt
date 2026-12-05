@@ -3,6 +3,7 @@ package com.aistra.hail.ui.home
 import android.os.Bundle
 import android.os.Build
 import com.aistra.hail.firewall.utils.FreezeFirewall
+import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.repo.FirewallStateRepository
 import android.provider.Settings
 import android.text.InputType
@@ -257,14 +258,20 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                             .thenComparator { a, b -> collator.compare(a.label, b.label) })
                     }
                 }.also { baseRows = baseKey to it }
-                val blocked = withContext(Dispatchers.IO) { FreezeFirewall.enabledKeys(app) }
+                val (blocked, pending) = withContext(Dispatchers.IO) {
+                    val verified = FreezeFirewall.activeKeys(app)
+                    val firewallPrefs = app.getSharedPreferences(
+                        com.aistra.hail.firewall.ui.MainActivity.PREF_NAME, android.content.Context.MODE_PRIVATE)
+                    verified to ((FreezeFirewall.tracked(app) - verified) +
+                        ManualFirewallState.pendingBlocks(firewallPrefs) + ManualFirewallState.pendingAllows(firewallPrefs))
+                }
                 val rows = withContext(Dispatchers.Default) {
                     ordered.mapNotNull { row ->
                         ensureActive()
                         val pkg = row.info.packageName
                         val index = source.entries[pkg]?.search ?: AppSearchIndex(pkg, row.label)
                         if (!index.matches(search)) return@mapNotNull null
-                        row.copy(firewallBlocked = pkg in blocked,
+                        row.copy(firewallBlocked = pkg in blocked, firewallPending = pkg in pending,
                             iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))
                     }
                 }
@@ -396,7 +403,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             }
         val extra = listOfNotNull(
             if (showStatus) getString(R.string.package_status_controls) else null,
-            if (row.firewallBlocked) getString(R.string.action_disable_firewall) else null
+            if (row.firewallBlocked || row.firewallPending) getString(R.string.action_disable_firewall) else null
         )
         val menu = extra + entries
         PrivateDialogBuilder(activity).setTitle(row.label).setItems(menu.toTypedArray()) { _, index ->

@@ -167,6 +167,76 @@ object PerUidFirewall {
         FirewallJournal(context).let { it.chainOwned || it.records.isNotEmpty() }
     }.getOrDefault(true)
 
+    /** False only proves that no Hail write was ever journaled for this package in this boot.
+     * It does not authorize clearing another writer's rule or a shared UID alias.
+     * Legacy rows without package identities remain unknown, even for an absent package.
+     */
+    suspend fun hasOwnedRuleForKey(context: Context, key: String): Boolean? = withContext(Dispatchers.IO) {
+        mutationLock.withLock {
+            try {
+                val records = FirewallJournal(context).records.values
+                when {
+                    records.any { record -> record.keys.any { AppKey.packageOf(it) == AppKey.packageOf(key) } } -> true
+                    records.any { it.keys.isEmpty() } -> null
+                    else -> false
+                }
+            } catch (cancelled: java.util.concurrent.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { null }
+        }
+    }
+
+    data class JournalStatus(val recordCount: Int, val pendingCount: Int, val verifiedCount: Int,
+        val manualCount: Int, val automaticCount: Int, val readable: Boolean)
+
+    /** Counts describe durable records, not a fresh claim that kernel enforcement is active. */
+    suspend fun journalStatus(context: Context): JournalStatus = withContext(Dispatchers.IO) {
+        mutationLock.withLock {
+            try {
+                val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+                val manual = com.aistra.hail.firewall.utils.ManualFirewallState.let {
+                    it.requestedKeys(prefs) + it.verifiedKeys(prefs) + it.pendingBlocks(prefs) + it.pendingAllows(prefs)
+                }
+                val automatic = com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context)
+                val records = FirewallJournal(context).records.values
+                JournalStatus(records.size, records.count { it.pending != null }, records.count { it.pending == null },
+                    records.count { it.keys.any(manual::contains) }, records.count { it.keys.any(automatic::contains) }, true)
+            } catch (cancelled: java.util.concurrent.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // An unreadable store never looks like an empty, safely removable journal.
+                JournalStatus(-1, -1, -1, -1, -1, false)
+            }
+        }
+    }
+
+    /** Best-effort read-only diagnostics; old live helpers remain available for safe recovery. */
+    suspend fun helperDiagnostics(context: Context): Pair<String, String> = withContext(Dispatchers.IO) {
+        try {
+            when (WorkingMode.of(context)) {
+                WorkingMode.SHIZUKU -> {
+                    val helper = ShizukuUserServiceManager.obtainForFirewall(context)
+                    val version = ShizukuUserServiceManager.protocolVersion(helper)?.toString() ?: "unknown"
+                    if (ShizukuUserServiceManager.supportsDiagnostics(helper))
+                        (helper.firewallCapabilities + " helperVersion=$version") to helper.firewallVerificationMetrics
+                    else "UNKNOWN helperVersion=$version retainedForRecovery=1 boundedReadback=unknown" to "UNKNOWN retained helper"
+                }
+                WorkingMode.ROOT, WorkingMode.LADB -> {
+                    val info = backendCommand(context, DaemonProtocol.INFO_COMMAND)
+                    if (DaemonProtocol.supportsDiagnostics(info))
+                        (backendCommand(context, "fw-capabilities") + " helperVersion=${info.trim().substringAfterLast(' ')}") to
+                            backendCommand(context, "fw-verification-metrics")
+                    else "UNKNOWN protocol=${info.trim()} retainedForRecovery=1 boundedReadback=unknown" to "UNKNOWN retained helper"
+                }
+                WorkingMode.VPN -> "NOT_APPLICABLE VPN" to "NOT_APPLICABLE VPN"
+            }
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            "UNKNOWN ${failure.javaClass.simpleName}" to "UNKNOWN diagnostic read unavailable"
+        }
+    }
+
     /** Foreground policy is evaluated for the UID group, never just one alias. */
     suspend fun foregroundGroup(context: Context, key: String): List<String> {
         val uid = resolveUidChecked(context, key) ?: return emptyList()
