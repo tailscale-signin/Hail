@@ -168,6 +168,10 @@ class FirewallNetworkTest {
                 change(target, true)
                 assertTrue(target in FreezeFirewall.owners(context))
                 assertNull(FreezeFirewall.disableExplicitly(context, target))
+                AppManager.reconcileFreezeFirewall(setOf(target))
+                assertEquals("A scoped event cannot reacquire explicitly removed protection",
+                    0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertFalse(target in FreezeFirewall.tracked(context))
                 AppManager.reconcileFreezeFirewall()
                 assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
                 assertFalse(target in FreezeFirewall.tracked(context))
@@ -207,6 +211,10 @@ class FirewallNetworkTest {
                 // A second automatic target must survive the first target's thaw.
                 change(target, true)
                 change(control, true)
+                AppManager.reconcileFreezeFirewall(setOf(target))
+                assertEquals("A scoped scan preserves another automatic rule",
+                    2, PerUidFirewall.readRule(context, controlUid, 9))
+                assertTrue(control in FreezeFirewall.owners(context))
                 change(target, false)
                 assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
                 assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))

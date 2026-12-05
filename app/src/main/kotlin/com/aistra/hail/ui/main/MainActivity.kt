@@ -20,6 +20,7 @@ import androidx.navigation.ui.setupWithNavController
 import com.aistra.hail.R
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.app.HailData
+import com.aistra.hail.ui.home.HomeActionGate
 import com.aistra.hail.databinding.ActivityMainBinding
 import com.aistra.hail.extensions.*
 import com.aistra.hail.utils.HPolicy
@@ -32,6 +33,9 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedListener {
     lateinit var fab: ExtendedFloatingActionButton
     lateinit var appbar: AppBarLayout
+    // Home mutations use this activity's lifecycle, so admission survives page/view replacement.
+    internal val homeActions = HomeActionGate()
+    internal var homeActionOwner: Any? = null
 
     private val unlock = DeviceUnlock(this)
     private lateinit var binding: ActivityMainBinding

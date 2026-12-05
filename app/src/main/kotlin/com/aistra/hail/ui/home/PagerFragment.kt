@@ -45,6 +45,7 @@ import com.aistra.hail.databinding.DialogInputBinding
 import com.aistra.hail.databinding.FragmentPagerBinding
 import com.aistra.hail.extensions.*
 import com.aistra.hail.ui.main.MainFragment
+import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.ui.failureDetails
 import com.aistra.hail.ui.showActionFeedback
 import com.aistra.hail.ui.FreezeFeedback
@@ -80,6 +81,9 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     private var baseRows: Pair<Pair<AppMetadataRepository.Snapshot, List<HomeRow>>, List<HomeRow>>? = null
     private var lastLoggedView: Pair<String, String>? = null
     private var operations = 0
+    private var observedActionCompletions = 0L
+    private val fabOwner = Any()
+    private val activeOperations get() = operations + activity.homeActions.state.value.active
     private var multiselect: Boolean
         set(value) {
             (parentFragment as HomeFragment).multiselect = value
@@ -129,13 +133,29 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
 
         binding.refresh.apply {
             setOnRefreshListener {
-                updateCurrentList(forceRefresh = true)
+                updateCurrentList(forceRefresh = true, origin = "pull_refresh")
             }
             applyDefaultInsetter { marginRelative(isRtl, start = !isLandscape, end = true) }
         }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                AppMetadataRepository.invalidations.collect { if (operations == 0) updateCurrentList() }
+                AppMetadataRepository.invalidations.collect {
+                    if (activeOperations == 0) updateCurrentList(origin = "metadata_invalidated")
+                }
+            }
+        }
+        val actions = activity.homeActions
+        observedActionCompletions = actions.state.value.completed
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                actions.state.collect { state ->
+                    val completed = state.completed != observedActionCompletions
+                    observedActionCompletions = state.completed
+                    // A replacement view observes completion too; the action's original binding
+                    // is deliberately not used to deliver feedback or refresh the new view.
+                    if (completed && activeOperations == 0) updateCurrentList(origin = "action_complete")
+                    updateActionControls()
+                }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -143,7 +163,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     val repository = FirewallStateRepository(app)
                     try {
-                        repository.state.collect { if (operations == 0 && _binding != null) updateCurrentList(refreshMetadata = false) }
+                        repository.state.collect {
+                            if (activeOperations == 0 && _binding != null)
+                                updateCurrentList(refreshMetadata = false, origin = "firewall_state")
+                        }
                     } finally {
                         repository.close()
                     }
@@ -155,7 +178,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
 
     override fun onResume() {
         super.onResume()
-        updateCurrentList(refreshRoles = true)
+        observedActionCompletions = activity.homeActions.state.value.completed
+        updateCurrentList(refreshRoles = true, origin = "resume")
         app.setAutoFreezeService()
         updateBarTitle()
         activity.appbar.setLiftOnScrollTargetView(binding.recyclerView)
@@ -165,6 +189,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 true
             }
         }
+        activity.homeActionOwner = fabOwner
         activity.fab.setOnClickListener {
             setListFrozen(true, currentApps(), skipWhitelisted = true, source = "home_freeze_button")
         }
@@ -172,9 +197,11 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             setListFrozen(true, source = "home_freeze_button_long_press")
             true
         }
+        updateActionControls()
     }
 
-    private fun updateCurrentList(refreshMetadata: Boolean = true, forceRefresh: Boolean = false, refreshRoles: Boolean = false) {
+    private fun updateCurrentList(refreshMetadata: Boolean = true, forceRefresh: Boolean = false,
+                                  refreshRoles: Boolean = false, origin: String = "home_change") {
         metadataRefreshRequested = metadataRefreshRequested || refreshMetadata || forceRefresh || refreshRoles
         forceRefreshRequested = forceRefreshRequested || forceRefresh
         rolesRefreshRequested = rolesRefreshRequested || refreshRoles
@@ -188,18 +215,22 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }
         val trace = DecisionLog.begin("home", "refresh", HailData.workingMode)
         val loggingView = trace?.let { it.session to HailData.workingMode }
-        trace?.event("refresh_started", null, "resumed" to isResumed,
-            "refreshMetadata" to metadataRefreshRequested, "forceRefresh" to forceRefreshRequested)
+        trace?.event("refresh_started", null, "origin" to origin, "resumed" to isResumed,
+            "refreshMetadata" to metadataRefreshRequested, "forceRefresh" to forceRefreshRequested,
+            "refreshRoles" to rolesRefreshRequested)
         listJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val source = if (metadataRefreshRequested || metadata == null)
                     AppMetadataRepository.snapshot(forceRefreshRequested, refreshRoles = rolesRefreshRequested)
                     else requireNotNull(metadata)
+                val reused = source === metadata
                 metadata = source
                 metadataRefreshRequested = false
                 forceRefreshRequested = false
                 rolesRefreshRequested = false
-                trace?.event("metadata_ready", null, "entries" to source.entries.size)
+                trace?.event("metadata_ready", null, "entries" to source.entries.size,
+                    "sameSnapshot" to reused,
+                    "snapshotAgeMs" to (android.os.SystemClock.elapsedRealtime() - source.capturedAt))
                 val baseKey = source to members
                 val ordered = baseRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.IO) {
                     val collator = Collator.getInstance()
@@ -245,19 +276,20 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 binding.empty.isVisible = rows.isEmpty()
                 showSelection(rows) {
                     lastLoggedView = loggingView
+                    updateActionControls()
                     // AsyncListDiffer may skip an obsolete list. Time only a list it actually committed.
                     trace?.event("list_displayed", null, "managedInView" to members.size, "visible" to rows.size,
                         "unavailable" to rows.count { it.state == AppInfo.State.NOT_FOUND },
                         "notInstalled" to rows.count { it.state == AppInfo.State.NOT_INSTALLED })
                 }
-                binding.refresh.isRefreshing = operations > 0
+                binding.refresh.isRefreshing = activeOperations > 0
             } catch (cancelled: CancellationException) {
                 trace?.event("refresh_cancelled")
                 throw cancelled
             } catch (error: Exception) {
                 trace?.error("refresh_failed", null, error)
                 HLog.e(error)
-                _binding?.refresh?.isRefreshing = operations > 0
+                _binding?.refresh?.isRefreshing = activeOperations > 0
             }
         }
     }
@@ -269,7 +301,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             if (query == text) return@launch
             query = text
             tabs?.run { isVisible = query.isEmpty() && tabCount > 1 }
-            updateCurrentList(refreshMetadata = false)
+            updateCurrentList(refreshMetadata = false, origin = "search")
         }
     }
 
@@ -285,6 +317,24 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         if (query.isNotEmpty()) return pagerAdapter.apps
         val id = tag?.second ?: return emptyList()
         return HailData.checkedList.filter { id in it.tagIdList }
+    }
+
+    private fun updateActionControls() {
+        val current = _binding ?: return
+        val host = getActivity() as? MainActivity ?: return
+        val busy = operations + host.homeActions.state.value.active > 0
+        if (busy || listJob?.isActive != true) current.refresh.isRefreshing = busy
+        if (!isResumed || host.homeActionOwner !== fabOwner) return
+        val mode = HailData.workingMode
+        val user = HPackages.myUserId
+        val click = HomeActionGate.Request(currentApps().filterNot { it.whitelisted }
+            .mapTo(linkedSetOf()) { it.packageName }, true, mode, user)
+        val longClick = HomeActionGate.Request(HailData.checkedList.mapTo(linkedSetOf()) { it.packageName },
+            true, mode, user)
+        // A different target set, long-press action, or opposite menu action remains available.
+        host.fab.isClickable = !host.homeActions.wouldJoin(click)
+        host.fab.isLongClickable = !host.homeActions.wouldJoin(longClick)
+        host.fab.isEnabled = host.fab.isClickable || host.fab.isLongClickable
     }
 
     private fun updateBarTitle() {
@@ -616,13 +666,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     ) {
         val mode = HailData.workingMode
         val trace = DecisionLog.change(source, frozen, mode, list.singleOrNull()?.packageName)
-        val packages = list.mapNotNull {
-            if (skipWhitelisted && it.whitelisted) {
-                trace?.skipped(it.packageName, "Whitelisted for this action")
-                null
-            } else it.packageName
-        }
+        val targets = list.map { it.packageName to (skipWhitelisted && it.whitelisted) }
+        val packages = targets.filterNot { it.second }.map { it.first }
         if (mode == HailData.MODE_DEFAULT) {
+            targets.filter { it.second }.forEach { trace?.skipped(it.first, "Whitelisted for this action") }
             trace?.skipped(packages.singleOrNull(), "Idle mode requires package controls or Android Settings")
             if (frozen) {
                 binding.root.showActionFeedback(null)
@@ -632,10 +679,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }
         val origin = binding
         val host = activity
-        origin.root.showActionFeedback(null)
-        operations++
-        origin.refresh.isRefreshing = true
-        host.lifecycleScope.launch {
+        val request = HomeActionGate.Request(packages.toSet(), frozen, mode, HPackages.myUserId, removeAfter)
+        val job = host.homeActions.launch(host.lifecycleScope, request) {
+            targets.filter { it.second }.forEach { trace?.skipped(it.first, "Whitelisted for this action") }
+            origin.root.showActionFeedback(null)
             try {
                 if (mode == HailData.MODE_SHIZUKU_HIDE && withContext(Dispatchers.IO) {
                     runCatching { !HShizuku.isRoot }.getOrDefault(false)
@@ -675,14 +722,11 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     }
                     if (!frozen) origin.root.showActionFeedback(e.localizedMessage ?: host.getString(R.string.permission_denied))
                 }
-            } finally {
-                operations--
-                if (_binding === origin) {
-                    origin.refresh.isRefreshing = operations > 0
-                    if (operations == 0) updateCurrentList()
-                }
             }
         }
+        if (job == null) trace?.event("action_joined", null, "packages" to packages.distinct().size,
+            "reason" to "Identical Home action is already in flight")
+        updateActionControls()
     }
 
     private fun showTagDialog(list: List<AppInfo>? = null) {
@@ -847,8 +891,12 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         queryJob?.cancel()
         listJob?.cancel()
         baseRows = null
-        activity?.fab?.setOnClickListener(null)
-        activity?.fab?.setOnLongClickListener(null)
+        (getActivity() as? MainActivity)?.takeIf { it.homeActionOwner === fabOwner }?.let { host ->
+            host.homeActionOwner = null
+            host.fab.setOnClickListener(null)
+            host.fab.setOnLongClickListener(null)
+            host.fab.isEnabled = true
+        }
         binding.recyclerView.adapter = null
         super.onDestroyView()
         _binding = null

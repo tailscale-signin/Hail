@@ -22,8 +22,19 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val context = applicationContext
         val screenOff = inputData.getBoolean(HailData.ACTION_LOCK, true)
         val mode = HailData.workingMode
+        val triggerWall = inputData.getLong(HWork.SCREEN_OFF_WALL, -1L)
+        val triggerElapsed = inputData.getLong(HWork.SCREEN_OFF_ELAPSED, -1L)
         val trace = DecisionLog.change("auto_freeze", true, mode)
-        trace?.event("worker_started", null, "workId" to id.toString(), "screenOffTrigger" to screenOff)
+        if (trace != null) {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val clockCurrent = screenOff && ScreenOffForegroundPolicy.isCurrentClock(
+                triggerWall, triggerElapsed, System.currentTimeMillis(), nowElapsed)
+            // Includes the requested initial delay. Do not infer a wait across a reboot or clock change.
+            trace.event("worker_started", null, "workId" to id.toString(), "screenOffTrigger" to screenOff,
+                "triggerWallMs" to triggerWall.takeIf { screenOff && it > 0L },
+                "triggerClockCurrent" to clockCurrent.takeIf { screenOff },
+                "elapsedSinceTriggerMs" to (nowElapsed - triggerElapsed).takeIf { clockCurrent })
+        }
         fun skip(reason: String): Result {
             trace?.skipped(null, reason)
             return Result.success()
@@ -31,8 +42,6 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         if (screenOff && !HailData.autoFreezeAfterLock) return@withContext skip("Auto-freeze after lock is off")
         if (screenOff && HSystem.isInteractive(context)) return@withContext skip("Screen is interactive")
         if (HailData.skipWhileCharging && HSystem.isCharging(context)) return@withContext skip("Skip while charging is enabled")
-        val triggerWall = inputData.getLong(HWork.SCREEN_OFF_WALL, -1L)
-        val triggerElapsed = inputData.getLong(HWork.SCREEN_OFF_ELAPSED, -1L)
         fun currentScreenOff(): Boolean = !HSystem.isInteractive(context) &&
             HailData.autoFreezeAfterLock && ScreenOffForegroundPolicy.isCurrentClock(
                 triggerWall, triggerElapsed, System.currentTimeMillis(), SystemClock.elapsedRealtime()

@@ -47,6 +47,8 @@ expected = {
     ("FreezeFeedbackTest", "missingBatchFreezeShowsZeroAndFinishesWithoutAnErrorScreen"),
     ("FreezeFeedbackTest", "externalFreezeKeepsConsentAndThenOnlyShowsTheCount"),
     ("FreezeFeedbackTest", "partialAndRepeatedFreezeCountNewlyFrozenAppsOnly"),
+    ("HomeActionBusyTest", "repeatedClickAndViewReplacementKeepOneActionUntilCompletion"),
+    ("HomeActionBusyTest", "busyCurrentActionPreservesDifferentLongPressTargets"),
     ("DebugLogTest", "offByDefaultOrderedBoundedAndExportableAfterStopping"),
     ("DeviceFreezeTest", "freezeRepeatThenThawLaunchAndRestoreFromBackup"),
     ("DeviceFreezeTest", "privateDefaultsAndBrandResourcesArePackaged"),
