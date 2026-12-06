@@ -90,7 +90,6 @@ import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import androidx.appcompat.widget.TooltipCompat
-import com.google.android.material.button.MaterialButton
 import com.aistra.hail.firewall.firewall.NetworkControls
 import com.aistra.hail.firewall.firewall.NetworkScope
 import android.widget.ImageView

@@ -212,7 +212,7 @@ class AppListAdapter(
             if (isWhitelistMode && !appInfo.isSelectableIn(true)) appSwitch.setImageResource(R.drawable.hail_fw_circle_24dp)
             val ruleBlocks = appInfo.isSelectableIn(isWhitelistMode) && (appInfo.isSelected != isWhitelistMode)
             val tintColor = when {
-                ruleBlocks -> MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorError)
+                ruleBlocks -> MaterialColors.getColor(itemView, androidx.appcompat.R.attr.colorError)
                 isWhitelistMode && appInfo.isSelected -> ContextCompat.getColor(itemView.context, R.color.hail_fw_network_allowed_color)
                 else -> MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnSurfaceVariant)
             }
@@ -433,7 +433,7 @@ class AppListAdapter(
                 }
                 val color = when {
                     !control.available -> MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnSurfaceVariant)
-                    control.blocked -> MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorError)
+                    control.blocked -> MaterialColors.getColor(itemView, androidx.appcompat.R.attr.colorError)
                     else -> ContextCompat.getColor(itemView.context, R.color.hail_fw_network_allowed_color)
                 }
                 val title = itemView.context.getString(label)

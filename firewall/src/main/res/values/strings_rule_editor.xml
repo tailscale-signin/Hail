@@ -11,7 +11,7 @@
     <string name="hail_fw_scope_all_short">All networks</string>
     <string name="hail_fw_scope_metered_short">Metered</string>
     <string name="hail_fw_scope_all_help">Block this app’s covered network traffic. Granular local or VPN isolation is not provided by this backend.</string>
-    <string name="hail_fw_scope_metered_help">Block metered connections, including mobile data and Wi-Fi marked as metered. This is not a cellular-only rule.</string>
+    <string name="hail_fw_scope_metered_help">Block networks Android marks as metered, which can include mobile data and Wi-Fi.</string>
     <string name="hail_fw_expand_rules">Expand rules for %1$s</string>
     <string name="hail_fw_collapse_rules">Collapse rules for %1$s</string>
     <string name="hail_fw_rule_disabled_summary">Off · %1$s</string>
