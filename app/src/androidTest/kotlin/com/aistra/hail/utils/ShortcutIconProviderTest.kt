@@ -69,14 +69,18 @@ class ShortcutIconProviderTest {
         val preferences = PreferenceManager.getDefaultSharedPreferences(context)
         val originalBiometric = HailData.biometricLogin
         preferences.edit().putBoolean(HailData.BIOMETRIC_LOGIN, false).commit()
-        // Keep the unique fixture label stable while this test measures pin transport.
-        // First-open repair intentionally restores an app shortcut's real package label.
+        // Keep the fixture colors stable: first-open icon repair regenerates real app icons.
         val repairMarker = File(context.noBackupFilesDir, if (Build.VERSION.SDK_INT >= 30)
             "shortcut-icons-restored-uri-v2" else "shortcut-icons-restored-v1")
         val previousMarker = repairMarker.takeIf(File::exists)?.readBytes()
         try {
             repairMarker.writeText("icon-compatibility-test\n")
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                // This shares startup maintenance's lock and atomic version/dirty journal.
+                // Once complete, a later startup call skips metadata normalization instead
+                // of renaming this new fixture to the target application's actual label.
+                assertTrue("Initial shortcut metadata maintenance must finish before the fixture pin",
+                    HShortcuts.refreshPinnedAppShortcutsIfNeeded())
                 scenario.onActivity { assertTrue(HShortcuts.requestPin(shortcut)) }
                 // Android 10 also labels the non-clickable dialog title "Add to Home screen".
                 // Approval must target the launcher's actual button, never that title.
@@ -93,6 +97,7 @@ class ShortcutIconProviderTest {
                 waitFor { manager.pinnedShortcuts.any { it.id == id } }
                 val pin = manager.pinnedShortcuts.single { it.id == id }
                 assertTrue(pin.isPinned && pin.isEnabled)
+                assertEquals("Startup maintenance must preserve the new fixture's label", label, pin.shortLabel.toString())
                 assertEquals(HailApi.ACTION_LAUNCH, pin.intent?.action)
                 assertEquals("com.android.settings", pin.intent?.getStringExtra(HailData.KEY_PACKAGE))
                 assertEquals(InternalActionActivity::class.java.name, pin.intent?.component?.className)

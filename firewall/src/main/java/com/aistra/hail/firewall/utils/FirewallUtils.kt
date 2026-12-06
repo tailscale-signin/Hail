@@ -13,7 +13,9 @@ import com.aistra.hail.firewall.daemon.PersistentDaemonManager
 import com.aistra.hail.firewall.firewall.FirewallCommands
 import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.model.Profile
 import com.aistra.hail.firewall.profiles.ProfileTileSlots
+import com.aistra.hail.firewall.profiles.ProfilesStore
 import com.aistra.hail.firewall.receivers.FirewallControlReceiver
 import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
 import com.aistra.hail.firewall.services.FloatingButtonService
@@ -144,7 +146,8 @@ object FirewallUtils {
     fun applyNewAppPolicy(context: Context, key: String): Boolean {
         val packageName = AppKey.normalize(key)
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-        val enabled = ManualFirewallState.intent(prefs) && loadFirewallEnabled(prefs)
+        val enabled = !FirewallControlRequests.hasPendingProfile(prefs) &&
+            ManualFirewallState.intent(prefs) && loadFirewallEnabled(prefs)
         val mode = firewallMode(prefs)
         // New-app automation is not explicit consent to target a shared system UID.
         val implicitEligible = PerUidFirewall.resolveUid(context, packageName)
@@ -174,7 +177,7 @@ object FirewallUtils {
 
     fun reapply(context: Context, prefs: SharedPreferences, key: String? = null) {
         val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty()
-        if (!ManualFirewallState.intent(prefs) || !loadFirewallEnabled(prefs) ||
+        if (FirewallControlRequests.hasPendingProfile(prefs) || !ManualFirewallState.intent(prefs) || !loadFirewallEnabled(prefs) ||
             (firewallMode(prefs) != FirewallMode.WHITELIST && key !in selected)) return
         context.sendBroadcast(Intent(context, FirewallControlReceiver::class.java).apply {
             action = MainActivity.ACTION_FIREWALL_CONTROL
@@ -249,22 +252,29 @@ object FirewallUtils {
     }
 
     suspend fun toggleResult(context: Context, prefs: SharedPreferences, enable: Boolean,
-        onlyIfRequested: Boolean = false): FirewallOperationReceipt =
-        toggleRequestedOperation(context, prefs, enable, onlyIfRequested)
+        onlyIfRequested: Boolean = false, profile: Profile? = null): FirewallOperationReceipt =
+        toggleRequestedOperation(context, prefs, enable, onlyIfRequested, profile)
 
     /** Inversion belongs to the mutation transaction, so queued clicks cannot use a stale UI state. */
     suspend fun toggleRequestedResult(context: Context, prefs: SharedPreferences): FirewallOperationReceipt =
         toggleRequestedOperation(context, prefs, requested = null, onlyIfRequested = false)
 
     private suspend fun toggleRequestedOperation(context: Context, prefs: SharedPreferences, requested: Boolean?,
-        onlyIfRequested: Boolean): FirewallOperationReceipt {
+        onlyIfRequested: Boolean, profile: Profile? = null): FirewallOperationReceipt {
         var target: Boolean? = null
         val initialKind = when (requested) {
             true -> FirewallOperationKind.ENABLE
             false -> FirewallOperationKind.DISABLE
             null -> FirewallOperationKind.DELTA
         }
-        return performOperation(context, prefs, initialKind, prepare = {
+        return performOperation(context, prefs, initialKind, prepare = prepare@{
+            if (onlyIfRequested && FirewallControlRequests.hasPendingProfile(prefs)) return@prepare null
+            if (profile != null) {
+                check(requested == true && !onlyIfRequested) { "Profile activation requires an explicit On" }
+                // Selection and enable belong to the original queued request. Applying the snapshot
+                // must not rewrite a profile that the user has edited or deleted while it was waiting.
+                ProfilesStore.writeSelectionFromProfile(context, profile, updateStoredProfile = false)
+            }
             target = ManualFirewallState.prepareToggle(prefs, requested, onlyIfRequested)
             target?.let { enable ->
                 ManualFirewallState.recordBoot(context, prefs)
@@ -282,7 +292,8 @@ object FirewallUtils {
     /** Recheck intent under the mutation lock; a delayed boot callback cannot undo an explicit stop. */
     suspend fun resumeAfterBootResult(context: Context, prefs: SharedPreferences): FirewallOperationReceipt =
         performOperation(context, prefs, FirewallOperationKind.REAPPLY) { errors ->
-            if (!ManualFirewallState.intent(prefs) || !ManualFirewallState.autoStartAllowed(context, prefs)) true
+            if (FirewallControlRequests.hasPendingProfile(prefs) || !ManualFirewallState.intent(prefs) ||
+                !ManualFirewallState.autoStartAllowed(context, prefs)) true
             else enableLocked(context, prefs, errors)
         }
 
@@ -319,7 +330,8 @@ object FirewallUtils {
         context: Context, prefs: SharedPreferences, keys: List<String>, block: Boolean,
         syncSelection: Boolean = false, onlyIfRequested: Boolean = false
     ): FirewallOperationReceipt = performOperation(context, prefs, FirewallOperationKind.DELTA) { errors ->
-        if (onlyIfRequested && !ManualFirewallState.intent(prefs)) return@performOperation true
+        if (onlyIfRequested && (FirewallControlRequests.hasPendingProfile(prefs) || !ManualFirewallState.intent(prefs)))
+            return@performOperation true
         val vpn = WorkingMode.of(context) == WorkingMode.VPN
         val candidates = keys.map { AppKey.normalize(it) }.flatMap { sharedUidKeys(context, it) }.distinct()
             .filterNot { isSelfOrBackend(context, it) || (vpn && AppKey.isSecondary(it)) }
@@ -437,7 +449,7 @@ object FirewallUtils {
         val mode = firewallMode(prefs)
         // A failed stop can leave the last verified enabled flag set while cleanup is
         // pending. Package/settings events may refresh only a still-requested policy.
-        if (reapplyKey != null && (!ManualFirewallState.intent(prefs) || !loadFirewallEnabled(prefs) ||
+        if (reapplyKey != null && (FirewallControlRequests.hasPendingProfile(prefs) || !ManualFirewallState.intent(prefs) || !loadFirewallEnabled(prefs) ||
                 (mode != FirewallMode.WHITELIST && reapplyKey !in loadSelectedApps(context, prefs)))) return true
         val targets = withContext(Dispatchers.Main) { enableTargets(context, prefs) }
         if (targets == null) {
@@ -531,6 +543,9 @@ object FirewallUtils {
     /** Retry only outstanding targets, with current ownership checks; never replay a complete enable. */
     suspend fun reconcileResult(context: Context, prefs: SharedPreferences, retryableOnly: Boolean = false): FirewallOperationReceipt =
         performOperation(context, prefs, FirewallOperationKind.RECONCILE) { errors ->
+            // A recovered profile control owns the next selection. Replaying old pending targets
+            // first could activate a different profile before its queued snapshot reaches this lock.
+            if (FirewallControlRequests.hasPendingProfile(prefs)) return@performOperation true
             val candidates = if (retryableOnly) ManualFirewallState.retryableKeys(prefs)
                 else ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs)
             val requestedBlocks = if (ManualFirewallState.intent(prefs)) ManualFirewallState.pendingBlocks(prefs).intersect(candidates)

@@ -4,12 +4,15 @@ import android.content.Context
 import android.util.Log
 import android.widget.Toast
 import com.aistra.hail.firewall.R
+import com.aistra.hail.firewall.model.Profile
 import com.aistra.hail.firewall.services.FirewallControlService
 import com.aistra.hail.firewall.utils.FirewallControlPresentation
 import com.aistra.hail.firewall.utils.FirewallControlRequests
 import com.aistra.hail.firewall.utils.FirewallControlTrace
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FirewallOperationReceipt
+import com.aistra.hail.firewall.utils.FirewallReconciler
+import com.aistra.hail.firewall.utils.ManualFirewallState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -43,13 +46,18 @@ object FirewallOperations {
     fun control(context: Context, source: FirewallControlTrace.Source,
                 enable: Boolean? = null): Deferred<FirewallOperationReceipt> = requestControl(context, source, enable)
 
+    /** Capture the profile in the same durable admission as On, before a receiver or tile returns. */
+    fun activateProfile(context: Context, profile: Profile,
+        source: FirewallControlTrace.Source? = null): Deferred<FirewallOperationReceipt> =
+        requestControl(context, source, enable = true, profile = profile)
+
     @Synchronized private fun requestControl(context: Context, source: FirewallControlTrace.Source?,
-        enable: Boolean?): Deferred<FirewallOperationReceipt> {
+        enable: Boolean?, profile: Profile? = null): Deferred<FirewallOperationReceipt> {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         val previousId = runCatching { FirewallControlRequests.pending(prefs)?.id }.getOrNull()
         return try {
-            val request = FirewallControlRequests.admit(app, prefs, enable, source)
+            val request = FirewallControlRequests.admit(app, prefs, enable, source, profile)
             interrupted.clear()
             enqueueControl(app, request, startService = true)
         } catch (failure: Exception) {
@@ -94,12 +102,20 @@ object FirewallOperations {
         return submit(app, request.enabled) {
             trace?.started()
             try {
-                val receipt = FirewallUtils.toggleResult(app, prefs, request.enabled)
+                val profile = try {
+                    FirewallControlRequests.profile(request)
+                } catch (failure: Exception) {
+                    FirewallControlRequests.rejectProfile(prefs, request)
+                    throw failure
+                }
+                val receipt = FirewallUtils.toggleResult(app, prefs, request.enabled, profile = profile)
                 trace?.completed(receipt)
                 val latest = FirewallControlRequests.complete(prefs, request)
-                if (latest && request.source != null) runCatching {
+                if (latest && profile != null && ManualFirewallState.hasPending(prefs)) FirewallReconciler.request(app)
+                if (latest && (request.source != null || profile != null)) runCatching {
                     val presentation = FirewallControlPresentation.state(app, prefs).copy(busy = false)
-                    val message = listOf(FirewallControlPresentation.title(app, presentation),
+                    val profileMessage = profile?.let { app.getString(R.string.hail_fw_profile_switched, it.name) }.orEmpty()
+                    val message = listOf(profileMessage, FirewallControlPresentation.title(app, presentation),
                         FirewallControlPresentation.detail(app, presentation)).filter(String::isNotBlank).joinToString(" · ")
                     Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
                 }
