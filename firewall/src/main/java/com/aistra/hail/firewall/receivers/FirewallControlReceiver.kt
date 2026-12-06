@@ -7,12 +7,14 @@ import android.widget.Toast
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.utils.FirewallUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 
 class FirewallControlReceiver : BroadcastReceiver() {
@@ -36,10 +38,27 @@ class FirewallControlReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != MainActivity.ACTION_FIREWALL_CONTROL) return
 
-        val pending = goAsync()
         val enabled = intent.getBooleanExtra(MainActivity.EXTRA_FIREWALL_ENABLED, false)
         val csv = intent.getStringExtra(MainActivity.EXTRA_PACKAGES_CSV)
         val automationEvent = intent.getBooleanExtra(EXTRA_AUTOMATION_EVENT, false)
+        val reapplyKey = intent.getStringExtra(EXTRA_REAPPLY_PACKAGE)
+        // Explicit profile/tile/widget requests receive the same durable admission and process
+        // lifetime as the main control, before binder waits or the broadcast callback returns.
+        if (!automationEvent && csv == null && reapplyKey == null) {
+            val command = FirewallOperations.toggle(context, enabled)
+            // Background external requests may lack a foreground-start allowance. Retain the
+            // receiver briefly as a fallback without exceeding its deadline or cancelling work.
+            val delivery = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    withTimeoutOrNull(8_000) { command.await() }
+                } catch (_: Exception) {
+                    android.util.Log.w(TAG, "Accepted control did not complete during broadcast delivery")
+                } finally { runCatching { delivery.finish() } }
+            }
+            return
+        }
+        val pending = goAsync()
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -51,7 +70,6 @@ class FirewallControlReceiver : BroadcastReceiver() {
                 android.util.Log.d(TAG, "state=$enabled delta=${keys?.size ?: "global"}")
 
                 if (keys == null) {
-                    val reapplyKey = intent.getStringExtra(EXTRA_REAPPLY_PACKAGE)
                     if (reapplyKey != null) FirewallUtils.refreshEnabled(context, prefs, reapplyKey)
                     else FirewallUtils.toggle(context, prefs, enabled, onlyIfRequested = automationEvent)
                     return@launch

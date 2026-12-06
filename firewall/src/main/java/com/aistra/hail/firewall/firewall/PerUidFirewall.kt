@@ -18,7 +18,9 @@ import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.ShizukuPackageResolver
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -50,6 +52,8 @@ object PerUidFirewall {
     private val OK = RuleOutcome(true, "")
     private val UNRESOLVED = RuleOutcome(false, UNRESOLVED_UID_ERROR)
     private val mutationLock = Mutex()
+    private val diagnosticProbe = BoundedDiagnosticProbe<Pair<String, String>>(
+        CoroutineScope(SupervisorJob() + Dispatchers.IO), timeoutMillis = 400)
     internal suspend fun <T> withMutationLock(block: suspend () -> T): T = mutationLock.withLock { block() }
     @Volatile var lastError: String = ""
         private set
@@ -298,25 +302,30 @@ object PerUidFirewall {
         }
     }
 
-    /** Best-effort read-only diagnostics; old live helpers remain available for safe recovery. */
-    suspend fun helperDiagnostics(context: Context): Pair<String, String> = withContext(Dispatchers.IO) {
-        try {
-            when (WorkingMode.of(context)) {
-                WorkingMode.SHIZUKU -> {
-                    val helper = ShizukuUserServiceManager.obtainForFirewall(context)
-                    val version = ShizukuUserServiceManager.protocolVersion(helper)?.toString() ?: "unknown"
-                    if (ShizukuUserServiceManager.supportsDiagnostics(helper))
-                        (helper.firewallCapabilities + " helperVersion=$version") to helper.firewallVerificationMetrics
-                    else "UNKNOWN helperVersion=$version retainedForRecovery=1 boundedReadback=unknown" to "UNKNOWN retained helper"
-                }
-                WorkingMode.ROOT, WorkingMode.LADB -> {
-                    val info = backendCommand(context, DaemonProtocol.INFO_COMMAND)
-                    if (DaemonProtocol.supportsDiagnostics(info))
-                        (backendCommand(context, "fw-capabilities") + " helperVersion=${info.trim().substringAfterLast(' ')}") to
-                            backendCommand(context, "fw-verification-metrics")
-                    else "UNKNOWN protocol=${info.trim()} retainedForRecovery=1 boundedReadback=unknown" to "UNKNOWN retained helper"
-                }
-                WorkingMode.VPN -> "NOT_APPLICABLE VPN" to "NOT_APPLICABLE VPN"
+    /** Optional telemetry never binds a helper or delays policy behind a serialized command stream. */
+    suspend fun helperDiagnostics(context: Context): Pair<String, String> {
+        val backend = WorkingMode.of(context)
+        if (backend == WorkingMode.VPN) return "NOT_APPLICABLE VPN" to "NOT_APPLICABLE VPN"
+        if (backend != WorkingMode.SHIZUKU) {
+            // ROOT/LADB share command locks with mutations. A detached timed-out read
+            // would still delay the next real operation; skip this optional telemetry.
+            return "UNKNOWN optional telemetry unavailable for ${backend.name}" to "UNKNOWN diagnostic read unavailable"
+        }
+        return try {
+            val sample = diagnosticProbe.sample {
+                // Peek only: optional diagnostics cannot trigger binding, helper
+                // migration, root startup, or lease restoration before the action.
+                val helper = ShizukuUserServiceManager.peek()
+                    ?: return@sample "UNKNOWN helper not bound" to "UNKNOWN diagnostic read unavailable"
+                val version = ShizukuUserServiceManager.protocolVersion(helper)?.toString() ?: "unknown"
+                if (ShizukuUserServiceManager.supportsDiagnostics(helper))
+                    (helper.firewallCapabilities + " helperVersion=$version") to helper.firewallVerificationMetrics
+                else "UNKNOWN helperVersion=$version retainedForRecovery=1 boundedReadback=unknown" to "UNKNOWN retained helper"
+            }
+            when (sample) {
+                is DiagnosticSample.Value -> sample.value
+                DiagnosticSample.Busy -> "UNKNOWN diagnostic read already pending" to "UNKNOWN diagnostic read unavailable"
+                DiagnosticSample.TimedOut -> "UNKNOWN diagnostic read timed out" to "UNKNOWN diagnostic read unavailable"
             }
         } catch (cancelled: java.util.concurrent.CancellationException) {
             throw cancelled

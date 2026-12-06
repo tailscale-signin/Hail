@@ -14,6 +14,9 @@ import androidx.core.content.ContextCompat
 import com.aistra.hail.firewall.receivers.FirewallControlReceiver
 import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.ui.FirewallOperations
+import com.aistra.hail.firewall.services.FirewallControlService
+import com.aistra.hail.firewall.utils.FirewallControlRequests
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FirewallReconciler
 import com.aistra.hail.firewall.utils.ManualFirewallState
@@ -35,13 +38,23 @@ object FirewallRuntime {
         if (initialized || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         initialized = true
         val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+        // Resolve reboot policy before any automatic callback sees a saved control. On a process
+        // restart in the same boot, replay the explicit request rather than inverting a tile again.
+        runCatching {
+            FirewallControlRequests.prepareForBoot(app, prefs)
+            if (FirewallOperations.hasPendingControls(app)) {
+                FirewallControlService.start(app)
+                FirewallOperations.recoverPendingControls(app)
+            }
+        }.onFailure { Log.w("HailFirewall", "Pending control recovery was deferred") }
         // Reuse the host connection and durable pending state across process restarts.
         FirewallReconciler.initialize(app)
         // External requests are opt-in; simply opening Hail never checks a remote service.
         if (!prefs.contains(MainActivity.KEY_AUTO_CHECK_UPDATES)) {
             prefs.edit().putBoolean(MainActivity.KEY_AUTO_CHECK_UPDATES, false).apply()
         }
-        if (WorkingMode.of(app) == WorkingMode.VPN && FirewallUtils.loadFirewallEnabled(prefs)) {
+        if (WorkingMode.of(app) == WorkingMode.VPN && ManualFirewallState.intent(prefs) &&
+            FirewallUtils.loadFirewallEnabled(prefs)) {
             runCatching { FirewallVpnService.apply(app) {} }
                 .onFailure { Log.w("HailFirewall", "Could not resume the VPN firewall", it) }
         }

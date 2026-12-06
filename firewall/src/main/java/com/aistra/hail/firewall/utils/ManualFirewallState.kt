@@ -32,8 +32,8 @@ object ManualFirewallState {
     private const val KEY_IN_FLIGHT = "manual_firewall_in_flight_v2"
     private const val KEY_CHAIN_IN_FLIGHT = "manual_firewall_chain_in_flight_v2"
 
-    fun intent(prefs: SharedPreferences): Boolean =
-        prefs.getBoolean(KEY_INTENT, prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false))
+    fun intent(prefs: SharedPreferences): Boolean = FirewallControlRequests.pending(prefs)?.enabled
+        ?: prefs.getBoolean(KEY_INTENT, prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false))
     fun requestedKeys(prefs: SharedPreferences): Set<String> = keys(prefs, KEY_REQUESTED)
     fun verifiedKeys(prefs: SharedPreferences): Set<String> = keys(prefs, KEY_VERIFIED)
     fun pendingBlocks(prefs: SharedPreferences): Set<String> = keys(prefs, KEY_PENDING_BLOCKS)
@@ -225,6 +225,7 @@ object ManualFirewallState {
 
     /** A reboot invalidates evidence and must honor the existing automatic-start preferences. */
     fun initialize(context: Context, prefs: SharedPreferences, reboot: Boolean = false) {
+        FirewallControlRequests.prepareForBoot(context, prefs)
         prefs.edit().putBoolean(KEY_RECONCILING, false).apply()
         val interrupted = keys(prefs, KEY_IN_FLIGHT).intersect(pendingBlocks(prefs) + pendingAllows(prefs)) +
             if (prefs.getBoolean(KEY_CHAIN_IN_FLIGHT, false) && pendingChain(prefs).isNotEmpty()) setOf("_chain3") else emptySet()

@@ -15,8 +15,8 @@ import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.ui.MainActivity
-import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.ManualFirewallState
 
 class FirewallVpnService : VpnService() {
 
@@ -119,8 +119,10 @@ class FirewallVpnService : VpnService() {
 
         private fun initial(context: Context): MutableSet<String> {
             val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-            if (!FirewallUtils.loadFirewallEnabled(prefs)) return mutableSetOf()
-            return FirewallUtils.loadActivePackages(prefs).filterTo(mutableSetOf()) { !AppKey.isSecondary(it) }
+            // Recheck at service creation: cleanup may still leave a stale enabled
+            // flag after a stop. Automatic UID ownership belongs to its own backend.
+            return FirewallTargets.vpnRestoreTargets(ManualFirewallState.intent(prefs),
+                FirewallUtils.loadFirewallEnabled(prefs), FirewallUtils.loadActivePackages(prefs)).toMutableSet()
         }
     }
 }

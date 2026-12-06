@@ -144,7 +144,7 @@ object FirewallUtils {
     fun applyNewAppPolicy(context: Context, key: String): Boolean {
         val packageName = AppKey.normalize(key)
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-        val enabled = prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false)
+        val enabled = ManualFirewallState.intent(prefs) && loadFirewallEnabled(prefs)
         val mode = firewallMode(prefs)
         // New-app automation is not explicit consent to target a shared system UID.
         val implicitEligible = PerUidFirewall.resolveUid(context, packageName)
@@ -174,7 +174,8 @@ object FirewallUtils {
 
     fun reapply(context: Context, prefs: SharedPreferences, key: String? = null) {
         val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty()
-        if (!loadFirewallEnabled(prefs) || (firewallMode(prefs) != FirewallMode.WHITELIST && key !in selected)) return
+        if (!ManualFirewallState.intent(prefs) || !loadFirewallEnabled(prefs) ||
+            (firewallMode(prefs) != FirewallMode.WHITELIST && key !in selected)) return
         context.sendBroadcast(Intent(context, FirewallControlReceiver::class.java).apply {
             action = MainActivity.ACTION_FIREWALL_CONTROL
             putExtra(MainActivity.EXTRA_FIREWALL_ENABLED, true)
@@ -185,7 +186,7 @@ object FirewallUtils {
     /** A delayed package event must not turn the manual firewall back on after an explicit stop. */
     suspend fun refreshEnabled(context: Context, prefs: SharedPreferences, key: String): Boolean {
         return performOperation(context, prefs, FirewallOperationKind.REAPPLY) { errors ->
-            requireReady(context, errors) && enableLocked(context, prefs, errors, reapplyKey = key)
+            enableLocked(context, prefs, errors, reapplyKey = key)
         }.success
     }
 
@@ -434,7 +435,9 @@ object FirewallUtils {
     private suspend fun enableLocked(context: Context, prefs: SharedPreferences,
         errors: MutableMap<String, String>, reapplyKey: String? = null): Boolean {
         val mode = firewallMode(prefs)
-        if (reapplyKey != null && (!loadFirewallEnabled(prefs) ||
+        // A failed stop can leave the last verified enabled flag set while cleanup is
+        // pending. Package/settings events may refresh only a still-requested policy.
+        if (reapplyKey != null && (!ManualFirewallState.intent(prefs) || !loadFirewallEnabled(prefs) ||
                 (mode != FirewallMode.WHITELIST && reapplyKey !in loadSelectedApps(context, prefs)))) return true
         val targets = withContext(Dispatchers.Main) { enableTargets(context, prefs) }
         if (targets == null) {

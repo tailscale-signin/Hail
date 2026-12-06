@@ -71,10 +71,14 @@
         <service android:name="com.aistra.hail.firewall.services.AppMonitorService" android:enabled="@bool/hail_fw_firewall_available" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled firewall monitoring, profiles, and foreground-only network exceptions" />
         </service>
+        <service android:name="com.aistra.hail.firewall.services.FirewallControlService" android:enabled="@bool/hail_fw_firewall_available" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Finish a user-requested firewall change while its Quick Settings tile or notification is no longer visible" />
+        </service>
         <service android:name="com.aistra.hail.firewall.services.FirewallTileService" android:label="Firewall Toggle" android:icon="@drawable/hail_fw_ic_quick_tile" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true" android:enabled="@bool/hail_fw_firewall_available">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
         <service android:name="com.aistra.hail.firewall.services.ProfileTileService1" android:enabled="false" android:exported="true" android:icon="@drawable/hail_fw_ic_profiles_24px" android:label="@string/hail_fw_profile_tile_label_1" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

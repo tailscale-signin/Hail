@@ -21,6 +21,7 @@ object ProfileActivator {
             action = MainActivity.ACTION_PROFILE_CONTROL
             putExtra(MainActivity.EXTRA_PROFILE_ID, profile.id)
             putExtra(ProfileControlReceiver.EXTRA_FORCE_ENABLE, true)
+            putExtra(ProfileControlReceiver.EXTRA_USER_ACTION, true)
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES or Intent.FLAG_RECEIVER_FOREGROUND)
         }
         appContext.sendBroadcast(intent)
