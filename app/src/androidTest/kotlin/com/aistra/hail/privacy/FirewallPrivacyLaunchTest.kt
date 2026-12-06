@@ -33,6 +33,7 @@ import com.aistra.hail.firewall.ui.MainActivity as FirewallSettings
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.utils.ManualFirewallState
+import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.ui.api.InternalActionActivity
 import com.aistra.hail.ui.captureResultToastTextElements
 import com.aistra.hail.ui.main.MainActivity
@@ -269,6 +270,53 @@ class FirewallPrivacyLaunchTest {
                 assertFalse("The app must stay frozen after failed protection", pm.getApplicationInfo(launcher, 0).enabled)
             } finally {
                 prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
+            }
+        }
+    }
+
+    @Test fun cachedSecondaryUidCannotAuthorizeRuleEditsWithoutLiveIdentity() = runBlocking {
+        fixtureSession {
+            val key = "10:com.aistra.hail.testfixture.retired"
+            val uid = 1_012_345
+            val savedModes = JSONObject().put(key, FirewallTargets.APP_MODE_SCREEN_LOCK).toString()
+            val cacheClass = MultiUserApps::class.java
+            val cacheLock = cacheClass.getDeclaredField("cacheLock").apply { isAccessible = true }.get(null)
+            val cacheFields = listOf("memoryCache", "cacheLoaded").associateWith { name ->
+                cacheClass.getDeclaredField(name).apply { isAccessible = true }
+            }
+            val originalCache = synchronized(cacheLock) {
+                cacheFields.mapValues { it.value.get(null) }.also {
+                    cacheFields.getValue("memoryCache").set(null, MultiUserApps.Snapshot(
+                        listOf(MultiUserApps.SecondaryApp(10, "com.aistra.hail.testfixture.retired", uid)),
+                        mapOf(10 to "Cached profile")))
+                    cacheFields.getValue("cacheLoaded").setBoolean(null, true)
+                }
+            }
+            try {
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.LADB.name)
+                    .putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
+                    .putString(FirewallSettings.KEY_APP_MODES, savedModes).commit()
+                assertFalse("The selected backend cannot inspect the cached profile", FirewallUtils.checkBackendReady(context, false))
+                assertEquals("Retain genuine display-cache evidence for the regression", uid,
+                    PerUidFirewall.resolveUid(context, key))
+                assertNull("Live profile identity cannot be inferred from that cache",
+                    PerUidFirewall.resolveUidChecked(context, key))
+                val outcome = runCatching {
+                    FirewallOperations.appModes(context, mapOf(key to uid), FirewallTargets.APP_MODE_INHERIT).await()
+                }
+                assertTrue("Rule edits must reject unavailable live installation identity", outcome.exceptionOrNull() is IllegalStateException)
+                assertEquals("Rejection must precede global-mode migration", FirewallMode.DEFAULT.name,
+                    prefs.getString(FirewallSettings.KEY_FIREWALL_MODE, null))
+                assertEquals("Rejection must preserve the saved per-app rule", savedModes,
+                    prefs.getString(FirewallSettings.KEY_APP_MODES, null))
+                assertFalse("A rejected settings edit cannot enable the firewall", ManualFirewallState.intent(prefs))
+            } finally {
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name)
+                    .putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
+                    .remove(FirewallSettings.KEY_APP_MODES).commit()
+                synchronized(cacheLock) {
+                    cacheFields.forEach { (name, field) -> field.set(null, originalCache.getValue(name)) }
+                }
             }
         }
     }

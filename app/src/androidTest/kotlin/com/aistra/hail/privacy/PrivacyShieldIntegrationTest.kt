@@ -16,6 +16,8 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.navigation.fragment.NavHostFragment
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,6 +31,8 @@ import com.aistra.hail.R
 import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.ui.captureResultToastTextElements
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.ui.privacy.PrivacyShieldFragment
@@ -189,6 +193,55 @@ class PrivacyShieldIntegrationTest {
         }
     }
 
+    @Test fun queuedAutomaticFirewallOffSurvivesActivityRecreation() = withUnlockedHail {
+        assertTrue("The disposable fixture has no automatic rules to release", FreezeFirewall.tracked(context).isEmpty())
+        val savedFirewall = context.getSharedPreferences(com.aistra.hail.firewall.ui.MainActivity.PREF_NAME,
+            Context.MODE_PRIVATE)
+        val present = savedFirewall.contains(FreezeFirewall.KEY_AUTOMATIC_ENABLED)
+        val original = FreezeFirewall.automaticEnabled(context)
+        val lockOwner = Any()
+        var holdingLock = false
+        try {
+            runBlocking { assertTrue(FreezeFirewall.requestAutomaticEnabled(context, true).await()) }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                hostItem(R.id.nav_privacy).click()
+                scrollTo(By.textContains(context.getString(R.string.privacy_firewall_frozen_apps)))
+                runBlocking { FirewallUtils.stateLock.lock(lockOwner) }
+                holdingLock = true
+                try {
+                    clickSwitch(R.string.privacy_firewall_frozen_apps, checkedBeforeClick = true)
+                    waitFor("The real setting request is waiting for the firewall lock") {
+                        switchMatches(R.string.privacy_firewall_frozen_apps, checked = true, enabled = false)
+                    }
+                    assertTrue("The queued request has not yet changed the saved setting", FreezeFirewall.automaticEnabled(context))
+                    scenario.recreate()
+                    waitFor("Privacy returns while the old setting request remains queued") {
+                        var privacy = false
+                        scenario.onActivity { privacy = controller(it).currentDestination?.id == R.id.nav_privacy }
+                        privacy
+                    }
+                } finally {
+                    FirewallUtils.stateLock.unlock(lockOwner)
+                    holdingLock = false
+                }
+                waitFor("The application-owned Off request survives Activity recreation") {
+                    !FreezeFirewall.automaticEnabled(context)
+                }
+                scrollTo(By.textContains(context.getString(R.string.privacy_firewall_frozen_apps)))
+                waitFor("The recreated screen observes completion without another resume") {
+                    switchMatches(R.string.privacy_firewall_frozen_apps, checked = false,
+                        enabled = Build.VERSION.SDK_INT >= 33)
+                }
+                assertTrue("Changing the setting without owned targets creates no network rules",
+                    FreezeFirewall.tracked(context).isEmpty())
+            }
+        } finally {
+            if (holdingLock) FirewallUtils.stateLock.unlock(lockOwner)
+            runBlocking { assertTrue(FreezeFirewall.requestAutomaticEnabled(context, original).await()) }
+            if (!present) assertTrue(savedFirewall.edit().remove(FreezeFirewall.KEY_AUTOMATIC_ENABLED).commit())
+        }
+    }
+
     @Test fun refreezePreferencesSurviveRecreation() = withUnlockedHail {
         val original = PrivacyRuntime.settings(context)
         try {
@@ -219,7 +272,11 @@ class PrivacyShieldIntegrationTest {
                     PrivacyRuntime.settings(context).delaySeconds == 23
                 }
                 assertFalse(device.hasObject(By.text(context.getString(R.string.privacy_save))))
-                device.pressBack()
+                scenario.onActivity { activity ->
+                    activity.currentFocus?.clearFocus()
+                    WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                        .hide(WindowInsetsCompat.Type.ime())
+                }
                 scenario.recreate()
                 waitFor("Both refreeze preferences survive activity recreation") {
                     PrivacyRuntime.settings(context).let { it.refreezeOnLeave && it.delaySeconds == 23 }

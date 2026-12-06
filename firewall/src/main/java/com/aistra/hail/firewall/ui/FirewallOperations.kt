@@ -158,7 +158,8 @@ object FirewallOperations {
             withContext(Dispatchers.IO) {
                 FirewallUtils.stateLock.withLock {
                     check(identities.isNotEmpty() && identities.all { (key, uid) ->
-                        uid >= 0 && PerUidFirewall.resolveUid(app, key) == uid
+                        // A secondary-profile display cache is not installation evidence.
+                        uid >= 0 && PerUidFirewall.resolveUidChecked(app, key) == uid
                     }) { "App identity changed; refresh the app list" }
                     val beforeMode = prefs.getString(MainActivity.KEY_FIREWALL_MODE, null)
                     val beforeModes = prefs.getString(MainActivity.KEY_APP_MODES, "{}")

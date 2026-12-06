@@ -1,6 +1,7 @@
 package com.aistra.hail.ui.privacy
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -90,12 +91,10 @@ import com.aistra.hail.utils.DiagnosticPrivacy
 import com.aistra.hail.utils.HShortcuts
 import com.aistra.hail.utils.HUI
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Privacy controls. Opening this screen only observes existing protection state. */
 class PrivacyShieldFragment : MainFragment() {
@@ -122,11 +121,25 @@ class PrivacyShieldFragment : MainFragment() {
         super.onViewCreated(view, state)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                PrivacyRuntime.state.map { it.lockdownRequested to it.busy }.distinctUntilChanged()
-                    .collect { (requested, busy) ->
-                        lockdownRequested = requested
-                        lockdownBusy = busy
-                    }
+                val savedFirewall = requireContext().applicationContext.getSharedPreferences(
+                    com.aistra.hail.firewall.ui.MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+                val settingsLifecycle = viewLifecycleOwner.lifecycle
+                val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                    if (key == FreezeFirewall.KEY_AUTOMATIC_ENABLED &&
+                        settingsLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) readPreferences()
+                }
+                savedFirewall.registerOnSharedPreferenceChangeListener(listener)
+                try {
+                    // A request can finish after this view resumes from recreation.
+                    readPreferences()
+                    PrivacyRuntime.state.map { it.lockdownRequested to it.busy }.distinctUntilChanged()
+                        .collect { (requested, busy) ->
+                            lockdownRequested = requested
+                            lockdownBusy = busy
+                        }
+                } finally {
+                    savedFirewall.unregisterOnSharedPreferenceChangeListener(listener)
+                }
             }
         }
     }
@@ -209,9 +222,17 @@ class PrivacyShieldFragment : MainFragment() {
         if (changingFrozenAppProtection) return
         val context = requireContext().applicationContext
         changingFrozenAppProtection = true
-        lifecycleScope.launch {
+        val operation = try {
+            FreezeFirewall.requestAutomaticEnabled(context, enabled)
+        } catch (_: RuntimeException) {
+            changingFrozenAppProtection = false
+            HUI.showToast(R.string.privacy_setting_failed)
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val accepted = withContext(Dispatchers.IO) { FreezeFirewall.setAutomaticEnabled(context, enabled) }
+                // This waiter may be cancelled; the application-owned setting request continues.
+                val accepted = operation.await()
                 if (!accepted) HUI.showToast(R.string.privacy_setting_failed)
             } catch (cancelled: CancellationException) {
                 throw cancelled

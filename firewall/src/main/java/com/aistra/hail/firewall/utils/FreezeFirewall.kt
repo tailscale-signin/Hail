@@ -14,7 +14,9 @@ import com.aistra.hail.firewall.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,6 +71,12 @@ object FreezeFirewall {
     private fun automaticCleanupTargets(prefs: SharedPreferences): Set<String> =
         FreezeFirewallPolicy.automaticCleanupTargets(automaticEnabled(prefs), owners(prefs), pending(prefs),
             automaticReleases(prefs), releases(prefs))
+
+    /** The setting request survives screens that stop waiting for its durable acceptance. */
+    fun requestAutomaticEnabled(context: Context, enabled: Boolean): Deferred<Boolean> {
+        val app = context.applicationContext
+        return cleanupScope.async { setAutomaticEnabled(app, enabled) }
+    }
 
     /** Returns durable acceptance, not a claim that the backend already completed cleanup. */
     suspend fun setAutomaticEnabled(context: Context, enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
