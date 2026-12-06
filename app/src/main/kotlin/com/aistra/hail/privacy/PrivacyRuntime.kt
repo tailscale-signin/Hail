@@ -92,6 +92,7 @@ object PrivacyRuntime {
             val version = requestVersion ?: commandVersion.get()
             stateVersion.incrementAndGet()
             operationActive = true
+            var interrupted = false
             if (showBusy) mutableState.update { it.copy(busy = true, message = null) }
             try {
                 val result = action()
@@ -104,7 +105,13 @@ object PrivacyRuntime {
                     delay(PrivacyLockdownController.EVIDENCE_TTL_MS + 1)
                     refreshState(context)
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                interrupted = true
+                PrivacyLockdownController.invalidateEvidence()
+                mutableState.update { it.copy(lockdownApplied = 0,
+                    message = "Privacy protection was interrupted. Its saved recovery state is retained.") }
+                throw cancelled
+            }
             catch (_: Exception) {
                 PrivacyLockdownController.invalidateEvidence()
                 val record = withContext(Dispatchers.IO) { runCatching { PrivacyLockdownStore.read(context) }.getOrNull() }
@@ -120,6 +127,7 @@ object PrivacyRuntime {
                 operationActive = false
                 stateVersion.incrementAndGet()
                 if (showBusy) mutableState.update { it.copy(busy = false) }
+                if (interrupted) refreshState(context)
                 refreshSurfaces(context)
             }
         }
