@@ -8,11 +8,14 @@ internal class TrackerSignatureIndex(trackers: List<Tracker>) {
 
     init {
         trackers.forEach { tracker ->
-            tracker.signatures.mapNotNull(::normalize).forEach { signature ->
+            val code = tracker.signatures.mapNotNull(::normalize)
+            val declared = tracker.componentSignatures.mapNotNull(::normalize)
+            require(code.isNotEmpty() || declared.isNotEmpty()) { "Catalog entry has no supported literal signatures" }
+            code.forEach { signature ->
                 val map = if ('.' in signature) prefixes else simpleNames
                 map.getOrPut(signature) { linkedSetOf() }.add(tracker.id)
             }
-            tracker.componentSignatures.mapNotNull(::normalize).forEach { signature ->
+            declared.forEach { signature ->
                 components.getOrPut(signature) { linkedSetOf() }.add(tracker.id)
             }
         }

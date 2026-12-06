@@ -99,7 +99,10 @@ object TrackerScanner {
             val fingerprint = ScanFingerprint(packageName, userId, versionCode(snapshot.info),
                 snapshot.info.firstInstallTime, snapshot.info.lastUpdateTime, database, inventories.map { it.fingerprint }, snapshot.uid)
             val store = CacheStore(context, packageName, userId)
-            store.read("current", definitions)?.takeIf { !bypassCache && it.fingerprint.reusableFor(fingerprint) }?.let {
+            store.read("current", definitions)?.takeIf {
+                !bypassCache && it.fingerprint.reusableFor(fingerprint) &&
+                    (it.result.complete || System.currentTimeMillis() - it.result.scannedAt in 0..300_000L)
+            }?.let {
                 // Permission grants/component overrides can change without an APK update.
                 return it.result.copy(inspection = refreshRuntimeInspection(it.result.inspection, snapshot))
             }
@@ -313,12 +316,14 @@ object TrackerScanner {
             }
         } catch (_: Exception) { null }
         fun write(suffix: String, scan: StoredTrackerScan) {
-            val bytes = scan.encode().toByteArray(Charsets.UTF_8)
-            if (bytes.size > 2_000_000) return
-            directory.mkdirs()
-            val atomic = file(suffix)
-            val output = atomic.startWrite()
-            try { output.write(bytes); atomic.finishWrite(output) } catch (error: Exception) { atomic.failWrite(output) }
+            try {
+                val bytes = scan.encode().toByteArray(Charsets.UTF_8)
+                if (bytes.size > 2_000_000) return
+                directory.mkdirs()
+                val atomic = file(suffix)
+                val output = atomic.startWrite()
+                try { output.write(bytes); atomic.finishWrite(output) } catch (_: Exception) { atomic.failWrite(output) }
+            } catch (_: Exception) { /* A cache write failure must not discard a valid inspection. */ }
         }
         fun delete(suffix: String) { file(suffix).delete() }
     }

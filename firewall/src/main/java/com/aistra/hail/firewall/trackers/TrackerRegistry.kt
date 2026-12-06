@@ -49,7 +49,7 @@ object TrackerRegistry {
     internal fun parse(json: String): List<Tracker> {
         val root = JSONObject(json)
         val defaultSource = root.optString("source_name", "Exodus Privacy")
-        val entries = buildList {
+        val entries = buildList<JSONObject> {
             val array = root.optJSONArray("trackers")
             if (array != null) {
                 for (i in 0 until array.length()) array.optJSONObject(i)?.let(::add)
