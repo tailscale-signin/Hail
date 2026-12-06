@@ -81,11 +81,11 @@ class ManualFirewallStateTest {
         prefs.committed.clear()
         ManualFirewallState.recordScopeRequests(prefs, setOf("a", "b", "10:a"), MainActivity.KEY_MOBILE_ONLY_APPS, setOf("a", "b"))
         assertEquals(1, prefs.committed.size)
-        assertEquals(setOf("untouched", "a", "b", "10:a"), prefs.getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, emptySet()))
+        assertEquals(setOf("untouched", "a", "b", "10:a"), prefs.getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, null))
         assertEquals(setOf("a", "b"), ManualFirewallState.pendingScopes(prefs))
         assertEquals(setOf("c"), ManualFirewallState.verifiedKeys(prefs))
         ManualFirewallState.recordScopeRequests(prefs, setOf("a", "10:a"), null, setOf("a"))
-        assertEquals(setOf("untouched", "b"), prefs.getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, emptySet()))
+        assertEquals(setOf("untouched", "b"), prefs.getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, null))
     }
 
     @Test fun unsupportedGranularScopeCannotRewriteAnExistingMeteredChoice() {
@@ -96,7 +96,7 @@ class ManualFirewallStateTest {
             ManualFirewallState.recordScopeRequests(prefs, setOf("a"), "local", setOf("a"))
         }
         assertTrue(prefs.committed.isEmpty())
-        assertEquals(setOf("a"), prefs.getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, emptySet()))
+        assertEquals(setOf("a"), prefs.getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, null))
     }
 
     @Test fun stopIntentCancelsDeniesWhileKeepingOutstandingCleanup() {
