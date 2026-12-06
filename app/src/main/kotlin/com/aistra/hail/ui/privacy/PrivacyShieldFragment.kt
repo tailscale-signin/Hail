@@ -371,12 +371,12 @@ class PrivacyShieldFragment : MainFragment() {
                     }
                     refreshFirewall()
                 }
-                Action(R.string.privacy_restore_now) {
-                    com.aistra.hail.HailApp.app.recheckSavedProtection()
-                    Toast.makeText(requireContext(), R.string.privacy_restore_queued, Toast.LENGTH_SHORT).show()
-                    refreshFirewall()
-                }
             } else Text(stringResource(R.string.privacy_restore_unavailable))
+            Action(R.string.privacy_restore_now) {
+                com.aistra.hail.HailApp.app.recheckSavedProtection()
+                Toast.makeText(requireContext(), R.string.privacy_restore_queued, Toast.LENGTH_SHORT).show()
+                refreshFirewall()
+            }
         } else if (Build.VERSION.SDK_INT < 30) Text(stringResource(R.string.privacy_firewall_unavailable))
         Text(stringResource(R.string.privacy_restore_permissions), style = MaterialTheme.typography.bodySmall)
     }
