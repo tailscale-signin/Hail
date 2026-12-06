@@ -23,6 +23,7 @@ import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.ForegroundTaskProbe
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
+import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.privacy.FirewallPrivacy
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
@@ -32,6 +33,7 @@ import com.aistra.hail.firewall.ui.MainActivity as FirewallSettings
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.utils.ManualFirewallState
+import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.ui.api.InternalActionActivity
 import com.aistra.hail.ui.captureResultToastTextElements
 import com.aistra.hail.ui.main.MainActivity
@@ -42,6 +44,7 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.util.regex.Pattern
 
@@ -147,6 +150,90 @@ class FirewallPrivacyLaunchTest {
         }
     }
 
+    @Test fun conditionalPoliciesStaySilentEvenWithVerifiedAllNetworkLockdown() = runBlocking {
+        fixtureSession {
+            enable(network)
+            assertFalse("The disposable fixture starts without an app-owned lockdown operation",
+                PrivacyLockdownStore.hasRecord(context))
+            val identity = requireNotNull(PrivacyAutomationSafety.identity(context, network))
+            val cases = listOf(
+                FirewallMode.SMART_FOREGROUND to FirewallTargets.APP_MODE_INHERIT,
+                FirewallMode.SCREEN_LOCK_MODE to FirewallTargets.APP_MODE_INHERIT,
+                FirewallMode.HYBRID to FirewallTargets.APP_MODE_SMART_FOREGROUND,
+                FirewallMode.HYBRID to FirewallTargets.APP_MODE_SCREEN_LOCK
+            )
+            try {
+                // Activity resumes run the real lockdown recovery path. A coordinator-only
+                // deny is an orphan when there is no requested app ledger, and recovery must
+                // release it. Model an active lockdown after the user explicitly thawed its
+                // app: the freeze override leaves its independent network owner intact.
+                PrivacyLockdownStore.update(context) {
+                    LockdownLedger(requested = true, mode = HailData.MODE_SHIZUKU_DISABLE,
+                        targets = setOf(network), identities = mapOf(network to identity))
+                        .relinquish(setOf(network))
+                }
+                val recovered = PrivacyLockdownController.recover(context)
+                assertTrue("The complete operation survives real recovery: $recovered",
+                    recovered.requested && recovered.pending == 0)
+                for ((mode, appMode) in cases) {
+                    prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, mode.name)
+                        .putString(FirewallSettings.KEY_APP_MODES, JSONObject().put(network, appMode).toString()).commit()
+                    // Keep a separately owned, freshly verified all-network deny. A conditional
+                    // choice must stay silent even while stronger or stale evidence is present.
+                    val locked = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(network))
+                    assertTrue(locked.toString(), locked.failed.isEmpty() && network in locked.verified)
+                    assertTrue(network in FreezeFirewall.activeKeys(context))
+                    val messages = captureResultToastTextElements(instrumentation, context.packageName) {
+                        if (mode == FirewallMode.HYBRID) launchThroughHail(network) else launchNetwork()
+                    }
+                    assertTrue("$mode/$appMode must never show the blanket protection toast: $messages", messages.isEmpty())
+                    assertTrue("$mode/$appMode retains the requested lockdown operation",
+                        PrivacyLockdownStore.read(context).requested &&
+                            network in PrivacyEnforcementCoordinator.lockdownKeys(context))
+                    assertEquals("$mode/$appMode: suppressing feedback must not remove the independent deny", 2,
+                        PerUidFirewall.readRule(context, uid(network), 9))
+                    openHail()
+                }
+
+                prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.HYBRID.name)
+                    .putString(FirewallSettings.KEY_APP_MODES, "{}").commit()
+                val locked = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(network))
+                assertTrue(locked.toString(), locked.failed.isEmpty() && network in locked.verified)
+                val always = captureResultToastTextElements(instrumentation, context.packageName) { launchThroughHail(network) }
+                assertEquals("Always/all-network still produces exactly one toast", expectedFirewallToast, always)
+            } finally {
+                prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
+                    .remove(FirewallSettings.KEY_APP_MODES).commit()
+                // Resume recovery also updates the application runtime; release through the
+                // same owner so its in-memory requested state cannot leak into another test.
+                PrivacyRuntime.requestLockdownChange(context, false).join()
+                assertFalse("Cleanup removes the complete lockdown record", PrivacyLockdownStore.hasRecord(context))
+                assertTrue("Cleanup releases the independent network owner",
+                    PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty())
+                assertFalse("Cleanup resets application-owned lockdown state", PrivacyRuntime.state.value.lockdownRequested)
+                assertEquals("Cleanup leaves no pending lockdown work", 0, PrivacyRuntime.state.value.pending)
+            }
+        }
+    }
+
+    @Test fun meteredOnlyChoiceStaysSilentEvenWithAllNetworkLockdown() = runBlocking {
+        fixtureSession {
+            enable(network)
+            try {
+                prefs.edit().putStringSet(FirewallSettings.KEY_MOBILE_ONLY_APPS, setOf(network)).commit()
+                val locked = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(network))
+                assertTrue(locked.toString(), locked.failed.isEmpty() && network in locked.verified)
+                assertTrue(network in FreezeFirewall.activeKeys(context))
+                val messages = captureResultToastTextElements(instrumentation, context.packageName) { launchNetwork() }
+                assertTrue("Metered-only never claims blanket protection, even with an independent deny", messages.isEmpty())
+                assertEquals("The read-only toast check preserves the stronger lockdown rule", 2,
+                    PerUidFirewall.readRule(context, uid(network), 9))
+            } finally {
+                prefs.edit().remove(FirewallSettings.KEY_MOBILE_ONLY_APPS).commit()
+            }
+        }
+    }
+
     @Test fun staleManualDenyIsRepairedBeforeShortcutTrafficCanEscape() = runBlocking {
         fixtureSession {
             launchHostTraffic(control)
@@ -209,6 +296,53 @@ class FirewallPrivacyLaunchTest {
                 assertFalse("The app must stay frozen after failed protection", pm.getApplicationInfo(launcher, 0).enabled)
             } finally {
                 prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
+            }
+        }
+    }
+
+    @Test fun cachedSecondaryUidCannotAuthorizeRuleEditsWithoutLiveIdentity() = runBlocking {
+        fixtureSession {
+            val key = "10:com.aistra.hail.testfixture.retired"
+            val uid = 1_012_345
+            val savedModes = JSONObject().put(key, FirewallTargets.APP_MODE_SCREEN_LOCK).toString()
+            val cacheClass = MultiUserApps::class.java
+            val cacheLock = cacheClass.getDeclaredField("cacheLock").apply { isAccessible = true }.get(null)
+            val cacheFields = listOf("memoryCache", "cacheLoaded").associateWith { name ->
+                cacheClass.getDeclaredField(name).apply { isAccessible = true }
+            }
+            val originalCache = synchronized(cacheLock) {
+                cacheFields.mapValues { it.value.get(null) }.also {
+                    cacheFields.getValue("memoryCache").set(null, MultiUserApps.Snapshot(
+                        listOf(MultiUserApps.SecondaryApp(10, "com.aistra.hail.testfixture.retired", uid)),
+                        mapOf(10 to "Cached profile")))
+                    cacheFields.getValue("cacheLoaded").setBoolean(null, true)
+                }
+            }
+            try {
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.LADB.name)
+                    .putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
+                    .putString(FirewallSettings.KEY_APP_MODES, savedModes).commit()
+                assertFalse("The selected backend cannot inspect the cached profile", FirewallUtils.checkBackendReady(context, false))
+                assertEquals("Retain genuine display-cache evidence for the regression", uid,
+                    PerUidFirewall.resolveUid(context, key))
+                assertNull("Live profile identity cannot be inferred from that cache",
+                    PerUidFirewall.resolveUidChecked(context, key))
+                val outcome = runCatching {
+                    FirewallOperations.appModes(context, mapOf(key to uid), FirewallTargets.APP_MODE_INHERIT).await()
+                }
+                assertTrue("Rule edits must reject unavailable live installation identity", outcome.exceptionOrNull() is IllegalStateException)
+                assertEquals("Rejection must precede global-mode migration", FirewallMode.DEFAULT.name,
+                    prefs.getString(FirewallSettings.KEY_FIREWALL_MODE, null))
+                assertEquals("Rejection must preserve the saved per-app rule", savedModes,
+                    prefs.getString(FirewallSettings.KEY_APP_MODES, null))
+                assertFalse("A rejected settings edit cannot enable the firewall", ManualFirewallState.intent(prefs))
+            } finally {
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name)
+                    .putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
+                    .remove(FirewallSettings.KEY_APP_MODES).commit()
+                synchronized(cacheLock) {
+                    cacheFields.forEach { (name, field) -> field.set(null, originalCache.getValue(name)) }
+                }
             }
         }
     }

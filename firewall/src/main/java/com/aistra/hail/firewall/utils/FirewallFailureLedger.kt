@@ -15,6 +15,14 @@ internal data class FirewallFailureLedger(
             if (fullyResolved) 0 else legacyUnclassifiedCount)
     }
 
+    /** The old helper is the only permanent failure this capability transition resolves. */
+    fun helperUpgradeTargets(pending: Set<String>): Set<String> = failures.filter { (key, categories) ->
+        key in pending && "SHIZUKU_HELPER_UPGRADE_REQUIRED" in categories &&
+            (categories - "SHIZUKU_HELPER_UPGRADE_REQUIRED").let { remaining ->
+                remaining.isEmpty() || FirewallRetryPolicy.mayRetry(remaining.map { "[$it]" })
+            }
+    }.keys
+
     fun diagnostics(pending: Set<String>, retryable: Set<String>): FirewallPendingDiagnostics {
         val unknown = pending.count { key -> failures[key].isNullOrEmpty() || failures[key] == setOf("UNCLASSIFIED") }
         return FirewallPendingDiagnostics(

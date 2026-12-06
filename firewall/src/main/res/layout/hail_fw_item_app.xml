@@ -11,11 +11,19 @@
                     <TextView android:id="@+id/hail_fw_appName" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:importantForAccessibility="no" android:maxLines="1" android:textAppearance="@style/HailFirewall.TextAppearance.Material3.TitleMedium.Emphasized" android:textColor="?attr/colorOnSurface" app:layout_constrainedWidth="true" app:layout_constraintHorizontal_bias="0" app:layout_constraintHorizontal_chainStyle="packed" app:layout_constraintStart_toStartOf="parent" app:layout_constraintEnd_toStartOf="@id/hail_fw_profileBadge" app:layout_constraintTop_toTopOf="parent" />
                     <TextView android:id="@+id/hail_fw_profileBadge" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:paddingHorizontal="8dp" android:paddingVertical="2dp" android:background="@drawable/hail_fw_bg_profile_badge" android:importantForAccessibility="no" android:textAppearance="@style/TextAppearance.Material3.LabelSmall.Emphasized" android:visibility="gone" android:textColor="?attr/colorOnTertiaryContainer" app:layout_constraintStart_toEndOf="@id/hail_fw_appName" app:layout_constraintEnd_toEndOf="parent" app:layout_constraintHorizontal_bias="0" app:layout_constraintBottom_toBottomOf="@id/hail_fw_appName" app:layout_constraintTop_toTopOf="@id/hail_fw_appName" app:layout_goneMarginStart="0dp" />
                 </androidx.constraintlayout.widget.ConstraintLayout>
-                <TextView android:id="@+id/hail_fw_packageName" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:importantForAccessibility="no" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?attr/colorOnSurfaceVariant" />
+                <TextView android:id="@+id/hail_fw_packageName" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:maxLines="1" android:ellipsize="end" android:importantForAccessibility="no" android:textAppearance="@style/TextAppearance.Material3.BodySmall" android:textColor="?attr/colorOnSurfaceVariant" />
             </LinearLayout>
-            <ImageView android:id="@+id/hail_fw_appInfoButton" android:layout_width="28dp" android:layout_height="28dp" android:layout_marginEnd="12dp" android:background="?attr/selectableItemBackgroundBorderless" android:clickable="true" android:focusable="true" android:padding="2dp" android:scaleType="fitCenter" android:src="@drawable/hail_fw_info_24px" />
-            <ImageView android:id="@+id/hail_fw_appSwitch" android:layout_width="32dp" android:layout_height="32dp" android:importantForAccessibility="no" android:scaleType="fitCenter" />
+            <ImageView android:id="@+id/hail_fw_appInfoButton" android:layout_width="40dp" android:layout_height="48dp" android:background="?attr/selectableItemBackgroundBorderless" android:clickable="true" android:focusable="true" android:padding="10dp" android:scaleType="fitCenter" android:src="@drawable/hail_fw_info_24px" />
+            <ImageView android:id="@+id/hail_fw_appSwitch" android:layout_width="48dp" android:layout_height="48dp" android:padding="10dp" android:background="?attr/selectableItemBackgroundBorderless" android:clickable="true" android:focusable="true" android:scaleType="fitCenter" />
+            <ImageView android:id="@+id/hail_fw_appExpand" android:layout_width="40dp" android:layout_height="48dp" android:padding="10dp" android:background="?attr/selectableItemBackgroundBorderless" android:clickable="true" android:focusable="true" android:src="@drawable/hail_fw_ic_chevron_right_24" />
         </LinearLayout>
+        <LinearLayout android:id="@+id/hail_fw_appExpandedControls" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone" android:paddingBottom="8dp">
+            <TextView android:id="@+id/hail_fw_appGlobalPolicy" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="16dp" android:paddingBottom="8dp" android:textAppearance="@style/TextAppearance.Material3.LabelSmall" android:textColor="?attr/colorOnSurfaceVariant" android:visibility="gone" />
+            <LinearLayout android:id="@+id/hail_fw_appNetworkControls" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:paddingHorizontal="12dp" />
+            <com.google.android.material.button.MaterialButtonToggleGroup android:id="@+id/hail_fw_appScopeControls" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="16dp" android:paddingTop="4dp" app:singleSelection="true" app:selectionRequired="true">
+                <com.google.android.material.button.MaterialButton android:id="@+id/hail_fw_scopeAll" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp" android:paddingHorizontal="8dp" android:text="@string/hail_fw_scope_all_short" android:textAppearance="@style/TextAppearance.Material3.LabelMedium" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/hail_fw_scopeMetered" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp" android:paddingHorizontal="8dp" android:text="@string/hail_fw_scope_metered_short" android:textAppearance="@style/TextAppearance.Material3.LabelMedium" />
+            </com.google.android.material.button.MaterialButtonToggleGroup>
         <LinearLayout
             android:id="@+id/hail_fw_appModeControls"
             android:layout_width="match_parent"
@@ -25,7 +33,7 @@
             android:paddingEnd="12dp"
             android:paddingBottom="6dp"
             android:gravity="center"
-            android:visibility="gone">
+            android:visibility="visible">
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/hail_fw_modeScreenOff"
                 style="@style/Widget.Material3Expressive.Button.IconButton.Standard"
@@ -86,6 +94,7 @@
                 app:iconGravity="textTop"
                 app:iconPadding="2dp"
                 app:iconSize="22dp" />
+        </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

@@ -87,6 +87,11 @@ import android.os.SystemClock
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import androidx.appcompat.widget.TooltipCompat
+import com.aistra.hail.firewall.firewall.NetworkControls
+import com.aistra.hail.firewall.firewall.NetworkScope
 import android.widget.ImageView
 import android.widget.RadioGroup
 import android.widget.TextView
@@ -293,6 +298,7 @@ class FirewallFragment : FirewallFragmentHost() {
     private var pendingAutoEnableSelectedApps: List<String>? = null
 
     private var appListRefreshPending = true
+    private var restoredExpandedRules: Set<String>? = null
 
     private val packageBroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
@@ -339,6 +345,7 @@ class FirewallFragment : FirewallFragmentHost() {
         
         sharedPreferences = requireContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         currentQuery = savedInstanceState?.getString("firewall_query") ?: currentQuery
+        restoredExpandedRules = savedInstanceState?.getStringArrayList("firewall_expanded_rules")?.toSet()
         isFirewallEnabled = loadFirewallEnabled()
 
 
@@ -404,6 +411,10 @@ class FirewallFragment : FirewallFragmentHost() {
 
         val sortButton: View? = findViewById(R.id.hail_fw_sortButton)
         sortButton?.setOnClickListener { showSortDialog() }
+        findViewById<View>(R.id.hail_fw_batchRulesButton).apply {
+            setOnClickListener { showBatchRules() }
+            TooltipCompat.setTooltipText(this, getString(R.string.hail_fw_rule_batch))
+        }
 
         showSystemApps = sharedPreferences.getBoolean(KEY_SHOW_SYSTEM_APPS, false)
         showOtherProfiles = sharedPreferences.getBoolean(KEY_SHOW_OTHER_PROFILES, false)
@@ -596,6 +607,8 @@ class FirewallFragment : FirewallFragmentHost() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("firewall_query", currentQuery)
+        if (appListAdapterRef.isInitialized) outState.putStringArrayList("firewall_expanded_rules",
+            ArrayList(appListAdapter.expandedKeys()))
         super.onSaveInstanceState(outState)
     }
 
@@ -856,9 +869,22 @@ class FirewallFragment : FirewallFragmentHost() {
             onAppIconClick = { appInfo ->
                 AppInfoDialog.show(firewallContext, viewLifecycleOwner, appInfo.packageName, appInfo.appName, appInfo.userId)
             },
-            onAppSwitchLongClick = { showBlockModeDialog(it) }
+            onAppSwitchLongClick = { app ->
+                val allowedSelection = firewallMode == FirewallMode.WHITELIST
+                if (app.isSelected != allowedSelection) handleAppClick(app.copy(isSelected = allowedSelection))
+            },
+            onAppModeClick = { app, mode -> changeAppModes(listOf(app), mode) },
+            onNetworkClick = { app, scope, blocked -> changeNetworkControls(listOf(app), scope, blocked) },
+            onScopeClick = { app, metered -> changeAppScopes(listOf(app), metered) },
+            onExpansionChanged = { keys ->
+                requireContext().getSharedPreferences("hail_firewall_ui", Context.MODE_PRIVATE).edit()
+                    .putStringSet("expanded_rule_apps", keys).apply()
+            }
         )
         appListAdapter.setMode(firewallMode)
+        appListAdapter.restoreExpandedKeys(restoredExpandedRules ?: requireContext()
+            .getSharedPreferences("hail_firewall_ui", Context.MODE_PRIVATE)
+            .getStringSet("expanded_rule_apps", emptySet()).orEmpty())
         recyclerView.adapter = appListAdapter
         recyclerView.recycledViewPool.setMaxRecycledViews(0, 24)
         defaultItemAnimator = recyclerView.itemAnimator
@@ -980,43 +1006,110 @@ class FirewallFragment : FirewallFragmentHost() {
         viewLifecycleOwner.lifecycleScope.launch { showOperationResult(operation.await()) }
     }
 
-    private fun showBlockModeDialog(appInfo: AppInfo) {
-        if (!PerUidFirewall.supportsMobileOnly(firewallContext)) return
-        val sheetView = LayoutInflater.from(firewallContext).inflate(R.layout.hail_fw_sheet_block_mode, null)
-        val sheet = InlineBottomSheet(requireActivity(), sheetView, predictiveBack = true, owner = viewLifecycleOwner)
-        val iconView = sheetView.findViewById<ImageView>(R.id.hail_fw_blockModeAppIcon)
+    private fun editableRuleTargets(chosen: List<AppInfo>): List<AppInfo> {
+        if (isFirewallProcessRunning) return emptyList()
+        val byKey = appList.associateBy { it.key }
+        if (chosen.any { byKey[it.key]?.uid != it.uid || !it.isSelectable }) return emptyList()
+        val keys = chosen.map { it.key }.toSet()
+        val uids = chosen.map { it.uid }.filter { it >= 0 }.toSet()
+        return appList.filter { it.isSelectable && (it.key in keys || it.uid in uids) }
+    }
+
+    private fun changeAppModes(chosen: List<AppInfo>, appMode: Int) {
+        val targets = editableRuleTargets(chosen)
+        if (targets.isEmpty()) return
+        val operation = FirewallOperations.appModes(requireContext(), targets.associate { it.key to it.uid }, appMode)
         viewLifecycleOwner.lifecycleScope.launch {
-            iconView.setImageDrawable(withContext(Dispatchers.IO) { CrossUserAppInfo.icon(firewallContext, appInfo.packageName, appInfo.userId) })
-        }
-        sheetView.findViewById<TextView>(R.id.hail_fw_blockModeAppName).text = appInfo.appName
-        val current = when {
-            FirewallTargets.isMobileOnly(PerUidFirewall.mobileOnlyKeys(firewallContext), appInfo.key, MultiUserApps.isEnabled(firewallContext)) -> KEY_MOBILE_ONLY_APPS
-            else -> null
-        }
-        val primary = MaterialColors.getColor(sheetView, android.R.attr.colorPrimary)
-        val outline = MaterialColors.getColor(sheetView, com.google.android.material.R.attr.colorOutlineVariant)
-        val onSurface = MaterialColors.getColor(sheetView, com.google.android.material.R.attr.colorOnSurfaceVariant)
-        listOf(
-            Triple(R.id.hail_fw_blockOptionAll, R.id.hail_fw_blockOptionAllIcon, R.id.hail_fw_blockOptionAllCheck) to null,
-            Triple(R.id.hail_fw_blockOptionMobile, R.id.hail_fw_blockOptionMobileIcon, R.id.hail_fw_blockOptionMobileCheck) to KEY_MOBILE_ONLY_APPS
-        ).forEach { (ids, scope) ->
-            val card = sheetView.findViewById<MaterialCardView>(ids.first)
-            val selected = scope == current
-            card.strokeColor = if (selected) primary else outline
-            card.strokeWidth = firewallContext.resources.displayMetrics.density.times(if (selected) 2 else 1).toInt()
-            card.findViewById<ImageView>(ids.second).imageTintList = ColorStateList.valueOf(if (selected) primary else onSurface)
-            card.findViewById<ImageView>(ids.third).apply {
-                setImageResource(if (selected) R.drawable.hail_fw_check_circle_24dp else R.drawable.hail_fw_circle_24dp)
-                imageTintList = ColorStateList.valueOf(if (selected) primary else outline)
+            try {
+                showOperationResult(operation.await())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Toast.makeText(firewallContext, R.string.hail_fw_rules_store_failed, Toast.LENGTH_LONG).show()
             }
-            card.setOnClickListener {
-                if (!selected) sheet.setOnDismissListener {
-                    val operation = FirewallOperations.scope(requireContext(), appInfo.key, scope)
-                    viewLifecycleOwner.lifecycleScope.launch { showOperationResult(operation.await()) }
-                }
-                sheet.dismiss()
-            }
+            firewallMode = FirewallMode.fromName(sharedPreferences.getString(KEY_FIREWALL_MODE, null))
+            val modes = FirewallTargets.parseAppModes(sharedPreferences.getString(KEY_APP_MODES, "{}"))
+            appList.replaceAll { it.copy(appFirewallMode = modes[it.key] ?: FirewallTargets.APP_MODE_INHERIT) }
+            appListAdapter.setMode(firewallMode)
+            reconcileActiveProfile()
+            sortAndFilterApps(preserveScrollPosition = true)
+            applyListInteractionState()
         }
+    }
+
+    private fun changeAppScopes(chosen: List<AppInfo>, metered: Boolean) {
+        val targets = editableRuleTargets(chosen)
+        if (targets.isEmpty() || !PerUidFirewall.supportsMobileOnly(firewallContext)) return
+        // Admission to the application-owned queue survives closing this screen.
+        val operation = FirewallOperations.scopes(requireContext(), targets.map { it.key },
+            if (metered) KEY_MOBILE_ONLY_APPS else null)
+        viewLifecycleOwner.lifecycleScope.launch {
+            showOperationResult(operation.await())
+            appListAdapter.setMobileOnlyPackages(PerUidFirewall.mobileOnlyKeys(firewallContext))
+            appListAdapter.refreshNetworkControls()
+        }
+    }
+
+    private fun changeNetworkControls(chosen: List<AppInfo>, scope: NetworkScope, blocked: Boolean) {
+        val targets = editableRuleTargets(chosen)
+        if (targets.isEmpty()) return
+        val app = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { NetworkControls.setBlocked(app, targets.map { it.key }, scope, blocked) }
+            result.exceptionOrNull()?.let {
+                Toast.makeText(firewallContext, it.message ?: getString(R.string.hail_fw_network_unavailable), Toast.LENGTH_LONG).show()
+            }
+            appListAdapter.refreshNetworkControls()
+        }
+    }
+
+    private fun showBatchRules() {
+        val chosen = selectableFilteredApps().filter { it.isSelected }
+        if (chosen.isEmpty()) {
+            Toast.makeText(firewallContext, R.string.hail_fw_rule_batch_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isFirewallProcessRunning) return
+        val density = resources.displayMetrics.density
+        val content = LinearLayout(firewallContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((20 * density).toInt(), (16 * density).toInt(), (20 * density).toInt(), (16 * density).toInt())
+            setBackgroundResource(R.drawable.hail_fw_sheet_rounded_top_bg)
+        }
+        content.addView(TextView(firewallContext).apply {
+            text = getString(R.string.hail_fw_rule_batch_title, chosen.size)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_TitleLarge)
+        })
+        content.addView(TextView(firewallContext).apply {
+            text = getString(R.string.hail_fw_rule_batch_scope)
+            setPadding(0, (4 * density).toInt(), 0, (12 * density).toInt())
+        })
+        if (firewallMode == FirewallMode.WHITELIST || firewallMode == FirewallMode.FOCUS_TRACKER) {
+            content.addView(TextView(firewallContext).apply {
+                val global = if (firewallMode == FirewallMode.WHITELIST)
+                    R.string.hail_fw_firewall_mode_whitelist else R.string.hail_fw_firewall_mode_focus_tracker
+                text = getString(R.string.hail_fw_rules_global_override, getString(global))
+                TooltipCompat.setTooltipText(this, getString(R.string.hail_fw_rules_global_help))
+            })
+        }
+        val scroll = ScrollView(firewallContext).apply { addView(content) }
+        val sheet = InlineBottomSheet(requireActivity(), scroll, predictiveBack = true, owner = viewLifecycleOwner)
+        fun option(label: Int, help: Int, enabled: Boolean = true, action: () -> Unit) {
+            content.addView(MaterialButton(firewallContext).apply {
+                setText(label)
+                isAllCaps = false
+                isEnabled = enabled
+                TooltipCompat.setTooltipText(this, getString(help))
+                setOnClickListener { sheet.dismiss(); action() }
+            })
+        }
+        option(R.string.hail_fw_scope_all_short, R.string.hail_fw_scope_all_help,
+            PerUidFirewall.supportsMobileOnly(firewallContext)) { changeAppScopes(chosen, false) }
+        option(R.string.hail_fw_scope_metered_short, R.string.hail_fw_scope_metered_help,
+            PerUidFirewall.supportsMobileOnly(firewallContext)) { changeAppScopes(chosen, true) }
+        option(R.string.hail_fw_rule_always, R.string.hail_fw_rule_help_always) { changeAppModes(chosen, FirewallTargets.APP_MODE_INHERIT) }
+        option(R.string.hail_fw_rule_screen_off, R.string.hail_fw_rule_help_screen) { changeAppModes(chosen, FirewallTargets.APP_MODE_SCREEN_LOCK) }
+        option(R.string.hail_fw_rule_foreground_only, R.string.hail_fw_rule_help_foreground) { changeAppModes(chosen, FirewallTargets.APP_MODE_SMART_FOREGROUND) }
         sheet.show()
     }
 
@@ -1324,7 +1417,7 @@ class FirewallFragment : FirewallFragmentHost() {
                 val fadeInDelay = if (smoothTransition) 0L else 400L
                 val fadeInDuration = if (smoothTransition) 260L else 200L
                 recyclerView.postInView {
-                    val targetAlpha = if (listDimmed) 0.5f else 1f
+                    val targetAlpha = if (isFirewallProcessRunning) 0.5f else 1f
                     recyclerView.animate()
                         .alpha(targetAlpha)
                         .setStartDelay(fadeInDelay)
@@ -1353,7 +1446,7 @@ class FirewallFragment : FirewallFragmentHost() {
             appList.sortWith(finalComparator)
             filterApps(currentQuery)
             recyclerView.animate().cancel()
-            val targetAlpha = if (listDimmed) 0.5f else 1f
+            val targetAlpha = if (isFirewallProcessRunning) 0.5f else 1f
             recyclerView.alpha = targetAlpha
             updateList()
         }
@@ -1461,33 +1554,7 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     private fun showFirewallConfirmDialog(selectedApps: List<AppInfo>, blockPkgs: List<String> = selectedApps.map { it.key }, whitelistAllowApps: List<String> = emptyList()) {
-        if (sharedPreferences.getBoolean(KEY_SKIP_ENABLE_CONFIRM, false)) {
-            applyFirewallState(true, blockPkgs, whitelistAllowApps)
-            return
-        }
-
-        val dialogView = LayoutInflater.from(firewallContext).inflate(R.layout.hail_fw_dialog_firewall_confirm, null)
-        val dialog = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
-            .setView(dialogView)
-            .setCancelable(false)
-            .setPositiveButton(firewallContext.getString(R.string.hail_fw_enable)) { _, _ ->
-                applyFirewallState(true, blockPkgs, whitelistAllowApps)
-            }
-            .setNegativeButton(firewallContext.getString(R.string.hail_fw_cancel)) { _, _ ->
-                setToggleChecked(false)
-            }
-            .create()
-        val dialogMessage = dialogView.findViewById<TextView>(R.id.hail_fw_dialogMessage)
-        val selectedAppsRecyclerView = dialogView.findViewById<RecyclerView>(R.id.hail_fw_selectedAppsRecyclerView)
-
-        dialogMessage.text = firewallContext.getString(R.string.hail_fw_enable_firewall_confirm, selectedApps.size)
-
-        selectedAppsRecyclerView.layoutManager = LinearLayoutManager(firewallContext)
-        selectedAppsRecyclerView.adapter = SelectedAppsAdapter(selectedApps)
-
-        sizeAppList(selectedAppsRecyclerView, selectedApps.size)
-
-        dialog.show()
+        applyFirewallState(true, blockPkgs, whitelistAllowApps)
     }
 
     private fun sizeAppList(recycler: RecyclerView, count: Int) {
@@ -2123,9 +2190,10 @@ class FirewallFragment : FirewallFragmentHost() {
             .map { it.key }
             .toSet()
 
-        val modesJson = JSONObject()
-        appList.filter { it.appFirewallMode != 0 }.forEach {
-            modesJson.put(it.key, it.appFirewallMode)
+        val modesJson = try { JSONObject(sharedPreferences.getString(KEY_APP_MODES, "{}") ?: "{}") }
+            catch (_: Exception) { JSONObject() }
+        appList.forEach {
+            if (it.appFirewallMode != 0) modesJson.put(it.key, it.appFirewallMode) else modesJson.remove(it.key)
         }
             
         sharedPreferences.edit()
@@ -2298,10 +2366,11 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private fun applyListInteractionState() {
         val dimmed = listDimmed
-        recyclerView.alpha = if (dimmed) 0.5f else 1f
-        recyclerView.isEnabled = !dimmed
-        recyclerView.isClickable = !dimmed
+        recyclerView.alpha = if (isFirewallProcessRunning) 0.5f else 1f
+        recyclerView.isEnabled = true
+        recyclerView.isClickable = true
         appListAdapter.setSelectionEnabled(!dimmed)
+        appListAdapter.setPolicyEditingEnabled(!isFirewallProcessRunning)
         appListAdapter.setFavoriteEnabled(!(dimmed && isFirewallProcessRunning))
         updateInteractiveViews()
     }

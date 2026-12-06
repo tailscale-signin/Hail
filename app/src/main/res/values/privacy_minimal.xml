@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="privacy_setting_help">About %1$s</string>
+    <string name="privacy_strict_requires_launch_guard">Turn on Protected launches first.</string>
+    <string name="privacy_delay_range">1–300 seconds</string>
+    <string name="privacy_firewall_frozen_apps">Firewall frozen apps</string>
+    <string name="privacy_firewall_frozen_apps_help">Block network access after freezing. Turning off removes only this automatic protection; manual rules stay active.</string>
+</resources>

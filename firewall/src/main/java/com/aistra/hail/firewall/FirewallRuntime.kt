@@ -43,6 +43,7 @@ object FirewallRuntime {
         val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         WorkingMode.migrateRemovedBackend(prefs)
         initialized = true
+        com.aistra.hail.firewall.privacy.FirewallNotificationPrivacy.initialize(app)
         PrivacyEnforcementCoordinator.initialize(app)
         // Resolve reboot policy before any automatic callback sees a saved control. On a process
         // restart in the same boot, replay the explicit request rather than inverting a tile again.

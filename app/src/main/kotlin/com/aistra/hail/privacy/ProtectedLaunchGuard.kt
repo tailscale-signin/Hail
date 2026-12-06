@@ -9,6 +9,11 @@ import kotlinx.coroutines.withContext
 /** Every launcher entry reaches this guard through AppManager, including shortcuts and widgets. */
 internal object ProtectedLaunchGuard {
     suspend fun verify(packageName: String, notifyFailure: Boolean = false) {
+        if (!HailPrivacySettings.mayOpenApp(app)) {
+            val message = app.getString(com.aistra.hail.R.string.privacy_device_unlock_required)
+            withContext(Dispatchers.Main.immediate) { com.aistra.hail.utils.HUI.showToast(message) }
+            throw FreezeActionException(message)
+        }
         if (android.os.Build.VERSION.SDK_INT < 30) return
         val outcome = withContext(Dispatchers.IO) {
             PrivacyEnforcementCoordinator.prepareLaunch(app, PrivacyAutomationSafety.key(app, packageName))

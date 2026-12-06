@@ -10,6 +10,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.widget.LinearLayout
+import android.content.res.ColorStateList
+import androidx.appcompat.widget.TooltipCompat
+import androidx.core.content.ContextCompat
+import com.aistra.hail.firewall.firewall.NetworkControls
+import com.aistra.hail.firewall.firewall.NetworkScope
+import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.google.android.material.button.MaterialButtonToggleGroup
 import android.widget.ImageView
 import android.widget.TextView
 import com.google.android.material.button.MaterialButton
@@ -43,7 +51,11 @@ class AppListAdapter(
     private val onAppClick: (AppInfo) -> Unit,
     private val onAppLongClick: (AppInfo) -> Unit,
     private val onAppIconClick: (AppInfo) -> Unit = {},
-    private val onAppSwitchLongClick: (AppInfo) -> Unit = {}
+    private val onAppSwitchLongClick: (AppInfo) -> Unit = {},
+    private val onAppModeClick: (AppInfo, Int) -> Unit = { app, mode -> onAppClick(app.copy(appFirewallMode = mode)) },
+    private val onNetworkClick: (AppInfo, NetworkScope, Boolean) -> Unit = { _, _, _ -> },
+    private val onScopeClick: (AppInfo, Boolean) -> Unit = { _, _ -> },
+    private val onExpansionChanged: (Set<String>) -> Unit = {}
 ) : ListAdapter<AppInfo, AppListAdapter.AppViewHolder>(AppInfoDiffCallback()) {
 
     private val iconCache = object : LruCache<String, Bitmap>(
@@ -55,6 +67,33 @@ class AppListAdapter(
     }
 
     private var selectionEnabled: Boolean = true
+    private var policyEditingEnabled: Boolean = true
+    private var currentMode: FirewallMode = FirewallMode.DEFAULT
+    private val expanded = linkedSetOf<String>()
+
+    fun expandedKeys(): Set<String> = expanded.toSet()
+
+    fun restoreExpandedKeys(keys: Collection<String>) {
+        expanded.clear()
+        expanded.addAll(keys)
+        notifyItemRangeChanged(0, itemCount)
+    }
+
+    fun setExpanded(key: String, value: Boolean) {
+        if (if (value) expanded.add(key) else expanded.remove(key)) {
+            currentList.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let { notifyItemChanged(it) }
+            onExpansionChanged(expanded.toSet())
+        }
+    }
+
+    fun setPolicyEditingEnabled(enabled: Boolean) {
+        if (policyEditingEnabled == enabled) return
+        policyEditingEnabled = enabled
+        notifyItemRangeChanged(0, itemCount)
+    }
+
+    fun refreshNetworkControls() = notifyItemRangeChanged(0, itemCount)
+
 
     fun setSelectionEnabled(enabled: Boolean) {
         if (selectionEnabled != enabled) {
@@ -81,14 +120,12 @@ class AppListAdapter(
         }
     }
 
-    private var isHybridMode: Boolean = false
     private var isWhitelistMode: Boolean = false
 
     fun setMode(mode: FirewallMode) {
-        val hybrid = mode == FirewallMode.HYBRID
         val whitelist = mode == FirewallMode.WHITELIST
-        if (isHybridMode == hybrid && isWhitelistMode == whitelist) return
-        isHybridMode = hybrid
+        if (currentMode == mode) return
+        currentMode = mode
         isWhitelistMode = whitelist
         notifyItemRangeChanged(0, itemCount)
     }
@@ -112,6 +149,13 @@ class AppListAdapter(
         val appSwitch: ImageView = itemView.findViewById(R.id.hail_fw_appSwitch)
         val profileBadge: TextView = itemView.findViewById(R.id.hail_fw_profileBadge)
         private val modeControls: View = itemView.findViewById(R.id.hail_fw_appModeControls)
+        private val expandedControls: View = itemView.findViewById(R.id.hail_fw_appExpandedControls)
+        private val expandButton: ImageView = itemView.findViewById(R.id.hail_fw_appExpand)
+        private val globalPolicy: TextView = itemView.findViewById(R.id.hail_fw_appGlobalPolicy)
+        private val networkControls: LinearLayout = itemView.findViewById(R.id.hail_fw_appNetworkControls)
+        private val scopeControls: MaterialButtonToggleGroup = itemView.findViewById(R.id.hail_fw_appScopeControls)
+        private val allScope: MaterialButton = itemView.findViewById(R.id.hail_fw_scopeAll)
+        private val meteredScope: MaterialButton = itemView.findViewById(R.id.hail_fw_scopeMetered)
         private val screenOffButton: MaterialButton = itemView.findViewById(R.id.hail_fw_modeScreenOff)
         private val foregroundButton: MaterialButton = itemView.findViewById(R.id.hail_fw_modeForegroundOnly)
         private val alwaysButton: MaterialButton = itemView.findViewById(R.id.hail_fw_modeAlways)
@@ -129,7 +173,19 @@ class AppListAdapter(
             UiUtils.loadAppIcon(appIcon, pkg, appInfo.userId, iconCache)
 
             appName.text = appInfo.appName
-            packageName.text = pkg
+            packageName.text = ruleSummary(appInfo)
+            TooltipCompat.setTooltipText(packageName, pkg)
+            val modeIcon = when {
+                isWhitelistMode -> if (appInfo.isSelected) R.drawable.hail_fw_check_24px else R.drawable.hail_fw_shield_24px
+                currentMode == FirewallMode.FOCUS_TRACKER -> R.drawable.hail_fw_ic_picon_visibility
+                effectiveMode(appInfo) == FirewallTargets.APP_MODE_SCREEN_LOCK -> R.drawable.hail_fw_mobile_lock_portrait_24px
+                effectiveMode(appInfo) == FirewallTargets.APP_MODE_SMART_FOREGROUND -> R.drawable.hail_fw_touch_app_24px
+                else -> R.drawable.hail_fw_shield_24px
+            }
+            packageName.setCompoundDrawablesRelativeWithIntrinsicBounds(modeIcon, 0, 0, 0)
+            packageName.compoundDrawablePadding = (4 * itemView.resources.displayMetrics.density).toInt()
+            androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(packageName,
+                ColorStateList.valueOf(MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnSurfaceVariant)))
 
             if (appInfo.userId != 0) {
                 profileBadge.visibility = View.VISIBLE
@@ -153,16 +209,17 @@ class AppListAdapter(
             val fromScope = boundScope.takeIf { boundKey == appInfo.key && it != scope }
             boundScope = scope
             if (fromScope != null) animateScope(fromScope, scope, appInfo.isSelected) else appSwitch.setImageResource(switchIcon(appInfo.key, appInfo.isSelected, false))
-            val tintColor = if (appInfo.isSelected) {
-                MaterialColors.getColor(itemView, android.R.attr.colorPrimary)
-            } else {
-                MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnSurfaceVariant)
+            if (isWhitelistMode && !appInfo.isSelectableIn(true)) appSwitch.setImageResource(R.drawable.hail_fw_circle_24dp)
+            val ruleBlocks = appInfo.isSelectableIn(isWhitelistMode) && (appInfo.isSelected != isWhitelistMode)
+            val tintColor = when {
+                ruleBlocks -> MaterialColors.getColor(itemView, androidx.appcompat.R.attr.colorError)
+                isWhitelistMode && appInfo.isSelected -> ContextCompat.getColor(itemView.context, R.color.hail_fw_network_allowed_color)
+                else -> MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnSurfaceVariant)
             }
             appSwitch.imageTintList = android.content.res.ColorStateList.valueOf(tintColor)
-            itemView.contentDescription = itemView.context.getString(
-                if (appInfo.isSelected) R.string.hail_fw_app_switch_selected else R.string.hail_fw_app_switch_unselected,
-                appInfo.appName, appInfo.packageName
-            )
+            itemView.contentDescription = "${appInfo.appName}. ${packageName.text}"
+            appSwitch.contentDescription = itemView.context.getString(R.string.hail_fw_app_rule_description,
+                appInfo.appName, packageName.text, appInfo.packageName)
 
             val surfaceColor = MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorSurface)
             val surfaceVariantColor = MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorSurfaceVariant)
@@ -212,6 +269,7 @@ class AppListAdapter(
             (appInfoButton.parent as ViewGroup).children.forEach { it.alpha = if (it === appInfoButton) 1f else dim }
             bindInteractions(appInfo, selectionEnabled)
             bindModeControls(appInfo)
+            bindExpandedControls(appInfo)
         }
 
         private fun animateSelection(fromColor: Int, toColor: Int) {
@@ -237,33 +295,164 @@ class AppListAdapter(
             (appSwitch.drawable as? Animatable)?.start()
         }
 
-        /** These buttons select a blocking rule, not a transient network status. */
+        /** Every mode remains configurable even while its saved selection is off. */
         private fun bindModeControls(appInfo: AppInfo) {
-            modeControls.visibility = if (isHybridMode) View.VISIBLE else View.GONE
-            val canEdit = isHybridMode && selectionEnabled && appInfo.isSelectable
+            modeControls.visibility = View.VISIBLE
+            val canEdit = policyEditingEnabled && appInfo.isSelectable
             val primary = MaterialColors.getColor(itemView, android.R.attr.colorPrimary)
             val onPrimary = MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnPrimary)
             val inactiveColor = MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnSurfaceVariant)
 
-            fun bindRule(button: MaterialButton, mode: Int, description: Int) {
-                val active = appInfo.isSelected && appInfo.appFirewallMode == mode
+            fun bindRule(button: MaterialButton, mode: Int, description: Int, help: Int) {
+                val active = appInfo.isSelectable && effectiveMode(appInfo) == mode
                 val color = if (active) onPrimary else inactiveColor
                 button.isSelected = active
-                button.backgroundTintList = android.content.res.ColorStateList.valueOf(if (active) primary else Color.TRANSPARENT)
-                button.iconTint = android.content.res.ColorStateList.valueOf(color)
+                button.backgroundTintList = ColorStateList.valueOf(if (active) primary else Color.TRANSPARENT)
+                button.iconTint = ColorStateList.valueOf(color)
                 button.setTextColor(color)
                 button.contentDescription = itemView.context.getString(description, appInfo.appName)
+                TooltipCompat.setTooltipText(button, itemView.context.getString(help))
                 button.setOnClickListener(if (canEdit) View.OnClickListener {
-                    if (!active) onAppClick(appInfo.copy(isSelected = true, appFirewallMode = mode))
+                    onAppModeClick(appInfo, mode)
                 } else null)
                 button.isEnabled = canEdit
                 button.isClickable = canEdit
                 button.alpha = if (canEdit) 1f else 0.45f
             }
 
-            bindRule(screenOffButton, FirewallTargets.APP_MODE_SCREEN_LOCK, R.string.hail_fw_rule_screen_off_description)
-            bindRule(foregroundButton, FirewallTargets.APP_MODE_SMART_FOREGROUND, R.string.hail_fw_rule_foreground_only_description)
-            bindRule(alwaysButton, FirewallTargets.APP_MODE_INHERIT, R.string.hail_fw_rule_always_description)
+            bindRule(screenOffButton, FirewallTargets.APP_MODE_SCREEN_LOCK, R.string.hail_fw_rule_screen_off_description, R.string.hail_fw_rule_help_screen)
+            bindRule(foregroundButton, FirewallTargets.APP_MODE_SMART_FOREGROUND, R.string.hail_fw_rule_foreground_only_description, R.string.hail_fw_rule_help_foreground)
+            bindRule(alwaysButton, FirewallTargets.APP_MODE_INHERIT, R.string.hail_fw_rule_always_description, R.string.hail_fw_rule_help_always)
+        }
+
+        private fun ruleSummary(app: AppInfo): String {
+            val context = itemView.context
+            if (isWhitelistMode) return context.getString(when {
+                !app.isSelectableIn(true) -> R.string.hail_fw_rule_whitelist_excluded
+                app.isSelected -> R.string.hail_fw_rule_whitelist_allow
+                else -> R.string.hail_fw_rule_whitelist_block
+            })
+            val label = context.getString(if (currentMode == FirewallMode.FOCUS_TRACKER)
+                R.string.hail_fw_rule_focus else modeLabel(effectiveMode(app)))
+            return if (app.isSelected) label else context.getString(R.string.hail_fw_rule_disabled_summary, label)
+        }
+
+        private fun effectiveMode(app: AppInfo): Int = when (currentMode) {
+            FirewallMode.SCREEN_LOCK_MODE -> FirewallTargets.APP_MODE_SCREEN_LOCK
+            FirewallMode.SMART_FOREGROUND -> FirewallTargets.APP_MODE_SMART_FOREGROUND
+            FirewallMode.DEFAULT, FirewallMode.ADAPTIVE -> FirewallTargets.APP_MODE_INHERIT
+            else -> app.appFirewallMode
+        }
+
+        private fun modeLabel(mode: Int): Int = when (mode) {
+            FirewallTargets.APP_MODE_SCREEN_LOCK -> R.string.hail_fw_rule_screen_off
+            FirewallTargets.APP_MODE_SMART_FOREGROUND -> R.string.hail_fw_rule_foreground_only
+            else -> R.string.hail_fw_rule_always
+        }
+
+        private fun bindExpandedControls(app: AppInfo) {
+            val isExpanded = app.key in expanded
+            expandedControls.visibility = if (isExpanded) View.VISIBLE else View.GONE
+            expandButton.rotation = if (isExpanded) 90f else 0f
+            expandButton.contentDescription = itemView.context.getString(
+                if (isExpanded) R.string.hail_fw_collapse_rules else R.string.hail_fw_expand_rules, app.appName)
+            expandButton.imageTintList = ColorStateList.valueOf(MaterialColors.getColor(itemView,
+                com.google.android.material.R.attr.colorOnSurfaceVariant))
+            expandButton.setOnClickListener {
+                setExpanded(app.key, !isExpanded)
+                bindExpandedControls(app)
+            }
+            val overridden = currentMode == FirewallMode.WHITELIST || currentMode == FirewallMode.FOCUS_TRACKER
+            globalPolicy.visibility = if (overridden) View.VISIBLE else View.GONE
+            if (overridden) {
+                val label = if (currentMode == FirewallMode.WHITELIST) R.string.hail_fw_firewall_mode_whitelist else R.string.hail_fw_firewall_mode_focus_tracker
+                val global = itemView.context.getString(R.string.hail_fw_rules_global_override, itemView.context.getString(label))
+                val saved = itemView.context.getString(R.string.hail_fw_saved_rule_summary,
+                    itemView.context.getString(modeLabel(app.appFirewallMode)))
+                globalPolicy.text = "$global · $saved"
+                TooltipCompat.setTooltipText(globalPolicy, itemView.context.getString(R.string.hail_fw_rules_global_help))
+                itemView.contentDescription = "${app.appName}. ${ruleSummary(app)}"
+            }
+            if (!isExpanded) return
+            bindNetworkControls(app)
+            scopeControls.clearOnButtonCheckedListeners()
+            val mobileOnly = FirewallTargets.isMobileOnly(mobileOnlyPackages, app.key, MultiUserApps.isEnabled(itemView.context))
+            scopeControls.check(if (mobileOnly) R.id.hail_fw_scopeMetered else R.id.hail_fw_scopeAll)
+            val canEdit = policyEditingEnabled && app.isSelectable && PerUidFirewall.supportsMobileOnly(itemView.context)
+            allScope.isEnabled = canEdit
+            meteredScope.isEnabled = canEdit
+            TooltipCompat.setTooltipText(allScope, itemView.context.getString(R.string.hail_fw_scope_all_help))
+            TooltipCompat.setTooltipText(meteredScope, itemView.context.getString(R.string.hail_fw_scope_metered_help))
+            scopeControls.addOnButtonCheckedListener { _, id, checked ->
+                if (checked && canEdit && (id == R.id.hail_fw_scopeMetered) != mobileOnly) {
+                    onScopeClick(app, id == R.id.hail_fw_scopeMetered)
+                }
+            }
+        }
+
+        private fun bindNetworkControls(app: AppInfo) {
+            val controls = NetworkControls.snapshot(itemView.context, app.key)
+            if (networkControls.childCount != controls.size) {
+                networkControls.removeAllViews()
+                controls.forEach { _ ->
+                    val button = MaterialButton(itemView.context, null, com.google.android.material.R.attr.materialButtonStyle).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        minWidth = 0
+                        minHeight = (72 * resources.displayMetrics.density).toInt()
+                        setPadding(2, 4, 2, 4)
+                        setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_LabelSmall)
+                        iconGravity = MaterialButton.ICON_GRAVITY_TEXT_TOP
+                        iconPadding = (4 * resources.displayMetrics.density).toInt()
+                        iconSize = (22 * resources.displayMetrics.density).toInt()
+                        isAllCaps = false
+                    }
+                    networkControls.addView(button)
+                }
+            }
+            TooltipCompat.setTooltipText(networkControls, controls.mapNotNull { it.reason }.distinct().joinToString("\n"))
+            networkControls.contentDescription = controls.mapNotNull { it.reason }.distinct().joinToString(" ")
+            networkControls.isFocusable = true
+            controls.forEachIndexed { index, control ->
+                val button = networkControls.getChildAt(index) as MaterialButton
+                val label = when (control.scope) {
+                    NetworkScope.WIFI -> R.string.hail_fw_network_wifi
+                    NetworkScope.MOBILE -> R.string.hail_fw_network_mobile
+                    NetworkScope.LOCAL -> R.string.hail_fw_network_local
+                    NetworkScope.VPN -> R.string.hail_fw_network_vpn
+                }
+                val icon = when (control.scope) {
+                    NetworkScope.WIFI -> R.drawable.hail_fw_ic_picon_wifi
+                    NetworkScope.MOBILE -> R.drawable.hail_fw_ic_picon_signal_cellular_alt
+                    NetworkScope.LOCAL -> R.drawable.hail_fw_ic_picon_lan
+                    NetworkScope.VPN -> R.drawable.hail_fw_shield_24px
+                }
+                val state = when {
+                    !control.available -> R.string.hail_fw_network_unavailable
+                    control.blocked -> R.string.hail_fw_network_block
+                    else -> R.string.hail_fw_network_allow
+                }
+                val color = when {
+                    !control.available -> MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnSurfaceVariant)
+                    control.blocked -> MaterialColors.getColor(itemView, androidx.appcompat.R.attr.colorError)
+                    else -> ContextCompat.getColor(itemView.context, R.color.hail_fw_network_allowed_color)
+                }
+                val title = itemView.context.getString(label)
+                val stateText = itemView.context.getString(state)
+                button.text = "$title\n$stateText"
+                button.setIconResource(icon)
+                button.iconTint = ColorStateList.valueOf(color)
+                button.setTextColor(color)
+                button.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+                button.contentDescription = itemView.context.getString(R.string.hail_fw_network_rule_description,
+                    title, stateText, control.reason.orEmpty())
+                TooltipCompat.setTooltipText(button, control.reason ?: button.contentDescription)
+                // A disabled choice cannot mutate policy. The row retains a help tooltip below.
+                button.isEnabled = control.available && policyEditingEnabled && app.isSelectable
+                button.alpha = if (control.available) 1f else 0.65f
+                button.setOnClickListener(if (button.isEnabled) View.OnClickListener {
+                    onNetworkClick(app, control.scope, !control.blocked)
+                } else null)
+            }
         }
 
         private fun showFavoriteBadge(favorite: Boolean) {
@@ -307,8 +496,14 @@ class AppListAdapter(
                 appSwitch.isEnabled = true
                 appSwitch.alpha = 1.0f
                 itemView.isClickable = true
-                itemView.setOnClickListener { onAppClick(toggled) }
-                appSwitch.setOnClickListener { onAppClick(toggled) }
+                itemView.setOnClickListener {
+                    setExpanded(appInfo.key, appInfo.key !in expanded)
+                    bindExpandedControls(appInfo)
+                }
+                appSwitch.setOnClickListener {
+                    if (toggled.isSelected) setExpanded(appInfo.key, true)
+                    onAppClick(toggled)
+                }
                 appSwitch.setOnLongClickListener { onAppSwitchLongClick(appInfo); true }
                 return
             }
@@ -332,7 +527,11 @@ class AppListAdapter(
                         .show()
                 }
             } else {
-                itemView.setOnClickListener(null)
+                itemView.setOnClickListener {
+                    setExpanded(appInfo.key, appInfo.key !in expanded)
+                    bindExpandedControls(appInfo)
+                }
+                itemView.isClickable = true
             }
         }
     }

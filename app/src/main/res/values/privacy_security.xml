@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="privacy_device_unlock_required">Unlock your device before opening apps through Hail.</string>
+</resources>

@@ -6,6 +6,40 @@ import org.junit.Test
 class FreezeFirewallPolicyTest {
     private val aliases = setOf("app.one", "app.alias")
 
+    @Test fun automaticOffCancelsAcquisitionRegardlessOfQueuedEventRevision() {
+        assertTrue(FreezeFirewallPolicy.mayAcquireAutomatic(true, 3, 3))
+        assertFalse(FreezeFirewallPolicy.mayAcquireAutomatic(false, 3, 3))
+        assertFalse(FreezeFirewallPolicy.mayAcquireAutomatic(false, 3, 4))
+        assertFalse("Re-enabling cannot revive an event queued before Off",
+            FreezeFirewallPolicy.mayAcquireAutomatic(true, 3, 5))
+    }
+
+    @Test fun automaticOffCleanupIncludesEveryOwnerWithoutInferringOtherFrozenApps() {
+        assertEquals(setOf("owned", "pending", "cleanup"), FreezeFirewallPolicy.automaticCleanupTargets(
+            false, setOf("owned", "explicit"), setOf("pending"), setOf("cleanup"), setOf("explicit")))
+        assertEquals(setOf("cleanup"), FreezeFirewallPolicy.automaticCleanupTargets(
+            true, setOf("owned"), setOf("pending"), setOf("cleanup"), emptySet()))
+        assertTrue(FreezeFirewallPolicy.automaticCleanupTargets(false, emptySet(), emptySet(),
+            emptySet(), emptySet()).isEmpty())
+    }
+
+    @Test fun rebootWhileAutomaticOffCreatesNoAcquisitionDebt() {
+        assertTrue(FreezeFirewallPolicy.rebootAcquisitions(10, 11, aliases, emptySet(),
+            automaticEnabled = false).isEmpty())
+        assertEquals(setOf("app.alias"), FreezeFirewallPolicy.rebootAcquisitions(10, 11, aliases,
+            setOf("app.one"), automaticEnabled = true))
+    }
+
+    @Test fun automaticCleanupPreservesPendingManualClaimsUntilTheirExplicitAllow() {
+        val retained = FreezeFirewallPolicy.retainedManualTargets(setOf("effective", "allow"), true,
+            setOf("requested", "allow"), setOf("pending", "allow"), setOf("allow"))
+        assertEquals(setOf("effective", "requested", "pending"), retained)
+        assertFalse(FreezeFirewallPolicy.mayRelease(setOf("alias", "pending"), emptySet(), retained))
+        assertTrue(FreezeFirewallPolicy.mayRelease(setOf("allow"), emptySet(), retained))
+        assertEquals(setOf("effective"), FreezeFirewallPolicy.retainedManualTargets(
+            setOf("effective", "allow"), false, setOf("requested"), setOf("pending"), setOf("allow")))
+    }
+
     @Test fun automaticAcquisitionDistinguishesProtectedUidsFromMissingMetadata() {
         for (uid in listOf(1000, 9999, 10 * AppIds.PER_USER_RANGE + 1000)) {
             val error = requireNotNull(FreezeFirewallPolicy.eligibilityError(
@@ -15,6 +49,9 @@ class FreezeFirewallPolicyTest {
         val unresolved = requireNotNull(FreezeFirewallPolicy.eligibilityError(
             frozen = true, uid = null, protectedAlias = false, blockable = true))
         assertEquals(setOf("UID_UNRESOLVED"), FirewallFailureCategories.of(listOf(unresolved)))
+        val unresolvedWithStaleCache = requireNotNull(FreezeFirewallPolicy.eligibilityError(
+            frozen = true, uid = null, protectedAlias = false, blockable = false))
+        assertEquals(setOf("UID_UNRESOLVED"), FirewallFailureCategories.of(listOf(unresolvedWithStaleCache)))
         assertNull(FreezeFirewallPolicy.eligibilityError(
             frozen = true, uid = 10000, protectedAlias = false, blockable = true))
         assertNull(FreezeFirewallPolicy.eligibilityError(

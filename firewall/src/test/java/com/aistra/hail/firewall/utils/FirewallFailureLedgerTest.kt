@@ -32,6 +32,15 @@ class FirewallFailureLedgerTest {
         assertEquals(setOf("UID_READBACK_UNAVAILABLE"), ledger.diagnostics(setOf("private.app"), setOf("private.app")).pendingCategories)
     }
 
+    @Test fun helperUpgradeDoesNotReopenConflictsOrUnrelatedTargets() {
+        val ledger = FirewallFailureLedger().record(mapOf(
+            "upgrade" to "[SHIZUKU_HELPER_UPGRADE_REQUIRED] [UID_READBACK_UNAVAILABLE]",
+            "conflict" to "[SHIZUKU_HELPER_UPGRADE_REQUIRED] [UID_RULE_CONFLICT]",
+            "gone" to "[SHIZUKU_HELPER_UPGRADE_REQUIRED]",
+            "transient" to "[UID_READBACK_UNAVAILABLE]"))
+        assertEquals(setOf("upgrade"), ledger.helperUpgradeTargets(setOf("upgrade", "conflict", "transient")))
+    }
+
     @Test fun historicalAgeRequiresAMatchingKnownBootAndMonotonicTime() {
         assertEquals(FirewallDiagnosticHistory(true, 200), FirewallDiagnosticHistory.from(5, 100, 5, 300))
         assertEquals(FirewallDiagnosticHistory(false, null), FirewallDiagnosticHistory.from(5, 100, 6, 300))

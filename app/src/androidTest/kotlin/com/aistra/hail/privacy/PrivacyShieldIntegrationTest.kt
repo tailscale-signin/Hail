@@ -16,6 +16,8 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.navigation.fragment.NavHostFragment
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -26,18 +28,23 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import com.aistra.hail.R
+import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.FreezeFirewall
+import com.aistra.hail.ui.captureResultToastTextElements
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.ui.privacy.PrivacyShieldFragment
 import com.google.android.material.navigation.NavigationBarView
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** Reads real package metadata and exercises navigation; never grants access or applies a policy. */
+/** Exercises saved privacy preferences and navigation without applying freeze or firewall policies. */
 @RunWith(AndroidJUnit4::class)
 class PrivacyShieldIntegrationTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -47,7 +54,7 @@ class PrivacyShieldIntegrationTest {
     @Test fun privacyTabShowsProtectionControlsWithoutAnAuditor() = withUnlockedHail {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             hostItem(R.id.nav_privacy).click()
-            awaitText(R.string.privacy_permission_boundary)
+            awaitText(R.string.privacy_access_title)
             scenario.onActivity { activity ->
                 val host = activity.supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
                 assertEquals(R.id.nav_privacy, host.navController.currentDestination?.id)
@@ -59,15 +66,31 @@ class PrivacyShieldIntegrationTest {
                 assertNull("About belongs under Settings", navigation.menu.findItem(R.id.nav_about))
                 assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
             }
-            capture(scenario, "protection", listOf(R.string.privacy_shield_subtitle, R.string.privacy_permission_boundary))
-            if (Build.VERSION.SDK_INT >= 33) {
-                scrollTo(By.text(context.getString(R.string.privacy_verify_now)))
-                scrollTo(By.text(context.getString(R.string.privacy_guard_enabled)))
-            } else {
-                scrollTo(By.text(context.getString(R.string.privacy_firewall_unavailable)))
-                assertFalse(device.hasObject(By.text(context.getString(R.string.privacy_verify_now))))
+            capture(scenario, "settings-access", listOf(R.string.privacy_access_title, R.string.privacy_lock_hail))
+            assertFalse("Help should not clutter the settings screen",
+                device.hasObject(By.textContains(context.getString(R.string.privacy_lock_hail_summary))))
+            awaitText(R.string.privacy_lock_hail).longClick()
+            awaitText(R.string.privacy_lock_hail_summary)
+            assertFalse("Reading help must not enable authentication", HailData.biometricLogin)
+            awaitText(R.string.privacy_lock_hail).longClick()
+            waitFor("Help can be collapsed without changing the setting") {
+                !device.hasObject(By.textContains(context.getString(R.string.privacy_lock_hail_summary)))
             }
-            assertFalse(device.hasObject(By.text("Permission auditor")))
+            val controls = listOf(
+                R.string.privacy_lock_hail, R.string.privacy_require_device_unlock,
+                R.string.privacy_hide_recents, R.string.privacy_recent_shortcuts,
+                R.string.privacy_guard_enabled, R.string.privacy_guard_strict, R.string.privacy_firewall_frozen_apps,
+                R.string.privacy_refreeze_enabled,
+                R.string.privacy_lockdown_enabled, R.string.privacy_lockdown_screen_off, R.string.privacy_restore_enabled,
+                R.string.privacy_firewall_launch_toast, R.string.privacy_hide_notification_details,
+                R.string.privacy_record_diagnostics, R.string.privacy_diagnostics_enabled
+            )
+            for (control in controls) {
+                scrollTo(By.textContains(context.getString(control)))
+                assertNoDashboardActions()
+                if (control == R.string.privacy_refreeze_enabled) capture(scenario, "settings-automation")
+            }
+            capture(scenario, "settings-diagnostics", listOf(R.string.privacy_diagnostics_enabled))
             for (removed in listOf("PrivacyAuditRepository", "PrivacyAuditSnapshot", "PrivacySnapshotCache")) {
                 try {
                     Class.forName("com.aistra.hail.privacy.$removed", false, context.classLoader)
@@ -80,23 +103,24 @@ class PrivacyShieldIntegrationTest {
     }
 
     @Test fun launchProtectionPreferenceSurvivesRecreation() = withUnlockedHail {
-        val original = PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
+        val original = PrivacyEnforcementCoordinator.launchGuardEnabled(context)
         try {
             PrivacyEnforcementCoordinator.setLaunchGuardEnabled(context, false)
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 hostItem(R.id.nav_privacy).click()
                 if (Build.VERSION.SDK_INT < 33) {
-                    scrollTo(By.text(context.getString(R.string.privacy_firewall_unavailable)))
+                    scrollTo(By.textContains(context.getString(R.string.privacy_guard_enabled)))
+                    assertTrue(switchMatches(R.string.privacy_guard_enabled, checked = false, enabled = false))
                     scenario.recreate()
-                    scrollTo(By.text(context.getString(R.string.privacy_firewall_unavailable)))
-                    assertFalse(device.hasObject(By.text(context.getString(R.string.privacy_guard_enabled))))
-                    assertFalse(PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled)
+                    scrollTo(By.textContains(context.getString(R.string.privacy_guard_enabled)))
+                    assertTrue(switchMatches(R.string.privacy_guard_enabled, checked = false, enabled = false))
+                    assertFalse(PrivacyEnforcementCoordinator.launchGuardEnabled(context))
                     return@use
                 }
                 try {
                     clickSwitch(R.string.privacy_guard_enabled, checkedBeforeClick = false)
                     waitFor("The switch writes the real launch guard preference") {
-                        PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
+                        PrivacyEnforcementCoordinator.launchGuardEnabled(context)
                     }
                     scenario.recreate()
                     waitFor("Privacy destination survives recreation") {
@@ -105,10 +129,10 @@ class PrivacyShieldIntegrationTest {
                         restored
                     }
                     assertTrue("The real preference survives activity recreation",
-                        PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled)
+                        PrivacyEnforcementCoordinator.launchGuardEnabled(context))
                     clickSwitch(R.string.privacy_guard_enabled, checkedBeforeClick = true)
                     waitFor("The recreated switch controls the real preference") {
-                        !PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
+                        !PrivacyEnforcementCoordinator.launchGuardEnabled(context)
                     }
                 } catch (failure: Throwable) {
                     // Preserve the actual failed state; the next test otherwise replaces this screen.
@@ -126,24 +150,150 @@ class PrivacyShieldIntegrationTest {
         }
     }
 
-    @Test fun privateDnsCardUsesAndroidSettingsWithoutATunnel() = withUnlockedHail {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            hostItem(R.id.nav_privacy).click()
-            scrollTo(By.text(context.getString(R.string.privacy_private_dns_managed)))
-            scrollTo(By.text(context.getString(if (Build.VERSION.SDK_INT >= 28)
-                R.string.privacy_open_network_settings else R.string.privacy_private_dns_older)))
-            scrollTo(By.text(context.getString(R.string.privacy_dns_filtering_scope)))
-            assertFalse(device.hasObject(By.text("Enable encrypted DNS tunnel")))
-            assertFalse(device.hasObject(By.text("Block tracker DNS requests")))
-            try {
-                Class.forName("com.aistra.hail.firewall.privacy.network.NetworkPrivacy", false, context.classLoader)
-                fail("A Hail DNS service must not remain packaged behind the Android settings card")
-            } catch (_: ClassNotFoundException) {
-                // DNS remains an Android-managed setting; there is no hidden Hail tunnel.
+    @Test fun failedLockdownRequestLeavesSwitchReadyToRetry() = withUnlockedHail {
+        val original = PrivacyLockdownStore.read(context)
+        assertFalse("The disposable fixture starts without requested lockdown", original.requested)
+        assertTrue("The fixture has no lockdown changes to undo", original.releaseRecovery.isEmpty())
+        assertTrue(PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty())
+        val savedSelection = mutableListOf<AppInfo>()
+        instrumentation.runOnMainSync {
+            savedSelection.addAll(HailData.checkedList)
+            HailData.checkedList.clear()
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                hostItem(R.id.nav_privacy).click()
+                scrollTo(By.textContains(context.getString(R.string.privacy_lockdown_enabled)))
+                if (Build.VERSION.SDK_INT < 33) {
+                    assertTrue(switchMatches(R.string.privacy_lockdown_enabled, checked = false, enabled = false))
+                    return@use
+                }
+                val feedback = captureResultToastTextElements(instrumentation, context.packageName) {
+                    clickSwitch(R.string.privacy_lockdown_enabled, checkedBeforeClick = false)
+                }
+                assertTrue("An empty selection reports the failed user request",
+                    feedback.flatten().contains(context.getString(R.string.privacy_lockdown_change_failed)))
+                waitFor("A failed request leaves lockdown off and ready for another attempt") {
+                    !PrivacyRuntime.state.value.lockdownRequested && !PrivacyRuntime.state.value.busy &&
+                        switchMatches(R.string.privacy_lockdown_enabled, checked = false, enabled = true)
+                }
+                assertTrue("The failed request must not acquire network rules",
+                    PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty())
             }
-            scenario.recreate()
-            scrollTo(By.text(context.getString(R.string.privacy_private_dns_managed)), upwards = true)
-            capture(scenario, "android-dns-settings")
+        } finally {
+            // Supersede and finish any queued request before restoring real managed apps.
+            try {
+                runBlocking { PrivacyRuntime.requestLockdownChange(context, false).join() }
+            } finally {
+                instrumentation.runOnMainSync {
+                    HailData.checkedList.clear()
+                    HailData.checkedList.addAll(savedSelection)
+                }
+            }
+        }
+    }
+
+    @Test fun queuedAutomaticFirewallOffSurvivesActivityRecreation() = withUnlockedHail {
+        assertTrue("The disposable fixture has no automatic rules to release", FreezeFirewall.tracked(context).isEmpty())
+        val savedFirewall = context.getSharedPreferences(com.aistra.hail.firewall.ui.MainActivity.PREF_NAME,
+            Context.MODE_PRIVATE)
+        val present = savedFirewall.contains(FreezeFirewall.KEY_AUTOMATIC_ENABLED)
+        val original = FreezeFirewall.automaticEnabled(context)
+        val lockOwner = Any()
+        var holdingLock = false
+        try {
+            runBlocking { assertTrue(FreezeFirewall.requestAutomaticEnabled(context, true).await()) }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                hostItem(R.id.nav_privacy).click()
+                scrollTo(By.textContains(context.getString(R.string.privacy_firewall_frozen_apps)))
+                runBlocking { FirewallUtils.stateLock.lock(lockOwner) }
+                holdingLock = true
+                try {
+                    clickSwitch(R.string.privacy_firewall_frozen_apps, checkedBeforeClick = true)
+                    waitFor("The real setting request is waiting for the firewall lock") {
+                        switchMatches(R.string.privacy_firewall_frozen_apps, checked = true, enabled = false)
+                    }
+                    assertTrue("The queued request has not yet changed the saved setting", FreezeFirewall.automaticEnabled(context))
+                    scenario.recreate()
+                    waitFor("Privacy returns while the old setting request remains queued") {
+                        var privacy = false
+                        scenario.onActivity { privacy = controller(it).currentDestination?.id == R.id.nav_privacy }
+                        privacy
+                    }
+                } finally {
+                    FirewallUtils.stateLock.unlock(lockOwner)
+                    holdingLock = false
+                }
+                waitFor("The application-owned Off request survives Activity recreation") {
+                    !FreezeFirewall.automaticEnabled(context)
+                }
+                scrollTo(By.textContains(context.getString(R.string.privacy_firewall_frozen_apps)))
+                waitFor("The recreated screen observes completion without another resume") {
+                    switchMatches(R.string.privacy_firewall_frozen_apps, checked = false,
+                        enabled = Build.VERSION.SDK_INT >= 33)
+                }
+                assertTrue("Changing the setting without owned targets creates no network rules",
+                    FreezeFirewall.tracked(context).isEmpty())
+            }
+        } finally {
+            if (holdingLock) FirewallUtils.stateLock.unlock(lockOwner)
+            runBlocking { assertTrue(FreezeFirewall.requestAutomaticEnabled(context, original).await()) }
+            if (!present) assertTrue(savedFirewall.edit().remove(FreezeFirewall.KEY_AUTOMATIC_ENABLED).commit())
+        }
+    }
+
+    @Test fun refreezePreferencesSurviveRecreation() = withUnlockedHail {
+        val original = PrivacyRuntime.settings(context)
+        try {
+            PrivacyRuntime.setRefreezeOnLeave(context, false)
+            PrivacyRuntime.setRefreezeDelay(context, 10)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                hostItem(R.id.nav_privacy).click()
+                if (Build.VERSION.SDK_INT < 30) {
+                    scrollTo(By.textContains(context.getString(R.string.privacy_refreeze_enabled)))
+                    assertTrue(switchMatches(R.string.privacy_refreeze_enabled, checked = false, enabled = false))
+                    return@use
+                }
+                scrollTo(By.textContains(context.getString(R.string.privacy_refreeze_enabled)))
+                assertFalse("Delay is hidden while refreezing is off",
+                    device.hasObject(By.textContains(context.getString(R.string.privacy_refreeze_delay))))
+                clickSwitch(R.string.privacy_refreeze_enabled, checkedBeforeClick = false)
+                waitFor("The refreeze switch writes its real setting") { PrivacyRuntime.settings(context).refreezeOnLeave }
+                scrollTo(By.textContains(context.getString(R.string.privacy_refreeze_delay)))
+                val input = scrollTo(By.clazz("android.widget.EditText"))
+                input.click()
+                input.text = "0"
+                waitFor("Invalid input is identified inline") {
+                    device.hasObject(By.textContains(context.getString(R.string.privacy_delay_range)))
+                }
+                assertEquals("Invalid input must not alter the saved delay", 10, PrivacyRuntime.settings(context).delaySeconds)
+                input.text = "23"
+                waitFor("Valid delay saves immediately without a dialog or Save action") {
+                    PrivacyRuntime.settings(context).delaySeconds == 23
+                }
+                assertFalse(device.hasObject(By.text(context.getString(R.string.privacy_save))))
+                scenario.onActivity { activity ->
+                    activity.currentFocus?.clearFocus()
+                    WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                        .hide(WindowInsetsCompat.Type.ime())
+                }
+                scenario.recreate()
+                waitFor("Both refreeze preferences survive activity recreation") {
+                    PrivacyRuntime.settings(context).let { it.refreezeOnLeave && it.delaySeconds == 23 }
+                }
+                scrollTo(By.textContains(context.getString(R.string.privacy_refreeze_delay)))
+                assertTrue(scrollTo(By.clazz("android.widget.EditText")).text.contains("23"))
+                clickSwitch(R.string.privacy_refreeze_enabled, checkedBeforeClick = true, upwards = true)
+                waitFor("The recreated refreeze switch remains connected") { !PrivacyRuntime.settings(context).refreezeOnLeave }
+                waitFor("Disabling refreeze collapses its delay without deleting the saved value") {
+                    !device.hasObject(By.textContains(context.getString(R.string.privacy_refreeze_delay)))
+                }
+                assertEquals(23, PrivacyRuntime.settings(context).delaySeconds)
+                assertNoDashboardActions()
+            }
+        } finally {
+            PrivacyRuntime.setRefreezeOnLeave(context, original.refreezeOnLeave)
+            PrivacyRuntime.setRefreezeDelay(context, original.delaySeconds)
         }
     }
 
@@ -288,7 +438,25 @@ class PrivacyShieldIntegrationTest {
         By.res(context.packageName, context.resources.getResourceEntryName(id))), 12_000))
 
     private fun awaitText(id: Int): UiObject2 = requireNotNull(device.wait(Until.findObject(
-        By.text(context.getString(id))), 12_000))
+        By.textContains(context.getString(id))), 12_000))
+
+    private fun assertNoDashboardActions() {
+        for (removed in listOf("Refresh status", "Verify firewall now", "Recheck saved protection",
+            "Activate lockdown", "Release lockdown", "Add lockdown widget", "Open network settings",
+            "Open security settings", "Open profile settings", "Review system privacy",
+            "Firewall verification", "Android Private DNS", "Android profile isolation",
+            "Protection boundaries", "Permission auditor")) {
+            assertFalse("Privacy must contain settings, not the removed dashboard action: $removed",
+                device.hasObject(By.textContains(removed)))
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun switchMatches(labelId: Int, checked: Boolean, enabled: Boolean = true): Boolean {
+        val node = findSwitch(context.getString(labelId), checked, enabled) ?: return false
+        node.recycle()
+        return true
+    }
 
     private fun scrollTo(selector: BySelector, upwards: Boolean = false): UiObject2 {
         repeat(28) {
@@ -302,13 +470,11 @@ class PrivacyShieldIntegrationTest {
     }
 
     @Suppress("DEPRECATION")
-    private fun clickSwitch(labelId: Int, checkedBeforeClick: Boolean) {
+    private fun clickSwitch(labelId: Int, checkedBeforeClick: Boolean, upwards: Boolean = false) {
         val label = context.getString(labelId)
-        scrollTo(By.text(label))
-        // Text becoming visible does not mean its clickable row is settled or enabled:
-        // asynchronous dashboard refresh can change the header height after a swipe.
-        // Resolve the live toggle and invoke the same accessibility click exposed to users,
-        // rather than tapping a text rectangle that may have moved or become clipped.
+        scrollTo(By.textContains(label), upwards)
+        // Resolve the live preference row after scrolling and use its accessibility action.
+        // This also handles titles merged with their explanatory summary by Compose.
         var control: AccessibilityNodeInfo? = null
         waitFor("The enabled $label switch renders checked=$checkedBeforeClick") {
             control = findSwitch(label, checkedBeforeClick)
@@ -324,7 +490,7 @@ class PrivacyShieldIntegrationTest {
     }
 
     @Suppress("DEPRECATION")
-    private fun findSwitch(label: String, checked: Boolean): AccessibilityNodeInfo? {
+    private fun findSwitch(label: String, checked: Boolean, enabled: Boolean = true): AccessibilityNodeInfo? {
         val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
         val nodes = mutableListOf(root)
         try {
@@ -340,14 +506,14 @@ class PrivacyShieldIntegrationTest {
                 childReads += count
                 repeat(count) { parent.getChild(it)?.let(nodes::add) }
             }
-            for (text in nodes.filter { it.text?.toString() == label && it.isVisibleToUser }) {
+            for (text in nodes.filter { it.text?.toString()?.contains(label) == true && it.isVisibleToUser }) {
                 // Compose may merge the label into the toggle or expose it as a child.
                 var candidate = AccessibilityNodeInfo.obtain(text)
                 while (true) {
                     if (candidate.packageName?.toString() == context.packageName &&
-                        candidate.windowId == root.windowId && candidate.isVisibleToUser && candidate.isEnabled &&
-                        candidate.isClickable && candidate.isCheckable && candidate.isChecked == checked &&
-                        candidate.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) return candidate
+                        candidate.windowId == root.windowId && candidate.isVisibleToUser && candidate.isEnabled == enabled &&
+                        candidate.isCheckable && candidate.isChecked == checked && (!enabled || candidate.isClickable &&
+                        candidate.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })) return candidate
                     val parent = candidate.parent
                     candidate.recycle()
                     if (parent == null) break

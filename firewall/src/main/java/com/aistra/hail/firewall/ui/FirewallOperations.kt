@@ -22,6 +22,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+import com.aistra.hail.firewall.FirewallMode
+import com.aistra.hail.firewall.firewall.FirewallTargets
+import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
+import org.json.JSONObject
 
 /**
  * Owns accepted controls independently of the screen/tile that submitted them. Explicit desired
@@ -143,8 +150,55 @@ object FirewallOperations {
         }
     }
 
+    /** Fresh per-app settings and mode migration are serialized with the actual firewall policy. */
+    fun appModes(context: Context, expectedUids: Map<String, Int>, mode: Int): Deferred<FirewallOperationReceipt> {
+        val identities = expectedUids.toMap()
+        return submit(context, null) { app ->
+            val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+            withContext(Dispatchers.IO) {
+                FirewallUtils.stateLock.withLock {
+                    check(identities.isNotEmpty() && identities.all { (key, uid) ->
+                        // A secondary-profile display cache is not installation evidence.
+                        uid >= 0 && PerUidFirewall.resolveUidChecked(app, key) == uid
+                    }) { "App identity changed; refresh the app list" }
+                    val beforeMode = prefs.getString(MainActivity.KEY_FIREWALL_MODE, null)
+                    val beforeModes = prefs.getString(MainActivity.KEY_APP_MODES, "{}")
+                    val plan = AppRuleEdits.plan(FirewallMode.fromName(beforeMode),
+                        prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty(),
+                        FirewallTargets.parseAppModes(beforeModes), identities.keys, mode)
+                    val json = JSONObject()
+                    plan.appModes.forEach { (key, value) -> json.put(key, value) }
+                    PrivacyEnforcementCoordinator.invalidateEvidence()
+                    val saved = prefs.edit().putString(MainActivity.KEY_FIREWALL_MODE, plan.mode.name)
+                        .putString(MainActivity.KEY_APP_MODES, json.toString()).commit()
+                    if (!saved) {
+                        // SharedPreferences changes memory before reporting disk failure.
+                        prefs.edit().putString(MainActivity.KEY_FIREWALL_MODE, beforeMode)
+                            .putString(MainActivity.KEY_APP_MODES, beforeModes).commit()
+                        error("Could not save firewall rules [POLICY_STORE_FAILED]")
+                    }
+                }
+            }
+            FirewallUtils.toggleResult(app, prefs, true, onlyIfRequested = true)
+        }
+    }
+
+    /** Reapply a saved policy without turning an explicit manual Off back on. */
+    fun refreshPolicy(context: Context): Deferred<FirewallOperationReceipt> = submit(context, null) { app ->
+        FirewallUtils.toggleResult(app, app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE),
+            true, onlyIfRequested = true)
+    }
+
     fun scope(context: Context, key: String, restriction: String?): Deferred<FirewallOperationReceipt> = submit(context, null) { app ->
         FirewallUtils.scopeResult(app, app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE), key, restriction)
+    }
+
+    fun scopes(context: Context, keys: Collection<String>, restriction: String?): Deferred<FirewallOperationReceipt> {
+        val targets = keys.toList()
+        return submit(context, null) { app ->
+            FirewallUtils.scopesResult(app, app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE),
+                targets, restriction)
+        }
     }
 
     fun recover(context: Context, backend: String): Deferred<FirewallOperationReceipt> = submit(context, null) { app ->

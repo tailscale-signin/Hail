@@ -11,6 +11,7 @@ import com.aistra.hail.firewall.daemon.DaemonProtocol
 import com.aistra.hail.firewall.shell.RootUidFirewallSession
 import com.aistra.hail.firewall.shell.RootCommandExchange
 import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
+import com.aistra.hail.firewall.shizuku.HelperMigrationPolicy
 import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.AppIds
@@ -522,10 +523,12 @@ object PerUidFirewall {
                 // migration, root startup, or lease restoration before the action.
                 val helper = ShizukuUserServiceManager.peek()
                     ?: return@sample "UNKNOWN helper not bound" to "UNKNOWN diagnostic read unavailable"
-                val version = ShizukuUserServiceManager.protocolVersion(helper)?.toString() ?: "unknown"
+                val observedVersion = ShizukuUserServiceManager.protocolVersion(helper)
+                val version = observedVersion?.toString() ?: "unknown"
+                val retained = if (HelperMigrationPolicy.isKnownLegacy(observedVersion)) 1 else 0
                 if (ShizukuUserServiceManager.supportsDiagnostics(helper))
-                    (helper.firewallCapabilities + " helperVersion=$version") to helper.firewallVerificationMetrics
-                else "UNKNOWN helperVersion=$version retainedForRecovery=1 boundedReadback=unknown" to "UNKNOWN retained helper"
+                    (helper.firewallCapabilities + " helperVersion=$version retainedForRecovery=$retained") to helper.firewallVerificationMetrics
+                else "UNKNOWN helperVersion=$version retainedForRecovery=$retained boundedReadback=unknown" to "UNKNOWN helper capabilities"
             }
             when (sample) {
                 is DiagnosticSample.Value -> sample.value

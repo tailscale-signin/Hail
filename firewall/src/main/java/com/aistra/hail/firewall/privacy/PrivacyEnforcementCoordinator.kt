@@ -98,6 +98,9 @@ object PrivacyEnforcementCoordinator {
         }
     }
 
+    fun launchGuardEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_LAUNCH_GUARD, true)
+    fun strictLaunchEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_STRICT_LAUNCH, true)
+
     fun setLaunchGuardEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_LAUNCH_GUARD, enabled).apply(); invalidate()
     }
@@ -345,9 +348,18 @@ object PrivacyEnforcementCoordinator {
     private suspend fun aliases(context: Context, key: String): Set<String> = (PerUidFirewall.foregroundGroup(context, key) + key).toSet()
     private fun canonicalKey(context: Context, key: String): String =
         if (AppKey.userIdOf(key) == context.applicationInfo.uid / AppIds.PER_USER_RANGE) AppKey.packageOf(key) else AppKey.normalize(key)
-    /** Caller holds FirewallUtils.stateLock; use the actual owner's scope and installation. */
-    internal suspend fun verifyExistingBlock(context: Context, key: String): Boolean =
-        verifyLocked(context, setOf(key))[key] == true
+    /** Caller holds stateLock. A blanket launch toast needs an all-network deny, never a metered rule. */
+    internal suspend fun verifyExistingAllNetworkBlock(context: Context, key: String): Boolean {
+        val normalized = canonicalKey(context, key)
+        val lockdown = aliases(context, normalized).intersect(lockdownKeys(context))
+        val expectedUids = if (lockdown.isEmpty()) emptyMap() else {
+            val uids = uidMap(context)
+            val expected = lockdown.map { uids.optInt(it, -1) }.distinct().singleOrNull() ?: return false
+            if (expected < 0) return false
+            mapOf(normalized to expected)
+        }
+        return PerUidFirewall.verifyAlwaysRules(context, listOf(normalized), expectedUids).singleOrNull()?.success == true
+    }
     private suspend fun verifyLocked(context: Context, keys: Set<String>): Map<String, Boolean> {
         if (keys.isEmpty()) return emptyMap()
         val lockdown = lockdownKeys(context)

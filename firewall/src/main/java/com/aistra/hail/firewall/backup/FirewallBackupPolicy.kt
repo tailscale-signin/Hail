@@ -14,7 +14,8 @@ object FirewallBackupPolicy {
             "app_monitor_enabled", "auto_firewall_new_apps", "show_firewall_status_notification",
             "auto_enable_on_profile_activate", "tile_collapse_shade", "remember_disabled_apps", "auto_check_updates",
             "show_whitelist_prompt", "has_asked_notif", "floating_button_enabled", "floating_button_edge_snap",
-            "floating_button_disable_dim", "privacy_firewall_launch_toast", "privacy_launch_guard", "privacy_strict_launch")
+            "floating_button_disable_dim", "privacy_firewall_launch_toast", "privacy_launch_guard", "privacy_strict_launch",
+            "privacy_hide_notification_details", "freeze_firewall_automatic_enabled")
         fields("string", "selected_font", "firewall_mode", "working_mode", "sort_order", "app_modes_json",
             "profiles_json", "active_profile_id", "last_seen_changelog", "skipped_update", "appearance_locale")
         fields("string_set", "selected_apps", "favorite_apps", "mobile_only_apps")

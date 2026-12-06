@@ -13,6 +13,13 @@ import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
 import com.aistra.hail.firewall.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -22,19 +29,134 @@ import kotlinx.coroutines.withContext
  * Never infer freeze ownership from the active/selected set alone.
  */
 object FreezeFirewall {
+    const val KEY_AUTOMATIC_ENABLED = "freeze_firewall_automatic_enabled"
+    private const val KEY_AUTOMATIC_REVISION = "freeze_firewall_automatic_revision"
+    private const val KEY_AUTOMATIC_RELEASES = "freeze_firewall_automatic_releases"
     private const val KEY_OWNERS = "freeze_firewall_owners"
     private const val KEY_PENDING = "freeze_firewall_pending"
     private const val KEY_RELEASES = "freeze_firewall_pending_releases_v2"
     private const val KEY_BOOT = "freeze_firewall_verified_boot"
     private const val KEY_VERIFIED = "freeze_firewall_verified_keys"
     private const val TAG = "FreezeFirewall"
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cleanupRequests = Channel<Context>(Channel.CONFLATED)
+    private val cleanupWorker by lazy {
+        cleanupScope.launch {
+            for (app in cleanupRequests) {
+                try {
+                    for (wait in listOf(0L, 250L, 1_000L, 3_000L)) {
+                        if (wait > 0) delay(wait)
+                        val result = cleanupAutomatic(app)
+                        if (result.checked == 0) break
+                        FirewallDebugSnapshot.recordAutomatic(app, result)
+                        if (result.pending == 0 || result.retryable.isEmpty()) break
+                        if (!FirewallUtils.checkBackendReady(app, showToast = false)) break
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (_: Exception) {
+                    // The saved Off request and ownership remain available on resume/reconnect.
+                    Log.w(TAG, "Automatic firewall cleanup remains pending")
+                }
+            }
+        }
+    }
 
     private fun prefs(context: Context) = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+    fun automaticEnabled(context: Context): Boolean = automaticEnabled(prefs(context))
+    internal fun automaticEnabled(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_AUTOMATIC_ENABLED, true)
+    private fun automaticRevision(prefs: SharedPreferences): Long = prefs.getLong(KEY_AUTOMATIC_REVISION, 0L)
+    private fun automaticReleases(prefs: SharedPreferences): Set<String> =
+        prefs.getStringSet(KEY_AUTOMATIC_RELEASES, emptySet()).orEmpty().toSet()
+    private fun automaticCleanupTargets(prefs: SharedPreferences): Set<String> =
+        FreezeFirewallPolicy.automaticCleanupTargets(automaticEnabled(prefs), owners(prefs), pending(prefs),
+            automaticReleases(prefs), releases(prefs))
+
+    /** A queued cleanup wake-up must never become an unknown-state observation of a newer owner. */
+    private suspend fun cleanupAutomatic(context: Context): FreezeFirewallReconcileResult {
+        val result = FirewallUtils.stateLock.withLock {
+            val prefs = prefs(context)
+            // Resolve the debt and finish it in one ownership transaction. A prior Off request
+            // may already be complete, with a fresh freeze acquired after the user re-enabled.
+            val targets = automaticCleanupTargets(prefs)
+            if (targets.isEmpty()) return@withLock FreezeFirewallReconcileResult(0, 0, 0, 0, emptyMap())
+            val errors = if (!prepareBoot(prefs, boot(context))) targets.associateWith {
+                "Could not persist automatic reboot recovery [POLICY_STORE_FAILED]"
+            } else try {
+                releaseAutomaticLocked(context, prefs, targets, mutableMapOf())
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (error: Exception) {
+                targets.associateWith { error.message ?: error.javaClass.simpleName }
+            }
+            val remaining = automaticCleanupTargets(prefs).intersect(targets)
+            FreezeFirewallReconcileResult(targets.size, 0, remaining.size,
+                (targets - remaining).size, errors)
+        }
+        if (result.released > 0) FirewallUtils.notifyProfileSurfaces(context)
+        return result
+    }
+
+    /** The setting request survives screens that stop waiting for its durable acceptance. */
+    fun requestAutomaticEnabled(context: Context, enabled: Boolean): Deferred<Boolean> {
+        val app = context.applicationContext
+        return cleanupScope.async { setAutomaticEnabled(app, enabled) }
+    }
+
+    /** Returns durable acceptance, not a claim that the backend already completed cleanup. */
+    suspend fun setAutomaticEnabled(context: Context, enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val accepted = FirewallUtils.stateLock.withLock { requestAutomaticState(prefs(app), enabled) }
+        if (accepted) {
+            PrivacyEnforcementCoordinator.invalidateEvidence()
+            FirewallUtils.notifyProfileSurfaces(app)
+            // Re-enabling does not scan or acquire rules. Any earlier Off cleanup still finishes.
+            cleanupWorker.start()
+            cleanupRequests.trySend(app)
+        }
+        accepted
+    }
+
+    /** Caller holds stateLock. Off and its cleanup debt must survive process death together. */
+    internal fun requestAutomaticState(prefs: SharedPreferences, enabled: Boolean): Boolean {
+        val keys = setOf(KEY_AUTOMATIC_ENABLED, KEY_AUTOMATIC_REVISION, KEY_AUTOMATIC_RELEASES,
+            KEY_PENDING, KEY_VERIFIED, MainActivity.KEY_ACTIVE_PACKAGES)
+        val before = prefs.all.filterKeys { it in keys }
+        val revision = automaticRevision(prefs).let { if (it == Long.MAX_VALUE) 0L else it + 1L }
+        val saved = prefs.edit().putBoolean(KEY_AUTOMATIC_ENABLED, enabled)
+            .putLong(KEY_AUTOMATIC_REVISION, revision)
+            .apply {
+                if (!enabled) {
+                    putStringSet(KEY_AUTOMATIC_RELEASES, automaticReleases(prefs) + owners(prefs))
+                    putStringSet(KEY_PENDING, emptySet())
+                    val oldAutomatic = prefs.getStringSet(KEY_VERIFIED, emptySet()).orEmpty()
+                    putStringSet(KEY_VERIFIED, emptySet())
+                    putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, FirewallUtils.loadActivePackages(prefs) -
+                        (oldAutomatic - ManualFirewallState.verifiedKeys(prefs)))
+                }
+            }.commit()
+        if (!saved) {
+            // SharedPreferences updates memory before reporting a disk failure. Restore only
+            // this transaction's fields so UI/readers never see an unaccepted On/Off request.
+            prefs.edit().apply {
+                for (key in keys) {
+                    if (key !in before) remove(key)
+                    else when (val value = before[key]) {
+                        is Boolean -> putBoolean(key, value)
+                        is Long -> putLong(key, value)
+                        is Set<*> -> putStringSet(key, value.filterIsInstance<String>().toSet())
+                    }
+                }
+            }.commit()
+        }
+        return saved
+    }
+
     fun owners(context: Context): Set<String> = owners(prefs(context))
     fun owners(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_OWNERS, emptySet()).orEmpty().toSet()
     private fun pending(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_PENDING, emptySet()).orEmpty().toSet()
     private fun releases(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_RELEASES, emptySet()).orEmpty().toSet()
-    fun tracked(context: Context): Set<String> = prefs(context).let { owners(it) + pending(it) + releases(it) }
+    fun tracked(context: Context): Set<String> = prefs(context).let {
+        owners(it) + pending(it) + releases(it) + automaticReleases(it)
+    }
 
     /** Every independent owner that manual operations must preserve. */
     fun protectionOwners(context: Context): Set<String> = tracked(context) + PrivacyEnforcementCoordinator.trackedLockdownKeys(context)
@@ -44,7 +166,8 @@ object FreezeFirewall {
     /** Include unverified ownership and pending intent when a package event narrows a retry. */
     fun retryKeys(context: Context): Set<String> {
         val prefs = prefs(context)
-        return FreezeFirewallPolicy.retryKeys(owners(prefs), pending(prefs), verifiedKeys(context, prefs)) + releases(prefs)
+        return FreezeFirewallPolicy.retryKeys(owners(prefs), pending(prefs), verifiedKeys(context, prefs)) +
+            releases(prefs) + automaticCleanupTargets(prefs)
     }
 
     private fun boot(context: Context): Int = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
@@ -53,7 +176,8 @@ object FreezeFirewall {
 
     /** Only readback-confirmed automatic rules from this boot are considered active. */
     internal fun verifiedKeys(context: Context, prefs: SharedPreferences): Set<String> =
-        if (bootVerified(context, prefs)) prefs.getStringSet(KEY_VERIFIED, emptySet()).orEmpty().toSet() - releases(prefs)
+        if (bootVerified(context, prefs)) prefs.getStringSet(KEY_VERIFIED, emptySet()).orEmpty().toSet() -
+            releases(prefs) - automaticCleanupTargets(prefs)
         else emptySet()
 
     /** Called under stateLock before automatic state changes, including verification invalidation. */
@@ -61,15 +185,18 @@ object FreezeFirewall {
         if (currentBoot < 0) return false
         val previousBoot = prefs.getInt(KEY_BOOT, -1)
         if (previousBoot == currentBoot) return true
-        val release = releases(prefs)
-        val debt = FreezeFirewallPolicy.rebootAcquisitions(previousBoot, currentBoot, owners(prefs), release)
+        val automaticRelease = automaticReleases(prefs) + if (automaticEnabled(prefs)) emptySet() else owners(prefs)
+        val release = releases(prefs) + automaticRelease
+        val debt = FreezeFirewallPolicy.rebootAcquisitions(previousBoot, currentBoot, owners(prefs), release,
+            automaticEnabled(prefs))
         val previousAutomatic = prefs.getStringSet(KEY_VERIFIED, emptySet()).orEmpty().toSet()
         val currentManual = if (prefs.getInt(ManualFirewallState.KEY_BOOT, -1) == currentBoot)
             ManualFirewallState.verifiedKeys(prefs) else emptySet()
         // The boot marker must never advance without the corresponding durable recovery debt.
         // A process death leaves either the old boot or this complete transaction to resume.
         return prefs.edit()
-            .putStringSet(KEY_PENDING, (pending(prefs) + debt) - release)
+            .putStringSet(KEY_PENDING, if (automaticEnabled(prefs)) (pending(prefs) + debt) - release else emptySet())
+            .putStringSet(KEY_AUTOMATIC_RELEASES, automaticRelease)
             .putInt(KEY_BOOT, currentBoot)
             .putStringSet(KEY_VERIFIED, emptySet())
             .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES,
@@ -97,7 +224,8 @@ object FreezeFirewall {
         val currentBoot = boot(context)
         if (currentBoot < 0) return false
         val previousBoot = prefs.getInt(KEY_BOOT, -1)
-        val debt = FreezeFirewallPolicy.rebootAcquisitions(previousBoot, currentBoot, newOwners ?: owners(prefs), releases(prefs))
+        val debt = FreezeFirewallPolicy.rebootAcquisitions(previousBoot, currentBoot, newOwners ?: owners(prefs),
+            releases(prefs) + automaticReleases(prefs), automaticEnabled(prefs))
         val currentManual = if (prefs.getInt(ManualFirewallState.KEY_BOOT, -1) == currentBoot)
             ManualFirewallState.verifiedKeys(prefs) else emptySet()
         val staleAutomatic = if (previousBoot != currentBoot)
@@ -106,7 +234,8 @@ object FreezeFirewall {
         if (!prepareBoot(prefs, currentBoot)) return false
         return prefs.edit()
             .apply { newOwners?.let { putStringSet(KEY_OWNERS, it.toSet()) } }
-            .putStringSet(KEY_PENDING, ((newPending ?: pending(prefs)) + debt) - releases(prefs))
+            .putStringSet(KEY_PENDING, if (automaticEnabled(prefs))
+                ((newPending ?: pending(prefs)) + debt) - releases(prefs) - automaticReleases(prefs) else emptySet())
             .putInt(KEY_BOOT, currentBoot)
             .putStringSet(KEY_VERIFIED, verified.toSet())
             .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active - staleAutomatic)
@@ -150,7 +279,11 @@ object FreezeFirewall {
 
     /** Apply only after Hail confirms the package transition; ownership survives process death. */
     suspend fun onTransition(context: Context, packages: Set<String>, frozen: Boolean): Map<String, String> =
-        withContext(Dispatchers.IO) {
+        onTransition(context, packages, frozen, automaticRevision(prefs(context)))
+
+    private suspend fun onTransition(context: Context, packages: Set<String>, frozen: Boolean,
+        requestedRevision: Long): Map<String, String> {
+        return withContext(Dispatchers.IO) {
             if (packages.isEmpty()) return@withContext emptyMap()
             // A durable explicit release wins over a delayed freeze event, including after
             // process death between verified kernel restoration and preference cleanup.
@@ -164,24 +297,22 @@ object FreezeFirewall {
                 if (!prepareBoot(prefs, boot(context))) return@withLock remainingPackages.associateWith {
                     "Could not persist automatic reboot recovery [POLICY_STORE_FAILED]"
                 }
-                val oldOwners = owners(prefs)
-                val oldPending = pending(prefs)
                 // A concurrent Home action may record a release after the snapshot above.
                 // Recheck inside the common mutation lock before acquiring any deny.
                 val currentPackages = remainingPackages - releases(prefs)
-                val candidates = if (frozen) currentPackages else currentPackages.intersect(oldOwners + oldPending)
-                if (candidates.isEmpty()) return@withLock emptyMap()
-                // Thawing cancels acquisition debt even when the backend is unavailable.
-                // Any owner already persisted for that request still needs verified cleanup.
-                if (!frozen && oldPending.any { it in candidates } &&
-                    !prefs.edit().putStringSet(KEY_PENDING, oldPending - candidates).commit())
-                    return@withLock candidates.associateWith { "Could not cancel pending firewall rules" }
-                val work = if (frozen) candidates else candidates.intersect(oldOwners)
-                if (work.isEmpty()) return@withLock emptyMap()
                 // Share UID alias resolution only inside this verified ownership transaction.
                 val aliasesByPackage = mutableMapOf<String, Set<String>>()
+                val cleanup = if (!frozen || !automaticEnabled(prefs)) currentPackages
+                    else currentPackages.intersect(automaticReleases(prefs))
+                val transitionErrors = linkedMapOf<String, String>()
                 try {
-                    if (frozen) {
+                    if (cleanup.isNotEmpty()) transitionErrors.putAll(
+                        releaseAutomaticLocked(context, prefs, cleanup, aliasesByPackage))
+                    val work = if (frozen && FreezeFirewallPolicy.mayAcquireAutomatic(automaticEnabled(prefs),
+                            requestedRevision, automaticRevision(prefs))) currentPackages - cleanup else emptySet()
+                    if (work.isNotEmpty()) {
+                        val oldOwners = owners(prefs)
+                        val oldPending = pending(prefs)
                         val existing = activeKeys(context)
                         val needsRule = work.filterTo(linkedSetOf()) { pkg ->
                             val aliases = aliasesByPackage.getOrPut(pkg) { group(context, pkg) }
@@ -192,26 +323,46 @@ object FreezeFirewall {
                                 .putStringSet(KEY_VERIFIED, verifiedKeys(context, prefs) - changingAliases)
                                 .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, FirewallUtils.loadActivePackages(prefs) - changingAliases)
                                 .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis()).commit())
-                            return@withLock needsRule.associateWith { "Could not persist pending firewall rules" }
-                        if (needsRule.isEmpty()) return@withLock emptyMap()
+                            return@withLock transitionErrors + needsRule.associateWith { "Could not persist pending firewall rules" }
+                        if (needsRule.isEmpty()) return@withLock transitionErrors
                         unsupported(context)?.let { detail ->
                             ManualFirewallState.invalidateVerification(prefs, changingAliases)
-                            return@withLock needsRule.associateWith { detail }
+                            return@withLock transitionErrors + needsRule.associateWith { detail }
                         }
-                        changeLocked(context, prefs, needsRule, true, aliasesByPackage)
-                    } else {
-                        unsupported(context)?.let { detail -> return@withLock work.associateWith { detail } }
-                        changeLocked(context, prefs, work, false, aliasesByPackage)
+                        transitionErrors.putAll(changeLocked(context, prefs, needsRule, true, aliasesByPackage))
                     }
+                    transitionErrors
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "Firewall transition could not be verified", e)
-                    work.associateWith { e.message ?: e.javaClass.simpleName }
+                    transitionErrors + currentPackages.associateWith { e.message ?: e.javaClass.simpleName }
                 }
             }
             releaseErrors + changes
         }
+    }
+
+    /** Release only freeze ownership; manual and lockdown claims retain their rules and settings. */
+    private suspend fun releaseAutomaticLocked(context: Context, prefs: SharedPreferences, packages: Set<String>,
+        aliasesByPackage: MutableMap<String, Set<String>>): Map<String, String> {
+        val work = packages.intersect(owners(prefs) + pending(prefs) + automaticReleases(prefs))
+        if (work.isEmpty()) return emptyMap()
+        val owned = work.intersect(owners(prefs))
+        if (!prefs.edit().putStringSet(KEY_PENDING, pending(prefs) - work)
+                .putStringSet(KEY_AUTOMATIC_RELEASES, automaticReleases(prefs) + owned).commit())
+            return work.associateWith { "Could not persist automatic firewall cleanup [POLICY_STORE_FAILED]" }
+        val errors = if (owned.isEmpty()) emptyMap() else {
+            val unavailable = unsupported(context)
+            if (unavailable != null) owned.associateWith { unavailable }
+            else changeLocked(context, prefs, owned, false, aliasesByPackage)
+        }
+        val completed = work - errors.keys - owners(prefs)
+        if (completed.isNotEmpty() && !prefs.edit()
+                .putStringSet(KEY_AUTOMATIC_RELEASES, automaticReleases(prefs) - completed).commit())
+            return errors + completed.associateWith { "Could not save automatic firewall cleanup [POLICY_STORE_FAILED]" }
+        return errors
+    }
 
     private suspend fun changeLocked(context: Context, prefs: SharedPreferences, packages: Set<String>, frozen: Boolean,
                                      aliasesByPackage: MutableMap<String, Set<String>>): Map<String, String> {
@@ -219,15 +370,21 @@ object FreezeFirewall {
         val oldOwners = owners(prefs)
         var active = activeKeys(context)
         var verified = verifiedKeys(context, prefs)
-        val manualEnabled = FirewallUtils.loadFirewallEnabled(prefs)
+        val manualEnabled = FirewallUtils.loadFirewallEnabled(prefs) || ManualFirewallState.intent(prefs)
         val groups = packages.associateWith { pkg -> aliasesByPackage.getOrPut(pkg) { group(context, pkg) } }
-        val manual = manualTargets(context, prefs) + PrivacyEnforcementCoordinator.trackedLockdownKeys(context)
+        val manual = FreezeFirewallPolicy.retainedManualTargets(manualTargets(context, prefs),
+            ManualFirewallState.intent(prefs), ManualFirewallState.requestedKeys(prefs),
+            ManualFirewallState.pendingBlocks(prefs), ManualFirewallState.pendingAllows(prefs)) +
+            PrivacyEnforcementCoordinator.trackedLockdownKeys(context)
         val eligible = packages.filterTo(linkedSetOf()) { pkg ->
             val aliases = groups.getValue(pkg)
             val uid = if (frozen) PerUidFirewall.resolveUidChecked(context, pkg) else null
             val error = FreezeFirewallPolicy.eligibilityError(frozen, uid,
                 protectedAlias = aliases.any { it == context.packageName || ShizukuPackageResolver.isShizukuPackage(context, AppKey.packageOf(it)) },
-                blockable = PerUidFirewall.isBlockableKey(context, pkg))
+                // On acquisition use the same fresh UID as the eligibility decision, not
+                // a second cached multi-profile lookup that may refer to an older installation.
+                blockable = if (frozen) uid?.let(AppIds::isBlockable) ?: true
+                    else PerUidFirewall.isBlockableKey(context, pkg))
             if (error != null) errors[pkg] = error
             error == null
         }
@@ -313,6 +470,7 @@ object FreezeFirewall {
      */
     suspend fun reconcile(context: Context, frozen: Set<String>, thawed: Set<String>,
                           unknown: Set<String> = emptySet()): FreezeFirewallReconcileResult = withContext(Dispatchers.IO) {
+        val requestedRevision = automaticRevision(prefs(context))
         val previousActive = activeKeys(context)
         val requested = frozen + thawed + unknown
         val original = tracked(context).intersect(requested)
@@ -325,20 +483,31 @@ object FreezeFirewall {
             checked.add(key)
             disableExplicitly(context, key)?.let { errors[key] = it }
         }
+        // Off is an explicit release of automatic ownership. Package state may be frozen,
+        // thawed, or unreadable; it cannot turn this cleanup back into an acquisition.
+        val automaticCleanup = FirewallUtils.stateLock.withLock {
+            automaticCleanupTargets(prefs(context)).intersect(requested)
+        }
+        if (automaticCleanup.isNotEmpty()) {
+            checked.addAll(automaticCleanup)
+            errors.putAll(onTransition(context, automaticCleanup, false))
+        }
         val stateTargets = FreezeFirewallPolicy.reconcileTargets(tracked(context), frozen, thawed, unknown,
-            releases(prefs(context)) + releaseRequests)
+            releases(prefs(context)) + releaseRequests + automaticReleases(prefs(context)) + automaticCleanup)
         if (stateTargets.thawed.isNotEmpty()) {
             checked.addAll(stateTargets.thawed)
             errors.putAll(onTransition(context, stateTargets.thawed, false))
         }
         val acquire = FirewallUtils.stateLock.withLock {
             val prefs = prefs(context)
+            if (!FreezeFirewallPolicy.mayAcquireAutomatic(automaticEnabled(prefs), requestedRevision,
+                    automaticRevision(prefs))) return@withLock emptySet<String>()
             if (!prepareBoot(prefs, boot(context))) {
                 original.forEach { errors[it] = "Could not persist automatic reboot recovery [POLICY_STORE_FAILED]" }
                 return@withLock emptySet<String>()
             }
             val targets = FreezeFirewallPolicy.reconcileTargets(tracked(context), stateTargets.frozen, emptySet(),
-                stateTargets.unknown, releases(prefs))
+                stateTargets.unknown, releases(prefs) + automaticReleases(prefs) + automaticCleanup)
             val aliases = mutableMapOf<String, Set<String>>()
             suspend fun aliasesFor(keys: Set<String>): Set<String> = keys.flatMap { key ->
                 aliases.getOrPut(key) { group(context, key) }
@@ -360,7 +529,7 @@ object FreezeFirewall {
                 // A disabled/unreadable shared chain invalidates all automatic evidence, including
                 // apps outside a scoped package event. Repair the chain once, then read the owned
                 // rules again; unchanged UIDs are never replayed just to recover the chain.
-                val allOwners = owners(prefs) - releases(prefs)
+                val allOwners = owners(prefs) - releases(prefs) - automaticReleases(prefs)
                 val allAliases = aliasesFor(allOwners)
                 considered.addAll(allOwners)
                 if (!invalidateEvidence(context, prefs, allAliases)) {
@@ -414,9 +583,9 @@ object FreezeFirewall {
             // a completed owner's cached evidence never creates new mutation authority.
             if (observations.values.any { "[UID_CHAIN_READBACK]" in it.error }) return@withLock emptySet<String>()
             val acquisition = FreezeFirewallPolicy.acquisitionCandidates(targets.frozen, pending(prefs), fresh)
-            val outsideOwners = owners(prefs) - targets.frozen - releases(prefs)
+            val outsideOwners = owners(prefs) - targets.frozen - releases(prefs) - automaticReleases(prefs)
             if (acquisition.isNotEmpty() && outsideOwners.isNotEmpty() && PerUidFirewall.chainEnabled(context) != true) {
-                val allOwners = owners(prefs) - releases(prefs)
+                val allOwners = owners(prefs) - releases(prefs) - automaticReleases(prefs)
                 invalidateEvidence(context, prefs, aliasesFor(allOwners))
                 considered.addAll(allOwners)
                 (allOwners + acquisition - targets.unknown).forEach {
@@ -428,7 +597,7 @@ object FreezeFirewall {
         }
         if (acquire.isNotEmpty()) {
             checked.addAll(acquire)
-            val applied = onTransition(context, acquire, true)
+            val applied = onTransition(context, acquire, true, requestedRevision)
             acquire.forEach { key ->
                 if (key in applied) errors[key] = applied.getValue(key) else errors.remove(key)
             }
@@ -440,7 +609,8 @@ object FreezeFirewall {
         val result = FirewallUtils.stateLock.withLock {
             val prefs = prefs(context)
             val remaining = tracked(context).intersect(considered)
-            val verified = fresh.intersect(owners(prefs)).intersect(verifiedKeys(context, prefs)) - releases(prefs)
+            val verified = fresh.intersect(owners(prefs)).intersect(verifiedKeys(context, prefs)) - releases(prefs) -
+                automaticCleanupTargets(prefs)
             ManualFirewallState.recordFreshVerification(prefs, boot(context), verified)
             FreezeFirewallReconcileResult(checked.size, verified.size, (remaining - verified).size,
                 (original - remaining).size, errors.filterKeys { it in remaining }.toMap())

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hail_fw_network_wifi_unavailable">Independent Wi-Fi rules are unavailable with this firewall engine. Use All networks or Metered networks.</string>
+    <string name="hail_fw_network_mobile_unavailable">Independent mobile-data rules are unavailable. Metered networks also includes Wi-Fi marked as metered.</string>
+    <string name="hail_fw_network_local_unavailable">Local combines LAN, localhost, router access and IP discovery for IPv4 and IPv6. This engine cannot isolate that complete scope. Android inter-app messages are outside network filtering.</string>
+    <string name="hail_fw_network_vpn_unavailable">Independent rules for an existing VPN are unavailable with this engine. Hail does not create a VPN connection.</string>
+</resources>

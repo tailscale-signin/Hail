@@ -11,6 +11,79 @@ class FreezeFirewallBootStateTest {
     private val pending = "freeze_firewall_pending"
     private val releases = "freeze_firewall_pending_releases_v2"
     private val verified = "freeze_firewall_verified_keys"
+    private val automaticReleases = "freeze_firewall_automatic_releases"
+
+    @Test fun automaticPreferenceDefaultsOnAndOffCommitsCleanupWithoutTouchingManualIntent() {
+        val prefs = MemoryPreferences(mapOf(
+            owners to setOf("automatic"), pending to setOf("not.applied"),
+            verified to setOf("automatic", "alias"),
+            MainActivity.KEY_ACTIVE_PACKAGES to setOf("automatic", "alias", "manual"),
+            MainActivity.KEY_SELECTED_APPS to setOf("manual"),
+            ManualFirewallState.KEY_INTENT to true
+        ))
+        assertTrue(FreezeFirewall.automaticEnabled(prefs))
+        assertTrue(FreezeFirewall.requestAutomaticState(prefs, false))
+        val transaction = prefs.committed.single()
+        assertEquals(false, transaction[FreezeFirewall.KEY_AUTOMATIC_ENABLED])
+        assertEquals(setOf("automatic"), transaction[owners])
+        assertEquals(setOf("automatic"), transaction[automaticReleases])
+        assertEquals(emptySet<String>(), transaction[pending])
+        assertEquals(emptySet<String>(), transaction[verified])
+        assertEquals(setOf("manual"), transaction[MainActivity.KEY_ACTIVE_PACKAGES])
+        assertEquals(setOf("manual"), transaction[MainActivity.KEY_SELECTED_APPS])
+        assertEquals(true, transaction[ManualFirewallState.KEY_INTENT])
+        val reopened = MemoryPreferences(transaction)
+        assertFalse(FreezeFirewall.automaticEnabled(reopened))
+        assertEquals(setOf("automatic"), reopened.getStringSet(automaticReleases, null))
+    }
+
+    @Test fun reenableKeepsEarlierCleanupButDoesNotCreateRulesOrAcquisitionDebt() {
+        val prefs = MemoryPreferences(mapOf(owners to setOf("automatic"), pending to setOf("not.applied")))
+        assertTrue(FreezeFirewall.requestAutomaticState(prefs, false))
+        assertTrue(FreezeFirewall.requestAutomaticState(prefs, true))
+        assertTrue(FreezeFirewall.automaticEnabled(prefs))
+        assertEquals(setOf("automatic"), prefs.getStringSet(automaticReleases, null))
+        assertEquals(emptySet<String>(), prefs.getStringSet(pending, null))
+        assertEquals(2L, prefs.getLong("freeze_firewall_automatic_revision", -1))
+    }
+
+    @Test fun failedAutomaticPreferenceCommitLeavesThePreviousRequestAndOwnershipIntact() {
+        val original = mapOf(owners to setOf("automatic"), pending to setOf("pending"))
+        val prefs = MemoryPreferences(original)
+        prefs.failNextCommit = true
+        assertFalse(FreezeFirewall.requestAutomaticState(prefs, false))
+        assertTrue(FreezeFirewall.automaticEnabled(prefs))
+        assertEquals(original, prefs.all)
+    }
+
+    @Test fun failedDiskWriteRestoresAndroidPreferencesMemoryBeforeReturningRejected() {
+        for (previous in listOf(null, true, false)) {
+            val original = mutableMapOf<String, Any?>(owners to setOf("automatic"),
+                pending to setOf("pending"), verified to setOf("automatic", "alias"),
+                "freeze_firewall_automatic_revision" to 4L,
+                MainActivity.KEY_ACTIVE_PACKAGES to setOf("automatic", "alias", "manual"),
+                ManualFirewallState.KEY_INTENT to true)
+            previous?.let { original[FreezeFirewall.KEY_AUTOMATIC_ENABLED] = it }
+            val prefs = MemoryPreferences(original)
+            prefs.failAfterMemoryWrite = true
+            assertFalse(FreezeFirewall.requestAutomaticState(prefs, !(previous ?: true)))
+            assertEquals(previous ?: true, FreezeFirewall.automaticEnabled(prefs))
+            assertEquals(original, prefs.all)
+            assertEquals("Only the previous accepted state reaches disk", original, prefs.committed.single())
+        }
+    }
+
+    @Test fun rebootAndImportedOffPreferencePreserveOnlyCleanupDebt() {
+        val prefs = MemoryPreferences(mapOf(FreezeFirewall.KEY_AUTOMATIC_ENABLED to false,
+            boot to 20, owners to setOf("automatic"), pending to setOf("old.acquisition"),
+            verified to setOf("automatic")))
+        assertTrue(FreezeFirewall.prepareBoot(prefs, 21))
+        assertEquals(setOf("automatic"), prefs.getStringSet(owners, null))
+        assertEquals(setOf("automatic"), prefs.getStringSet(automaticReleases, null))
+        assertEquals(emptySet<String>(), prefs.getStringSet(pending, null))
+        assertEquals(emptySet<String>(), prefs.getStringSet(verified, null))
+        assertFalse(FreezeFirewall.automaticEnabled(MemoryPreferences(prefs.all)))
+    }
 
     @Test fun rebootDebtAndBootInvalidationCommitTogetherBeforeLaterOperations() {
         val prefs = MemoryPreferences(mapOf(
@@ -70,6 +143,7 @@ class FreezeFirewallBootStateTest {
         private val values = initial.toMutableMap()
         val committed = mutableListOf<Map<String, Any?>>()
         var failNextCommit = false
+        var failAfterMemoryWrite = false
         override fun getAll(): MutableMap<String, *> = values.toMutableMap()
         override fun contains(key: String?): Boolean = values.containsKey(key)
         override fun getString(key: String?, defValue: String?): String? = values[key] as? String ?: defValue
@@ -102,6 +176,10 @@ class FreezeFirewallBootStateTest {
                 if (clear) values.clear()
                 removed.forEach(values::remove)
                 values.putAll(writes)
+                if (failAfterMemoryWrite) {
+                    failAfterMemoryWrite = false
+                    return false
+                }
                 committed.add(values.toMap())
                 return true
             }

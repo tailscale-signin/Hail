@@ -172,6 +172,18 @@ object PrivacyRuntime {
             if (enabled) PrivacyLockdownController.activate(context) else PrivacyLockdownController.release(context)
         }
     }
+    /** Application-owned completion; a screen may stop waiting without cancelling protection work. */
+    fun requestLockdownChange(context: Context, enabled: Boolean): Job {
+        val app = context.applicationContext
+        initialize(app)
+        lastRequested = enabled
+        val version = commandVersion.incrementAndGet()
+        return scope.launch {
+            perform(app, requestVersion = version) {
+                if (enabled) PrivacyLockdownController.activate(app) else PrivacyLockdownController.release(app)
+            }
+        }
+    }
     fun requestActivateLockdown(context: Context) {
         initialize(context); lastRequested = true; commands.trySend(Command(true, commandVersion.incrementAndGet()))
     }
@@ -250,6 +262,7 @@ object PrivacyRuntime {
         }
     }
     fun onSettingsRestored(context: Context) {
+        HailPrivacySettings.applyRecentsPrivacy(context)
         scope.launch {
             background?.resetObservation()
             screenOffJob?.cancel()

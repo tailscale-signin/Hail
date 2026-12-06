@@ -10,7 +10,7 @@
     <string name="hail_fw_foreground_protection_interrupted_details">Foreground protection was interrupted. Reconnect the backend to verify your app rules.\n\n%1$s</string>
     <string name="hail_fw_rule_screen_off">Screen off</string>
     <string name="hail_fw_rule_foreground_only">Foreground only</string>
-    <string name="hail_fw_rule_always">Always</string>
+    <string name="hail_fw_rule_always">Always on</string>
     <string name="hail_fw_rule_screen_off_description">Block %1$s while the screen is locked</string>
     <string name="hail_fw_rule_foreground_only_description">Allow %1$s only while in the foreground</string>
     <string name="hail_fw_rule_always_description">Always block %1$s</string>

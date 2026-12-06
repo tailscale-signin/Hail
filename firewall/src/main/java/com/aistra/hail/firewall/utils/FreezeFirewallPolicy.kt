@@ -4,10 +4,25 @@ package com.aistra.hail.firewall.utils
 internal object FreezeFirewallPolicy {
     data class ReconcileTargets(val frozen: Set<String>, val thawed: Set<String>, val unknown: Set<String>)
 
+    /** An Off request authorizes only cleanup, even when package state cannot be read. */
+    fun automaticCleanupTargets(automaticEnabled: Boolean, owners: Set<String>, pending: Set<String>,
+                                automaticReleases: Set<String>, explicitReleases: Set<String>): Set<String> =
+        (if (automaticEnabled) automaticReleases else owners + pending + automaticReleases) - explicitReleases
+
+    /** Events queued before a preference change cannot acquire a new automatic rule. */
+    fun mayAcquireAutomatic(automaticEnabled: Boolean, requestedRevision: Long, currentRevision: Long): Boolean =
+        automaticEnabled && requestedRevision == currentRevision
+
+    /** Pending manual intent survives a failed activation even before the legacy enabled flag is set. */
+    fun retainedManualTargets(effective: Set<String>, intent: Boolean, requested: Set<String>,
+                              pendingBlocks: Set<String>, pendingAllows: Set<String>): Set<String> =
+        (effective + (if (intent) requested + pendingBlocks else emptySet())) - pendingAllows
+
     /** Missing UID metadata is distinct from an intentional exclusion of a known protected UID. */
     fun eligibilityError(frozen: Boolean, uid: Int?, protectedAlias: Boolean, blockable: Boolean): String? = when {
-        protectedAlias || !blockable -> "This UID cannot be firewalled safely [UID_NOT_BLOCKABLE]"
+        protectedAlias -> "This UID cannot be firewalled safely [UID_NOT_BLOCKABLE]"
         frozen && uid == null -> "Could not resolve firewall UID [UID_UNRESOLVED]"
+        !blockable -> "This UID cannot be firewalled safely [UID_NOT_BLOCKABLE]"
         frozen && !AppIds.isImplicitlyBlockable(requireNotNull(uid)) ->
             "System UID is excluded from automatic freeze blocking [UID_NOT_BLOCKABLE]"
         else -> null
@@ -32,8 +47,9 @@ internal object FreezeFirewallPolicy {
         confirmedFrozen.intersect(pending) - freshlyVerified
 
     /** Kernel ownership expires at reboot; only a known boot transition creates replacement debt. */
-    fun rebootAcquisitions(previousBoot: Int, currentBoot: Int, owners: Set<String>, explicitReleases: Set<String>): Set<String> =
-        if (previousBoot >= 0 && currentBoot >= 0 && previousBoot != currentBoot) owners - explicitReleases
+    fun rebootAcquisitions(previousBoot: Int, currentBoot: Int, owners: Set<String>, explicitReleases: Set<String>,
+                           automaticEnabled: Boolean = true): Set<String> =
+        if (automaticEnabled && previousBoot >= 0 && currentBoot >= 0 && previousBoot != currentBoot) owners - explicitReleases
         else emptySet()
 
     fun retryKeys(owners: Set<String>, pending: Set<String>, verified: Set<String>): Set<String> =

@@ -401,21 +401,44 @@ object FirewallUtils {
         scopeResult(context, prefs, key, scope).success
 
     suspend fun scopeResult(context: Context, prefs: SharedPreferences, key: String, scope: String?): FirewallOperationReceipt =
+        scopesResult(context, prefs, listOf(key), scope)
+
+    /** One scope transaction and one batch of UID operations for all selected apps. */
+    suspend fun scopesResult(context: Context, prefs: SharedPreferences, keys: Collection<String>, scope: String?): FirewallOperationReceipt =
         performOperation(context, prefs, FirewallOperationKind.SCOPE) { errors ->
-            val protected = automaticProtectedKeys(context, prefs)
-            if (key in protected) {
-                errors[key] = "Automatic freeze protection owns this rule"
+            if (scope != null && scope != MainActivity.KEY_MOBILE_ONLY_APPS) {
+                errors["_scope"] = "Independent network scope is unavailable [UID_CAPABILITY_UNAVAILABLE]"
                 return@performOperation false
             }
-            val affected = (loadActivePackages(prefs) + ManualFirewallState.requestedKeys(prefs) +
-                ManualFirewallState.pendingBlocks(prefs)).filter { AppKey.packageOf(it) == AppKey.packageOf(key) }.toSet()
+            if (scope == MainActivity.KEY_MOBILE_ONLY_APPS && !PerUidFirewall.supportsMobileOnly(context)) {
+                errors["_scope"] = "Metered-network rules require Android 13 [UID_CAPABILITY_UNAVAILABLE]"
+                return@performOperation false
+            }
+            val perCopy = MultiUserApps.isEnabled(context)
+            val selectedKeys = keys.mapTo(linkedSetOf()) {
+                if (perCopy) AppKey.normalize(it) else AppKey.packageOf(it)
+            }
+            if (selectedKeys.isEmpty()) return@performOperation true
+            fun selected(key: String): Boolean =
+                (if (perCopy) AppKey.normalize(key) else AppKey.packageOf(key)) in selectedKeys
+            val protected = automaticProtectedKeys(context, prefs)
+            val protectedSelection = protected.filter(::selected)
+            if (protectedSelection.isNotEmpty()) {
+                protectedSelection.forEach { errors[it] = "Automatic protection owns this rule" }
+                return@performOperation false
+            }
+            // An explicit Off admitted while this operation was queued must not acquire
+            // replacement denies. The saved scope may still change for the next enable.
+            val affected = FirewallScopePolicy.migrationTargets(ManualFirewallState.intent(prefs),
+                ManualFirewallState.requestedKeys(prefs), ManualFirewallState.pendingBlocks(prefs),
+                ManualFirewallState.pendingAllows(prefs)).filter(::selected).toSet()
             if (affected.any { it in protected }) {
-                errors[key] = "Automatic freeze protection owns this scope"
+                affected.filter { it in protected }.forEach { errors[it] = "Automatic protection owns this scope" }
                 return@performOperation false
             }
             if (affected.isNotEmpty() && !scopeChangeIsIsolated(context, prefs, affected, errors)) return@performOperation false
             ManualFirewallState.recordBoot(context, prefs)
-            ManualFirewallState.recordScopeRequest(prefs, key, scope, affected)
+            ManualFirewallState.recordScopeRequests(prefs, selectedKeys, scope, affected)
             if (affected.isEmpty()) return@performOperation true
             ManualFirewallState.requestChain(prefs, true)
             if (!requireReady(context, errors)) return@performOperation false
@@ -612,7 +635,10 @@ object FirewallUtils {
         targets: Set<String>, errors: MutableMap<String, String>): Set<String> {
         val scoped = targets.intersect(ManualFirewallState.pendingScopes(prefs))
         val protected = if (scoped.isEmpty()) emptySet() else automaticProtectedKeys(context, prefs)
-        val isolated = scoped.filterTo(linkedSetOf()) { key -> scopeChangeIsIsolated(context, prefs, setOf(key), errors) }
+        // A batch can deliberately migrate all selected aliases of a shared UID.
+        // Splitting this admission into singleton checks would reject each sibling.
+        // If any target cannot be admitted, retain the entire scoped batch for recovery.
+        val isolated = if (scoped.isEmpty() || scopeChangeIsIsolated(context, prefs, scoped, errors)) scoped else emptySet()
         val clearTargets = (isolated - protected).toList()
         scoped.intersect(protected).forEach { errors[it] = "Automatic freeze protection owns this scope" }
         val cleared = executor.execBatch(FirewallCommands.unblockAll(clearTargets))
