@@ -24,6 +24,7 @@ import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.services.AppMonitorService
 import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
@@ -229,13 +230,13 @@ class FirewallSettingsActivity : BaseActivity() {
     private fun commitFirewallMode(oldMode: FirewallMode, newMode: FirewallMode) {
         sharedPreferences.edit().putString(MainActivity.KEY_FIREWALL_MODE, newMode.name).apply()
         setResult(RESULT_OK)
-        if (FirewallUtils.loadFirewallEnabled(sharedPreferences)) {
+        if (ManualFirewallState.intent(sharedPreferences) && FirewallUtils.loadFirewallEnabled(sharedPreferences)) {
             setModeBusy(true)
             CoroutineScope(Dispatchers.IO).launch {
-                val ok = FirewallUtils.toggle(applicationContext, sharedPreferences, true)
+                val ok = FirewallUtils.toggle(applicationContext, sharedPreferences, true, onlyIfRequested = true)
                 if (!ok) {
                     sharedPreferences.edit().putString(MainActivity.KEY_FIREWALL_MODE, oldMode.name).apply()
-                    FirewallUtils.toggle(applicationContext, sharedPreferences, true)
+                    FirewallUtils.toggle(applicationContext, sharedPreferences, true, onlyIfRequested = true)
                 }
                 withContext(Dispatchers.Main) {
                     if (isDestroyed) return@withContext

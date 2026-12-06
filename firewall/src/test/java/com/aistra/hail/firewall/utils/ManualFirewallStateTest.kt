@@ -281,9 +281,10 @@ class ManualFirewallStateTest {
         assertEquals(FirewallDiagnosticHistory(false, null), ManualFirewallState.diagnosticHistory(prefs, 13, 1_250))
     }
 
-    private class MemoryPreferences : SharedPreferences {
+    internal class MemoryPreferences : SharedPreferences {
         private val values = linkedMapOf<String, Any?>()
         val committed = mutableListOf<Map<String, Any?>>()
+        var failNextCommits = 0
         override fun getAll(): MutableMap<String, *> = values.toMutableMap()
         override fun contains(key: String?): Boolean = values.containsKey(key)
         override fun getString(key: String?, defValue: String?): String? = values[key] as? String ?: defValue
@@ -313,6 +314,10 @@ class ManualFirewallStateTest {
                 removed.forEach(values::remove)
                 values.putAll(writes)
                 committed.add(values.toMap())
+                if (failNextCommits > 0) {
+                    failNextCommits--
+                    return false
+                }
                 return true
             }
             override fun apply() { commit() }

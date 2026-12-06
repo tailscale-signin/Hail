@@ -295,9 +295,12 @@ class SettingsActivity : BaseActivity() {
     }
 
     private suspend fun performBestEffortFirewallCleanup(): Boolean {
-        if (!FirewallUtils.loadFirewallEnabled(sharedPreferences) && FirewallUtils.loadActivePackages(sharedPreferences).isEmpty() &&
+        // A queued On may not have written verified state yet. Submit the explicit stop
+        // through the same coordinator before reset/import can clear its pending command.
+        if (!FirewallOperations.state.value.busy && !FirewallOperations.hasPendingControls(this) &&
+            !FirewallUtils.loadFirewallEnabled(sharedPreferences) && FirewallUtils.loadActivePackages(sharedPreferences).isEmpty() &&
             !PerUidFirewall.hasRecoveryState(this)) return true
-        return FirewallUtils.toggle(this, sharedPreferences, false)
+        return FirewallOperations.toggle(applicationContext, false).await().success
     }
 
     private fun firewallPreferenceFiles(): Set<String> =

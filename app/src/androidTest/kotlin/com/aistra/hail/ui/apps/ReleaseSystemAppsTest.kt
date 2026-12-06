@@ -12,6 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.aistra.hail.R
@@ -101,8 +102,7 @@ class ReleaseSystemAppsTest {
         await(res("nav_settings")).click()
         await(text(R.string.working_mode)).click()
         await(text(R.string.mode_shizuku_disable)).click()
-        device.wait(Until.findObject(By.pkg("moe.shizuku.privileged.api")
-            .text(Pattern.compile("Allow all the time", Pattern.CASE_INSENSITIVE))), 4_000)?.click()
+        allowShizukuIfRequested()
         await(By.textStartsWith(context.getString(R.string.mode_shizuku_disable)))
         await(res("nav_apps")).click()
         if (systemApps) {
@@ -119,6 +119,27 @@ class ReleaseSystemAppsTest {
             assertTrue(device.wait(Until.hasObject(res("app_star").checked(true)), 5_000))
         }
         device.findObject(By.desc(context.getString(androidx.appcompat.R.string.abc_toolbar_collapse_description)))?.click()
+    }
+
+    private fun allowShizukuIfRequested() {
+        val selector = By.pkg("moe.shizuku.privileged.api")
+            .text(Pattern.compile("Allow all the time", Pattern.CASE_INSENSITIVE))
+        val deadline = SystemClock.elapsedRealtime() + 4_000
+        var staleNodes = 0
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val button = device.wait(Until.findObject(selector), (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1))
+                ?: return // This release UID may already have permission.
+            try {
+                button.click()
+                return
+            } catch (_: StaleObjectException) {
+                // Shizuku can replace its permission window between discovery and the click.
+                // Reacquire only that button; release actions below still prove real authorization.
+                if (++staleNodes == 3) throw AssertionError(uiFailure("Shizuku permission button did not settle"))
+                SystemClock.sleep(50)
+            }
+        }
+        throw AssertionError(uiFailure("Shizuku permission button became stale until the deadline"))
     }
 
     private fun settingsAction(id: Int): AccessibilityNodeInfo? {

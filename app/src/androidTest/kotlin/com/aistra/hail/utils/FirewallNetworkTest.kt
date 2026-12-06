@@ -34,8 +34,12 @@ import com.aistra.hail.firewall.shizuku.ShizukuSnapshotRuleReader
 import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import com.aistra.hail.firewall.services.ForegroundDetectionService
 import com.aistra.hail.firewall.services.ScreenLockMonitorService
+import com.aistra.hail.firewall.profiles.ProfileActivator
+import com.aistra.hail.firewall.profiles.ProfilesStore
+import com.aistra.hail.firewall.receivers.ProfileControlReceiver
 import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.utils.FirewallControlTrace
+import com.aistra.hail.firewall.utils.FirewallOperationKind
 import com.aistra.hail.firewall.utils.FirewallOperationReceipt
 import com.aistra.hail.firewall.ui.MainActivity as FirewallSettings
 import com.aistra.hail.firewall.utils.FirewallUtils
@@ -90,6 +94,26 @@ class FirewallNetworkTest {
             assertEquals(FirewallProtectionState.PARTIAL, receipt.protection)
             assertTrue(receipt.diagnosticSummary().startsWith("Hail firewall diagnostic v2\n"))
             assertFalse("The summary exposes counts rather than package identities", receipt.diagnosticSummary().contains(missing))
+
+            // An independent automatic rule keeps the chain active. Stopping the partial
+            // manual request must cancel the never-applied missing target, while restoring
+            // the journaled manual rule and preserving the automatic owner's live deny.
+            AppManager.changeFrozen(listOf(control), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+            try {
+                assertTrue(control in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+                val stopped = FirewallUtils.toggleResult(context, prefs, false)
+                assertTrue(stopped.diagnosticSummary(), stopped.success && stopped.errors.isEmpty())
+                assertFalse(ManualFirewallState.intent(prefs))
+                assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+                assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+                assertTrue(control in FreezeFirewall.owners(context))
+            } finally {
+                AppManager.changeFrozen(listOf(control), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                FreezeFirewall.disableExplicitly(context, control)
+            }
         }
     }
 
@@ -300,8 +324,10 @@ class FirewallNetworkTest {
                 // A stale verified-enable marker must not decide the direction of a user tap.
                 prefs.edit().putBoolean(FirewallSettings.KEY_FIREWALL_ENABLED, false)
                     .remove(FirewallSettings.KEY_FIREWALL_SAVED_ELAPSED).commit()
-                ManualFirewallState.recordIntent(prefs, false)
+                ManualFirewallState.recordIntent(prefs, true)
                 accepted = FirewallOperations.control(context, FirewallControlTrace.Source.QUICK_SETTINGS)
+                assertFalse("The OFF request is durable before the busy rule lock becomes available",
+                    ManualFirewallState.intent(prefs))
                 val observer = launch(start = CoroutineStart.UNDISPATCHED) { accepted.await() }
                 observer.cancel() // The tile service may disappear while its accepted action is waiting.
                 waitFor("The accepted control reaches the shared operation lock") {
@@ -309,18 +335,21 @@ class FirewallNetworkTest {
                     (0 until trace.length()).any { trace.getJSONObject(it).optString("phase") == "STARTED" }
                 }
                 assertTrue(accepted.isActive)
-                // A newer caller changes canonical intent while the inverse is queued.
-                // The public atomic path must read this value after obtaining stateLock.
+                // An older operation may finish writing its raw intent after admission.
+                // The newer accepted OFF must continue to override that stale write.
                 ManualFirewallState.recordIntent(prefs, true)
+                assertFalse(ManualFirewallState.intent(prefs))
             }
             val stopped = accepted.await()
             assertTrue(stopped.diagnosticSummary(), stopped.success && stopped.errors.isEmpty())
             assertFalse(stopped.manualIntent)
             assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
             val first = FirewallOperations.control(context, FirewallControlTrace.Source.QUICK_SETTINGS)
+            assertTrue(ManualFirewallState.intent(prefs))
             val second = FirewallOperations.control(context, FirewallControlTrace.Source.QUICK_SETTINGS)
-            assertTrue(first.await().manualIntent)
-            assertFalse(second.await().manualIntent)
+            assertFalse(ManualFirewallState.intent(prefs))
+            assertEquals(FirewallOperationKind.ENABLE, first.await().operation)
+            assertEquals(FirewallOperationKind.DISABLE, second.await().operation)
             assertFalse(ManualFirewallState.intent(prefs))
             assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
             assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
@@ -492,6 +521,123 @@ class FirewallNetworkTest {
         }
     }
 
+    @Test fun profileTileCanEnableWithoutLettingAutomationUndoStop() = runBlocking {
+        fixtureSession {
+            prefs.edit().putBoolean(FirewallSettings.KEY_TILE_COLLAPSE_SHADE, false)
+                .putBoolean(FirewallSettings.KEY_AUTO_ENABLE_ON_PROFILE_ACTIVATE, true).commit()
+            val profile = ProfilesStore.create(context, "Tile fixture", setOf(target),
+                FirewallMode.ADAPTIVE.name, "{}", false)
+            assertFalse(ManualFirewallState.intent(prefs))
+
+            // Use the real profile tile activation path and its durable control queue.
+            ProfileActivator.activateFromTile(context, profile)
+            waitFor("An explicit profile tile action can enable a previously stopped firewall") {
+                ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs) &&
+                    PerUidFirewall.readRule(context, targetUid, 9) == 2
+            }
+            assertEquals(profile.id, ProfilesStore.activeProfileId(context))
+            val stopped = FirewallOperations.toggle(context, false).await()
+            assertTrue(stopped.diagnosticSummary(), stopped.success)
+            assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+
+            // Profile loading must stay in the command admitted at the gesture. If it
+            // later submits a fresh On after asynchronous loading, it can overtake Off.
+            val queuedProfile = ProfilesStore.create(context, "Queued tile fixture", setOf(control),
+                FirewallMode.ADAPTIVE.name, "{}", false)
+            data class ProfileCompletion(val event: FirewallControlTrace.Event,
+                val profileId: String?, val selected: Set<String>)
+            val completions = java.util.concurrent.CopyOnWriteArrayList<ProfileCompletion>()
+            val previousListener = FirewallControlTrace.listener
+            FirewallControlTrace.listener = { event ->
+                if (event.phase == FirewallControlTrace.Phase.COMPLETED) {
+                    completions.add(ProfileCompletion(event, ProfilesStore.activeProfileId(context),
+                        prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()).orEmpty().toSet()))
+                }
+                previousListener?.invoke(event)
+            }
+            try {
+                var profileRequestId = 0L
+                var stopRequestId = 0L
+                lateinit var stopAfterProfile: Deferred<FirewallOperationReceipt>
+                FirewallUtils.stateLock.withLock {
+                    ProfileActivator.activateFromTile(context, queuedProfile)
+                    assertTrue("The profile On is admitted before waiting for the rule lock", ManualFirewallState.intent(prefs))
+                    assertTrue(FirewallOperations.hasPendingControls(context))
+                    assertEquals(queuedProfile.id, prefs.getString("manual_firewall_control_profile_id_v1", null))
+                    val savedProfile = com.aistra.hail.firewall.model.Profile.fromJson(org.json.JSONObject(
+                        requireNotNull(prefs.getString("manual_firewall_control_profile_json_v1", null))))
+                    assertEquals("The accepted profile snapshot survives pending-command recovery", queuedProfile, savedProfile)
+                    assertEquals("Profile selection changes only when its queued operation obtains the lock",
+                        profile.id, ProfilesStore.activeProfileId(context))
+                    assertEquals(setOf(target), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+                    profileRequestId = FirewallControlTrace.snapshot(prefs).let { trace ->
+                        (0 until trace.length()).map(trace::getJSONObject).last {
+                            it.getString("phase") == "QUEUED" && it.getString("source") == "QUICK_SETTINGS" &&
+                                it.getString("action") == "ENABLE"
+                        }.getLong("requestId")
+                    }
+
+                    stopAfterProfile = FirewallOperations.control(context, FirewallControlTrace.Source.NOTIFICATION, false)
+                    assertFalse("A later Off wins immediately, including while profile loading is blocked", ManualFirewallState.intent(prefs))
+                    assertTrue(FirewallOperations.hasPendingControls(context))
+                    assertFalse("A non-profile stop cannot replay the previous profile payload",
+                        prefs.contains("manual_firewall_control_profile_id_v1") ||
+                            prefs.contains("manual_firewall_control_profile_json_v1"))
+                    stopRequestId = FirewallControlTrace.snapshot(prefs).let { trace ->
+                        (0 until trace.length()).map(trace::getJSONObject).last {
+                            it.getString("phase") == "QUEUED" && it.getString("source") == "NOTIFICATION" &&
+                                it.getString("action") == "DISABLE"
+                        }.getLong("requestId")
+                    }
+                    assertTrue(profileRequestId < stopRequestId)
+                    assertTrue(stopAfterProfile.isActive)
+                }
+                val finalStop = stopAfterProfile.await()
+                assertTrue(finalStop.diagnosticSummary(), finalStop.success && finalStop.errors.isEmpty())
+                val appliedProfile = completions.single { it.event.requestId == profileRequestId }
+                val completedStop = completions.single { it.event.requestId == stopRequestId }
+                assertEquals(FirewallControlTrace.Action.ENABLE, appliedProfile.event.action)
+                assertEquals(FirewallControlTrace.Result.SUCCESS, appliedProfile.event.result)
+                assertEquals("The profile's selected UID was actually verified before the later cleanup", 1,
+                    appliedProfile.event.verified)
+                assertEquals(queuedProfile.id, appliedProfile.profileId)
+                assertEquals(setOf(control), appliedProfile.selected)
+                assertTrue("The original profile operation completes before the later Off",
+                    completions.indexOf(appliedProfile) < completions.indexOf(completedStop))
+                assertEquals(FirewallControlTrace.Action.DISABLE, completedStop.event.action)
+                assertFalse(ManualFirewallState.intent(prefs))
+                assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+                assertFalse(FirewallOperations.hasPendingControls(context))
+                assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+                assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+                assertEquals("Stopping networking preserves the accepted profile selection", queuedProfile.id,
+                    ProfilesStore.activeProfileId(context))
+                assertEquals(setOf(control), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+            } finally {
+                FirewallControlTrace.listener = previousListener
+            }
+
+            // Automatic profile activation may change the selection, but neither its
+            // force-enable field nor the saved preference can undo a later manual OFF.
+            prefs.edit().remove(ManualFirewallState.KEY_LAST_REPORT).commit()
+            context.sendBroadcast(Intent(context, ProfileControlReceiver::class.java).apply {
+                action = FirewallSettings.ACTION_PROFILE_CONTROL
+                putExtra(FirewallSettings.EXTRA_PROFILE_ID, profile.id)
+                putExtra(ProfileControlReceiver.EXTRA_FORCE_ENABLE, true)
+            })
+            waitFor("The automatic profile refresh has completed its guarded operation") {
+                prefs.contains(ManualFirewallState.KEY_LAST_REPORT)
+            }
+            assertFalse(ManualFirewallState.intent(prefs))
+            assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+            assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+            assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+            assertEquals(setOf(target), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+        }
+    }
+
     @Test fun freezingOwnsOnlyTheAutomaticRuleAndThawPreservesManualRules() = runBlocking {
         fixtureSession {
             suspend fun change(pkg: String, freeze: Boolean) {
@@ -580,6 +726,35 @@ class FirewallNetworkTest {
                 prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(control)).commit()
                 assertTrue(FirewallUtils.operationErrors().toString(), FirewallUtils.toggle(context, prefs, true))
                 assertTrue("Manual enable does not revoke freeze ownership", target in FreezeFirewall.owners(context))
+
+                // Stage the durable result of an unsuccessful manual stop: the requested
+                // state is OFF, but the old enabled flag/rule remain until cleanup succeeds.
+                // A permanent cleanup failure keeps background retries from racing this check.
+                FirewallUtils.stateLock.withLock {
+                    ManualFirewallState.recordRequest(prefs, emptySet(), setOf(control), intent = false, replace = true)
+                    ManualFirewallState.recordDynamicResults(prefs, emptySet(), setOf(control), emptySet(), emptySet(),
+                        mapOf(control to "[UID_RULE_CONFLICT] Staged cleanup failure"))
+                }
+                assertTrue(FirewallUtils.loadFirewallEnabled(prefs))
+                assertFalse(ManualFirewallState.intent(prefs))
+                assertEquals(setOf(control), ManualFirewallState.pendingAllows(prefs))
+                assertTrue("A delayed package event respects OFF even before cleanup finishes",
+                    FirewallUtils.refreshEnabled(context, prefs, control))
+                assertTrue(FirewallUtils.toggle(context, prefs, true, onlyIfRequested = true))
+                assertTrue(FirewallUtils.applyDelta(context, prefs, listOf(control), true, onlyIfRequested = true))
+                assertFalse("Automatic refresh must not restore manual intent", ManualFirewallState.intent(prefs))
+                assertTrue(ManualFirewallState.requestedKeys(prefs).isEmpty())
+                assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+                assertEquals("A stale refresh preserves outstanding cleanup", setOf(control), ManualFirewallState.pendingAllows(prefs))
+                assertTrue("A stale refresh preserves automatic ownership", target in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals("The manual rule still needs verified cleanup", 2, PerUidFirewall.readRule(context, controlUid, 9))
+                prefs.edit().putBoolean(FirewallSettings.KEY_AUTO_FIREWALL_NEW_APPS, true).commit()
+                assertFalse("New-app automation must not target a stopped manual policy",
+                    FirewallUtils.applyNewAppPolicy(context, target))
+                assertEquals(setOf(control), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+                prefs.edit().putBoolean(FirewallSettings.KEY_AUTO_FIREWALL_NEW_APPS, false).commit()
+
                 assertTrue(FirewallUtils.toggle(context, prefs, false))
                 // A queued package event from the earlier enabled manual policy must be a no-op.
                 assertTrue(FirewallUtils.refreshEnabled(context, prefs, control))
@@ -804,7 +979,10 @@ class FirewallNetworkTest {
                 if (!device.isScreenOn) device.wakeUp()
                 device.pressMenu()
                 context.stopService(Intent(context, ForegroundDetectionService::class.java))
-                FirewallUtils.toggle(context, prefs, false)
+                FirewallOperations.toggle(context, false).await()
+                waitFor("Accepted controls finish before fixture cleanup", 30_000) {
+                    !FirewallOperations.state.value.busy && !FirewallOperations.hasPendingControls(context)
+                }
                 PerUidFirewall.setChainEnabled(context, false)
                 // Only disposable fixture UIDs are touched by this simulated external writer.
                 for (pkg in listOf(target, control)) shell("cmd connectivity set-package-networking-enabled true $pkg")

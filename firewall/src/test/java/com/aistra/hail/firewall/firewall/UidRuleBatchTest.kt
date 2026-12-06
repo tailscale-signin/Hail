@@ -112,10 +112,57 @@ class UidRuleBatchTest {
         assertTrue(access.released.isEmpty())
     }
 
-    @Test fun unsupportedSystemTargetDoesNotPreventIndependentUserTarget() {
+    @Test fun explicitSystemApplicationRulesUseTheSameVerifiedReadWriteAndRestorePath() {
         val access = Access()
-        val result = SystemDaemon.applyUidRuleBatch(35, intArrayOf(9, 9), intArrayOf(1000, 10001), intArrayOf(0, 0), intArrayOf(2, 2), access)
-        assertTrue(result[0].startsWith("Error 9:1000 "))
+        val uids = intArrayOf(1000, 9999, 1001000, 1009999)
+        val chains = intArrayOf(9, 12, 9, 12)
+        assertArrayEquals(uids.indices.map { "OK ${chains[it]}:${uids[it]} 0" }.toTypedArray(),
+            SystemDaemon.readUidRuleBatch(36, chains, uids, access))
+        assertArrayEquals(uids.indices.map { "OK ${chains[it]}:${uids[it]} 2" }.toTypedArray(),
+            SystemDaemon.applyUidRuleBatch(36, chains, uids, IntArray(4), IntArray(4) { 2 }, access))
+        assertEquals(uids.indices.map { chains[it] to uids[it] }, access.writes)
+        assertEquals("Every explicit system UID needs preflight and post-write readback", 12, access.reads)
+        assertArrayEquals(uids.indices.map { "OK ${chains[it]}:${uids[it]} 0" }.toTypedArray(),
+            SystemDaemon.applyUidRuleBatch(36, chains, uids, IntArray(4) { 2 }, IntArray(4), access))
+        assertTrue(access.values.values.all { it == 0 })
+        assertEquals(20, access.reads)
+    }
+
+    @Test fun explicitSystemMeteredRulesStillRequireFreshSnapshotVerificationOnOlderAndroid() {
+        val access = Access()
+        assertEquals("OK 12:1000 2", SystemDaemon.applyUidRuleBatch(34, intArrayOf(12), intArrayOf(1000),
+            intArrayOf(0), intArrayOf(2), access).single())
+        assertEquals(2, access.snapshots)
+        assertEquals(0, access.reads)
+        assertEquals(listOf(12 to 1000), access.writes)
+    }
+
+    @Test fun explicitSystemUidConflictNeverOverwritesAnotherWriter() {
+        val access = Access().apply { values[9 to 1000] = 2 }
+        val result = SystemDaemon.applyUidRuleBatch(36, intArrayOf(9), intArrayOf(1000),
+            intArrayOf(0), intArrayOf(0), access).single()
+        assertTrue(result.contains("UID_RULE_CONFLICT"))
+        assertEquals(2, access.values[9 to 1000])
+        assertTrue(access.writes.isEmpty())
+        assertTrue(access.released.isEmpty())
+    }
+
+    @Test fun reservedUidsRemainUntouchedAcrossUsers() {
+        val access = Access()
+        val uids = intArrayOf(0, 999, 1000999, 2000000)
+        val result = SystemDaemon.applyUidRuleBatch(36, IntArray(4) { 9 }, uids,
+            IntArray(4), IntArray(4) { 2 }, access)
+        assertTrue(result.all { it.startsWith("Error ") && it.contains("UID_NOT_BLOCKABLE") })
+        assertEquals(0, access.reads)
+        assertEquals(0, access.snapshots)
+        assertTrue(access.writes.isEmpty())
+        assertTrue(access.released.isEmpty())
+    }
+
+    @Test fun reservedTargetDoesNotPreventIndependentUserTarget() {
+        val access = Access()
+        val result = SystemDaemon.applyUidRuleBatch(35, intArrayOf(9, 9), intArrayOf(999, 10001), intArrayOf(0, 0), intArrayOf(2, 2), access)
+        assertTrue(result[0].startsWith("Error 9:999 "))
         assertEquals("OK 9:10001 2", result[1])
         assertEquals(listOf(9 to 10001), access.writes)
     }

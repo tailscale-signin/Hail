@@ -32,8 +32,18 @@ object ManualFirewallState {
     private const val KEY_IN_FLIGHT = "manual_firewall_in_flight_v2"
     private const val KEY_CHAIN_IN_FLIGHT = "manual_firewall_chain_in_flight_v2"
 
-    fun intent(prefs: SharedPreferences): Boolean =
+    fun intent(prefs: SharedPreferences): Boolean = FirewallControlRequests.pending(prefs)?.enabled
+        ?: storedIntent(prefs)
+
+    private fun storedIntent(prefs: SharedPreferences): Boolean =
         prefs.getBoolean(KEY_INTENT, prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false))
+
+    /** A queued profile On authorizes its snapshot, not the selection left by preceding work. */
+    internal fun existingSelectionIntent(prefs: SharedPreferences): Boolean {
+        val request = FirewallControlRequests.pending(prefs)
+        return if (request?.profileId != null || request?.profileJson != null) storedIntent(prefs)
+        else request?.enabled ?: storedIntent(prefs)
+    }
     fun requestedKeys(prefs: SharedPreferences): Set<String> = keys(prefs, KEY_REQUESTED)
     fun verifiedKeys(prefs: SharedPreferences): Set<String> = keys(prefs, KEY_VERIFIED)
     fun pendingBlocks(prefs: SharedPreferences): Set<String> = keys(prefs, KEY_PENDING_BLOCKS)
@@ -225,6 +235,7 @@ object ManualFirewallState {
 
     /** A reboot invalidates evidence and must honor the existing automatic-start preferences. */
     fun initialize(context: Context, prefs: SharedPreferences, reboot: Boolean = false) {
+        FirewallControlRequests.prepareForBoot(context, prefs)
         prefs.edit().putBoolean(KEY_RECONCILING, false).apply()
         val interrupted = keys(prefs, KEY_IN_FLIGHT).intersect(pendingBlocks(prefs) + pendingAllows(prefs)) +
             if (prefs.getBoolean(KEY_CHAIN_IN_FLIGHT, false) && pendingChain(prefs).isNotEmpty()) setOf("_chain3") else emptySet()
@@ -239,7 +250,7 @@ object ManualFirewallState {
         if (!reboot && previous >= 0 && boot == previous) return
         if (!reboot && previous < 0) {
             // Legacy active packages mixed manual and automatic claims. None are fresh evidence.
-            val enabled = intent(prefs)
+            val enabled = existingSelectionIntent(prefs)
             val requested = migrationTargets(context, prefs)
             val automaticRetry = enabled && autoStartAllowed(context, prefs)
             check(prefs.edit().putInt(KEY_BOOT, boot).putBoolean(KEY_INTENT, enabled)
@@ -253,7 +264,7 @@ object ManualFirewallState {
             return
         }
         if (boot < 0 && !reboot) return
-        val resume = intent(prefs) && autoStartAllowed(context, prefs)
+        val resume = existingSelectionIntent(prefs) && autoStartAllowed(context, prefs)
         val requested = migrationTargets(context, prefs)
         check(prefs.edit().putInt(KEY_BOOT, boot).putBoolean(KEY_INTENT, resume)
             .putBoolean(MainActivity.KEY_FIREWALL_ENABLED, false).remove(MainActivity.KEY_FIREWALL_SAVED_ELAPSED)

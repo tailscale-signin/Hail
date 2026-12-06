@@ -141,11 +141,11 @@ object ProfilesStore {
     }
 
 
-    fun writeSelectionFromProfile(context: Context, profile: Profile) {
+    fun writeSelectionFromProfile(context: Context, profile: Profile, updateStoredProfile: Boolean = true) {
         val packages = profile.packages.filterTo(mutableSetOf()) {
             PerUidFirewall.isBlockableKey(context, it)
         }
-        if (packages != profile.packages) update(context, profile.copy(packages = packages))
+        if (updateStoredProfile && packages != profile.packages) update(context, profile.copy(packages = packages))
         prefs(context).edit().apply {
             putStringSet(MainActivity.KEY_SELECTED_APPS, packages)
             putInt(MainActivity.KEY_SELECTED_COUNT, packages.size)

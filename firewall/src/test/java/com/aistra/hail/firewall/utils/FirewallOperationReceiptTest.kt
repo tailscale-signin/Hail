@@ -63,6 +63,41 @@ class FirewallOperationReceiptTest {
         assertFalse(value.contains("ARBITRARY_SECRET"))
     }
 
+    @Test fun protectedUidAndLegacyHelperFailuresHaveActionableRedactedCategories() {
+        val legacyErrors = listOf(
+            "Hail's own UID cannot be firewalled",
+            "System UID is excluded from automatic whitelist blocking",
+            "UID shares Hail or its Shizuku backend",
+            "Can't set firewall rule for system app private.package with appId 999",
+            "Error: java.lang.IllegalArgumentException: Unsupported system UID"
+        )
+        legacyErrors.forEach { error ->
+            assertEquals(setOf("UID_NOT_BLOCKABLE"), FirewallFailureCategories.of(listOf(error)))
+        }
+        // Older freeze versions used this same message for both protected and unresolved UIDs.
+        assertEquals(setOf("UNCLASSIFIED"), FirewallFailureCategories.of(listOf("This UID cannot be firewalled safely")))
+        val value = receipt(mapOf(
+            "private.package" to "Unsupported system UID uid=1234 [SHIZUKU_HELPER_UPGRADE_REQUIRED]",
+            "private.protected" to "UID shares Hail [UID_NOT_BLOCKABLE]",
+            "private.unresolved" to "Could not resolve firewall UID [UID_UNRESOLVED]"
+        )).diagnosticSummary()
+        assertTrue(value.contains("SHIZUKU_HELPER_UPGRADE_REQUIRED"))
+        assertTrue(value.contains("UID_NOT_BLOCKABLE"))
+        assertTrue(value.contains("UID_UNRESOLVED"))
+        assertFalse(value.contains("UNCLASSIFIED"))
+        assertFalse(value.contains("private."))
+        assertFalse(value.contains("1234"))
+    }
+
+    @Test fun unverifiedSystemUidGroupRemainsTransientRatherThanProtected() {
+        val error = "System UID package group could not be verified"
+        assertEquals(setOf("PACKAGE_STATE_UNAVAILABLE"), FirewallFailureCategories.of(listOf(error)))
+        assertTrue(FirewallRetryPolicy.mayRetry(listOf(error)))
+        assertEquals(setOf("UID_UNRESOLVED"), FirewallFailureCategories.of(listOf("unresolved-uid")))
+        assertFalse(FirewallRetryPolicy.mayRetry(listOf("This UID cannot be firewalled safely [UID_NOT_BLOCKABLE]")))
+        assertFalse(FirewallRetryPolicy.mayRetry(listOf("Unsupported system UID [SHIZUKU_HELPER_UPGRADE_REQUIRED]")))
+    }
+
     @Test fun chainStillPendingCannotBeReportedAsSuccess() {
         val value = receipt().copy(success = true, pendingChain = true).diagnosticSummary()
         assertTrue(value.contains("Result: PARTIAL"))

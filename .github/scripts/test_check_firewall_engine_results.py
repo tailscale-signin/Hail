@@ -58,8 +58,8 @@ class FirewallEngineResultsTest(unittest.TestCase):
         physical = self.records(omit=CHECKER.CI_ONLY)
         self.assertFalse(self.verify(physical))
         self.assertTrue(self.verify(physical, "physical-device"))
-        self.assertEqual(8, len(CHECKER.EXPECTED))
-        self.assertEqual(7, len(CHECKER.PHYSICAL_EXPECTED))
+        self.assertEqual(9, len(CHECKER.EXPECTED))
+        self.assertEqual(8, len(CHECKER.PHYSICAL_EXPECTED))
 
     def test_physical_profile_still_requires_every_completion_once(self):
         required = CHECKER.PHYSICAL_EXPECTED[-1]
@@ -83,7 +83,7 @@ class FirewallEngineResultsTest(unittest.TestCase):
             self.assertTrue(CHECKER.check(log, root / "report", "physical-device"))
             evidence = json.loads((root / "report/engine-results.json").read_text())
             self.assertEqual("physical-device", evidence["suite"])
-            self.assertEqual(7, len(evidence["cases"]))
+            self.assertEqual(8, len(evidence["cases"]))
             self.assertEqual([{"class": CHECKER.CLASS, "method": CHECKER.CI_ONLY,
                               "reason": CHECKER.CI_ONLY_REASON}], evidence["notRunCases"])
             self.assertFalse(evidence["physicalNetworkTrafficValidated"])

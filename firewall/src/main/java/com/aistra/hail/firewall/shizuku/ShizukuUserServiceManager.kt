@@ -192,6 +192,9 @@ object ShizukuUserServiceManager {
     internal fun protocolVersion(helper: IShizuWallUserService): Int? =
         serviceVersion.takeIf { service?.asBinder() == helper.asBinder() }
 
+    internal fun describeUidReply(helper: IShizuWallUserService, uid: Int, reply: String): String =
+        HelperMigrationPolicy.describeUidReply(protocolVersion(helper), uid, reply)
+
     private fun alive(): IShizuWallUserService? =
         service?.takeIf { authorized() && runCatching { it.asBinder().pingBinder() }.getOrDefault(false) }
 

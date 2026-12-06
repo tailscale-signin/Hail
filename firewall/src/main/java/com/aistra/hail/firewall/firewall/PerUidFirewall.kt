@@ -18,7 +18,9 @@ import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.ShizukuPackageResolver
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -50,6 +52,8 @@ object PerUidFirewall {
     private val OK = RuleOutcome(true, "")
     private val UNRESOLVED = RuleOutcome(false, UNRESOLVED_UID_ERROR)
     private val mutationLock = Mutex()
+    private val diagnosticProbe = BoundedDiagnosticProbe<Pair<String, String>>(
+        CoroutineScope(SupervisorJob() + Dispatchers.IO), timeoutMillis = 400)
     internal suspend fun <T> withMutationLock(block: suspend () -> T): T = mutationLock.withLock { block() }
     @Volatile var lastError: String = ""
         private set
@@ -233,22 +237,32 @@ object PerUidFirewall {
         FirewallJournal(context).let { it.chainOwned || it.records.isNotEmpty() }
     }.getOrDefault(true)
 
-    /** False only proves that no Hail write was ever journaled for this package in this boot.
-     * It does not authorize clearing another writer's rule or a shared UID alias.
-     * Legacy rows without package identities remain unknown, even for an absent package.
+    /** Prove which unapplied requests can be cancelled without clearing any kernel rule.
+     * Read the journal once for the batch. Shared UIDs, historical package identities,
+     * legacy rows and unreadable stores must never be mistaken for absent ownership.
      */
-    suspend fun hasOwnedRuleForKey(context: Context, key: String): Boolean? = withContext(Dispatchers.IO) {
+    suspend fun unownedRequestKeys(context: Context, keys: Set<String>): Set<String> = withContext(Dispatchers.IO) {
+        if (keys.isEmpty()) return@withContext emptySet()
         mutationLock.withLock {
             try {
-                val records = FirewallJournal(context).records.values
-                when {
-                    records.any { record -> record.keys.any { AppKey.packageOf(it) == AppKey.packageOf(key) } } -> true
-                    records.any { it.keys.isEmpty() } -> null
-                    else -> false
+                val records = FirewallJournal(context).records
+                keys.filterTo(linkedSetOf()) { key ->
+                    var packageAbsent = false
+                    val uid = if (AppKey.isSecondary(key)) resolveUidChecked(context, key) else try {
+                        context.packageManager.getApplicationInfo(AppKey.packageOf(key),
+                            android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS or
+                                android.content.pm.PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS).uid
+                    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                        packageAbsent = true
+                        null
+                    } catch (cancelled: java.util.concurrent.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) { null }
+                    FirewallOwnership.hasOwnedRuleForKey(records, key, uid, packageAbsent) == false
                 }
             } catch (cancelled: java.util.concurrent.CancellationException) {
                 throw cancelled
-            } catch (_: Exception) { null }
+            } catch (_: Exception) { emptySet() }
         }
     }
 
@@ -298,25 +312,30 @@ object PerUidFirewall {
         }
     }
 
-    /** Best-effort read-only diagnostics; old live helpers remain available for safe recovery. */
-    suspend fun helperDiagnostics(context: Context): Pair<String, String> = withContext(Dispatchers.IO) {
-        try {
-            when (WorkingMode.of(context)) {
-                WorkingMode.SHIZUKU -> {
-                    val helper = ShizukuUserServiceManager.obtainForFirewall(context)
-                    val version = ShizukuUserServiceManager.protocolVersion(helper)?.toString() ?: "unknown"
-                    if (ShizukuUserServiceManager.supportsDiagnostics(helper))
-                        (helper.firewallCapabilities + " helperVersion=$version") to helper.firewallVerificationMetrics
-                    else "UNKNOWN helperVersion=$version retainedForRecovery=1 boundedReadback=unknown" to "UNKNOWN retained helper"
-                }
-                WorkingMode.ROOT, WorkingMode.LADB -> {
-                    val info = backendCommand(context, DaemonProtocol.INFO_COMMAND)
-                    if (DaemonProtocol.supportsDiagnostics(info))
-                        (backendCommand(context, "fw-capabilities") + " helperVersion=${info.trim().substringAfterLast(' ')}") to
-                            backendCommand(context, "fw-verification-metrics")
-                    else "UNKNOWN protocol=${info.trim()} retainedForRecovery=1 boundedReadback=unknown" to "UNKNOWN retained helper"
-                }
-                WorkingMode.VPN -> "NOT_APPLICABLE VPN" to "NOT_APPLICABLE VPN"
+    /** Optional telemetry never binds a helper or delays policy behind a serialized command stream. */
+    suspend fun helperDiagnostics(context: Context): Pair<String, String> {
+        val backend = WorkingMode.of(context)
+        if (backend == WorkingMode.VPN) return "NOT_APPLICABLE VPN" to "NOT_APPLICABLE VPN"
+        if (backend != WorkingMode.SHIZUKU) {
+            // ROOT/LADB share command locks with mutations. A detached timed-out read
+            // would still delay the next real operation; skip this optional telemetry.
+            return "UNKNOWN optional telemetry unavailable for ${backend.name}" to "UNKNOWN diagnostic read unavailable"
+        }
+        return try {
+            val sample = diagnosticProbe.sample {
+                // Peek only: optional diagnostics cannot trigger binding, helper
+                // migration, root startup, or lease restoration before the action.
+                val helper = ShizukuUserServiceManager.peek()
+                    ?: return@sample "UNKNOWN helper not bound" to "UNKNOWN diagnostic read unavailable"
+                val version = ShizukuUserServiceManager.protocolVersion(helper)?.toString() ?: "unknown"
+                if (ShizukuUserServiceManager.supportsDiagnostics(helper))
+                    (helper.firewallCapabilities + " helperVersion=$version") to helper.firewallVerificationMetrics
+                else "UNKNOWN helperVersion=$version retainedForRecovery=1 boundedReadback=unknown" to "UNKNOWN retained helper"
+            }
+            when (sample) {
+                is DiagnosticSample.Value -> sample.value
+                DiagnosticSample.Busy -> "UNKNOWN diagnostic read already pending" to "UNKNOWN diagnostic read unavailable"
+                DiagnosticSample.TimedOut -> "UNKNOWN diagnostic read timed out" to "UNKNOWN diagnostic read unavailable"
             }
         } catch (cancelled: java.util.concurrent.CancellationException) {
             throw cancelled
@@ -412,11 +431,16 @@ object PerUidFirewall {
                         command == "fw-snapshot" -> ShizukuShellExecutor().readFirewallSnapshot(service)
                         command == "fw-chain-get" -> service.firewallChainState
                         command.startsWith("fw-uid-get ") -> command.substringAfter(' ').split(':').let {
-                            service.getUidFirewallRule(it[0].toInt(), it[1].toInt())
+                            val uid = it[1].toInt()
+                            ShizukuUserServiceManager.describeUidReply(service, uid, service.getUidFirewallRule(it[0].toInt(), uid))
                         }
                         command.startsWith("fw-uid-get-batch ") -> command.substringAfter(' ').split(',').map { it.split(':') }.let { targets ->
                             service.getUidFirewallRules(targets.map { it[0].toInt() }.toIntArray(),
-                                targets.map { it[1].toInt() }.toIntArray()).joinToString(";")
+                                targets.map { it[1].toInt() }.toIntArray()).mapIndexed { index, reply ->
+                                targets.getOrNull(index)?.get(1)?.toInt()?.let { uid ->
+                                    ShizukuUserServiceManager.describeUidReply(service, uid, reply)
+                                } ?: reply
+                            }.joinToString(";")
                         }
                         command.startsWith("fw-package-uid ") -> command.substringAfter(' ').let {
                             service.resolvePackageUid(it.substringBefore(':').toInt(), it.substringAfter(':'))
@@ -545,24 +569,24 @@ object PerUidFirewall {
         val uid = resolveUidChecked(context, key) ?: return Prepared.Skipped(UNRESOLVED)
         if (rule == RULE_DENY) {
             if (uid == context.applicationInfo.uid) {
-                return Prepared.Skipped(RuleOutcome(false, "Hail's own UID cannot be firewalled"))
+                return Prepared.Skipped(RuleOutcome(false, "Hail's own UID cannot be firewalled [UID_NOT_BLOCKABLE]"))
             }
             val mode = FirewallMode.fromName(context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
                 .getString(MainActivity.KEY_FIREWALL_MODE, null))
             if (mode == FirewallMode.WHITELIST && !AppIds.isImplicitlyBlockable(uid)) {
-                return Prepared.Skipped(RuleOutcome(false, "System UID is excluded from automatic whitelist blocking"))
+                return Prepared.Skipped(RuleOutcome(false, "System UID is excluded from automatic whitelist blocking [UID_NOT_BLOCKABLE]"))
             }
             // A package name alone cannot establish that a shared UID is safe to block.
             // Validate aliases of the same UID that will receive this rule. Resolving the
             // package again adds a lookup and can refer to a different UID after reinstall.
             val aliases = foregroundGroup(context, uid).map { AppKey.packageOf(it) }
             if (AppIds.isSystemUid(uid) && (aliases.isEmpty() || AppKey.packageOf(key) !in aliases)) {
-                return Prepared.Skipped(RuleOutcome(false, "System UID package group could not be verified"))
+                return Prepared.Skipped(RuleOutcome(false, "System UID package group could not be verified [PACKAGE_STATE_UNAVAILABLE]"))
             }
             if ((aliases + AppKey.packageOf(key)).any {
                     it == context.packageName || ShizukuPackageResolver.isShizukuPackage(context, it)
                 }) {
-                return Prepared.Skipped(RuleOutcome(false, "UID shares Hail or its Shizuku backend"))
+                return Prepared.Skipped(RuleOutcome(false, "UID shares Hail or its Shizuku backend [UID_NOT_BLOCKABLE]"))
             }
         }
         if (AppIds.isBlockable(uid)) return Prepared.Applicable(key, chains.map { UidRule(uid, rule, it) })
@@ -578,7 +602,7 @@ object PerUidFirewall {
     }
 
     private fun systemAppError(key: String, uid: Int): String =
-        "Can't set firewall rule for system app $key with appId ${AppIds.appIdOf(uid)}"
+        "Can't set firewall rule for system app $key with appId ${AppIds.appIdOf(uid)} [UID_NOT_BLOCKABLE]"
 
     private data class ForegroundLease(val task: String, val expiresAt: Long)
 
@@ -637,7 +661,10 @@ object PerUidFirewall {
                 for (chunk in rules.chunked(MAX_RULE_BATCH)) {
                     val reply = try {
                         service.setUidFirewallRulesChecked(chunk.map { it.chain }.toIntArray(), chunk.map { it.uid }.toIntArray(),
-                            chunk.map { checkNotNull(it.expected) }.toIntArray(), chunk.map { it.rule }.toIntArray()).joinToString(";")
+                            chunk.map { checkNotNull(it.expected) }.toIntArray(), chunk.map { it.rule }.toIntArray())
+                            .mapIndexed { index, reply -> chunk.getOrNull(index)?.let {
+                                ShizukuUserServiceManager.describeUidReply(service, it.uid, reply)
+                            } ?: reply }.joinToString(";")
                     } catch (failure: Exception) {
                         repeat(rules.size - results.size) {
                             results += RuleOutcome(false, "Shizuku mutation reply unavailable; verify state before retrying [SHIZUKU_REPLY_UNCERTAIN]: ${failureText(failure)}")

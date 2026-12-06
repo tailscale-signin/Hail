@@ -157,6 +157,9 @@
     <string name="hail_fw_control_on">Manual firewall on</string>
     <string name="hail_fw_control_off">Manual firewall off</string>
     <string name="hail_fw_control_updating">Updating firewall…</string>
+    <string name="hail_fw_control_notification_channel_name">Firewall changes</string>
+    <string name="hail_fw_control_notification_channel_description">Progress while a requested firewall change is running</string>
+    <string name="hail_fw_control_notification_progress">Applying your firewall settings</string>
     <string name="hail_fw_control_partial">Manual firewall partly verified</string>
     <string name="hail_fw_control_recovering">Checking manual firewall</string>
     <string name="hail_fw_control_failed">Manual firewall needs attention</string>

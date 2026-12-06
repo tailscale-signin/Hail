@@ -518,6 +518,11 @@ public class SystemDaemon {
     public static void applyForegroundLease(Object service, Method setter, int chain, int uid,
             String expectedTask, long expiresAt) throws Exception {
         synchronized (RULE_LOCK) {
+            // Explicit rules may address system application UIDs. Temporary foreground
+            // access remains an implicit policy and must never relax that shared UID.
+            if (uid < 0 || uid % 100000 < 10000) {
+                throw new IllegalArgumentException("System UIDs cannot receive foreground leases [UID_NOT_BLOCKABLE]");
+            }
             validateRule(chain, uid, 0);
             long now = android.os.SystemClock.elapsedRealtime();
             if (expiresAt <= now || expiresAt - now > FOREGROUND_LEASE_MS) {
@@ -551,8 +556,8 @@ public class SystemDaemon {
     private static void validateRule(int chain, int uid, int rule) {
         requireFirewallPlatform();
         if ((chain != FIREWALL_CHAIN_OEM_DENY_3 && chain != FIREWALL_CHAIN_METERED_DENY_ADMIN)
-                || uid < 0 || uid % 100000 < 10000 || (rule != 0 && rule != FIREWALL_RULE_DENY)) {
-            throw new IllegalArgumentException("Unsupported chain, system UID, or firewall rule");
+                || uid < 0 || uid % 100000 < 1000 || (rule != 0 && rule != FIREWALL_RULE_DENY)) {
+            throw new IllegalArgumentException("Unsupported chain, reserved UID, or firewall rule [UID_NOT_BLOCKABLE]");
         }
     }
 
@@ -1453,7 +1458,9 @@ public class SystemDaemon {
             if (!requested[i]) continue;
             result.attempts[i]++;
             try {
-                if (uids[i] % 100000 < 10000) throw new IllegalArgumentException("Unsupported system UID");
+                if (uids[i] % 100000 < 1000) {
+                    throw new IllegalArgumentException("Reserved UID cannot be firewalled [UID_NOT_BLOCKABLE]");
+                }
                 if (chains[i] == FIREWALL_CHAIN_METERED_DENY_ADMIN && sdk < 35) {
                     if (!snapshotRead) {
                         snapshotRead = true;

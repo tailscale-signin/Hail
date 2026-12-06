@@ -11,6 +11,7 @@ EXPECTED = (
     "partialActivationPreservesSelectionAndPendingRequests",
     "reconciliationCompletesPendingChangesAndPreservesOtherRules",
     "foregroundWatcherRestartsAfterItsStreamStops",
+    "profileTileCanEnableWithoutLettingAutomationUndoStop",
     "freezingOwnsOnlyTheAutomaticRuleAndThawPreservesManualRules",
     "focusTrackerWritesUpdateManualVerificationLedger",
     "automaticReconcileInvalidatesExternallyClearedRule",

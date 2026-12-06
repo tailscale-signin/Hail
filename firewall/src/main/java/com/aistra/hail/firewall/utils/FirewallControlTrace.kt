@@ -45,7 +45,7 @@ object FirewallControlTrace {
             val now = SystemClock.elapsedRealtime()
             record(context, initial.copy(phase = phase, atElapsedMs = now,
                 durationMs = (now - initial.atElapsedMs).coerceAtLeast(0),
-                requestedEnabled = receipt?.manualIntent ?: initial.requestedEnabled,
+                requestedEnabled = initial.requestedEnabled,
                 manualIntent = receipt?.manualIntent, result = result, protection = receipt?.protection,
                 verified = receipt?.verifiedCount ?: 0, pending = receipt?.pendingCount ?: 0,
                 automaticProtection = receipt?.automaticProtection,
@@ -55,12 +55,13 @@ object FirewallControlTrace {
         }
     }
 
-    fun begin(context: Context, source: Source, enabled: Boolean?): Request {
+    fun begin(context: Context, source: Source, enabled: Boolean?, requestedEnabled: Boolean? = enabled,
+        requestId: Long? = null): Request {
         val app = context.applicationContext
-        val event = Event(sequence.updateAndGet { previous -> maxOf(previous + 1, SystemClock.elapsedRealtimeNanos()) },
+        val event = Event(requestId ?: sequence.updateAndGet { previous -> maxOf(previous + 1, SystemClock.elapsedRealtimeNanos()) },
             source, when (enabled) { true -> Action.ENABLE; false -> Action.DISABLE; null -> Action.TOGGLE },
             Phase.QUEUED, runCatching { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1) }.getOrDefault(-1),
-            SystemClock.elapsedRealtime(), 0, enabled)
+            SystemClock.elapsedRealtime(), 0, requestedEnabled)
         record(app, event)
         return Request(app, event)
     }

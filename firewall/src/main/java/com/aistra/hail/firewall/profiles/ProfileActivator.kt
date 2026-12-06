@@ -1,11 +1,11 @@
 package com.aistra.hail.firewall.profiles
 
 import android.content.Context
-import android.content.Intent
 import com.aistra.hail.firewall.model.Profile
-import com.aistra.hail.firewall.receivers.ProfileControlReceiver
 import com.aistra.hail.firewall.shell.ShellExecutorProvider
+import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.utils.FirewallControlTrace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,14 +16,7 @@ object ProfileActivator {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun activateAndEnable(context: Context, profile: Profile) {
-        val appContext = context.applicationContext
-        val intent = Intent(appContext, ProfileControlReceiver::class.java).apply {
-            action = MainActivity.ACTION_PROFILE_CONTROL
-            putExtra(MainActivity.EXTRA_PROFILE_ID, profile.id)
-            putExtra(ProfileControlReceiver.EXTRA_FORCE_ENABLE, true)
-            addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES or Intent.FLAG_RECEIVER_FOREGROUND)
-        }
-        appContext.sendBroadcast(intent)
+        FirewallOperations.activateProfile(context.applicationContext, profile, FirewallControlTrace.Source.WIDGET)
     }
 
     fun activateFromTile(context: Context, profile: Profile) {
@@ -32,7 +25,7 @@ object ProfileActivator {
             .getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
             .getBoolean(MainActivity.KEY_TILE_COLLAPSE_SHADE, true)
 
-        activateAndEnable(appContext, profile)
+        FirewallOperations.activateProfile(appContext, profile, FirewallControlTrace.Source.QUICK_SETTINGS)
 
         if (collapseShade) {
             scope.launch {
