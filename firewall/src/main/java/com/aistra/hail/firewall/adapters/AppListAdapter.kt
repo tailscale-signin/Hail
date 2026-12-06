@@ -36,6 +36,8 @@ import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.utils.AppIds
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.UiUtils
+import com.aistra.hail.firewall.trackers.TrackerScanner
+import com.aistra.hail.firewall.trackers.ui.TrackerPresentation
 
 class AppInfoDiffCallback : DiffUtil.ItemCallback<AppInfo>() {
     override fun areItemsTheSame(oldItem: AppInfo, newItem: AppInfo): Boolean {
@@ -55,7 +57,9 @@ class AppListAdapter(
     private val onAppModeClick: (AppInfo, Int) -> Unit = { app, mode -> onAppClick(app.copy(appFirewallMode = mode)) },
     private val onNetworkClick: (AppInfo, NetworkScope, Boolean) -> Unit = { _, _, _ -> },
     private val onScopeClick: (AppInfo, Boolean) -> Unit = { _, _ -> },
-    private val onExpansionChanged: (Set<String>) -> Unit = {}
+    private val onExpansionChanged: (Set<String>) -> Unit = {},
+    private val onTrackerClick: (AppInfo) -> Unit = {},
+    private val onTrackerVisible: (AppInfo) -> Unit = {}
 ) : ListAdapter<AppInfo, AppListAdapter.AppViewHolder>(AppInfoDiffCallback()) {
 
     private val iconCache = object : LruCache<String, Bitmap>(
@@ -70,6 +74,18 @@ class AppListAdapter(
     private var policyEditingEnabled: Boolean = true
     private var currentMode: FirewallMode = FirewallMode.DEFAULT
     private val expanded = linkedSetOf<String>()
+    private var trackerResults: Map<String, TrackerScanner.ScanResult> = emptyMap()
+
+    /** Scan completions change only the privacy line, leaving rule controls and icons alone. */
+    fun setTrackerResults(results: Map<String, TrackerScanner.ScanResult>) {
+        val previous = trackerResults
+        trackerResults = results
+        currentList.forEachIndexed { index, app ->
+            if (previous[app.key] != results[app.key]) notifyItemChanged(index, TRACKER_PAYLOAD)
+        }
+    }
+
+    fun refreshTrackerLabels() = notifyItemRangeChanged(0, itemCount, TRACKER_PAYLOAD)
 
     fun expandedKeys(): Set<String> = expanded.toSet()
 
@@ -146,6 +162,7 @@ class AppListAdapter(
         val appIcon: ImageView = itemView.findViewById(R.id.hail_fw_appIcon)
         val appName: TextView = itemView.findViewById(R.id.hail_fw_appName)
         val packageName: TextView = itemView.findViewById(R.id.hail_fw_packageName)
+        private val trackerLabels: TextView = itemView.findViewById(R.id.hail_fw_trackerLabels)
         val appSwitch: ImageView = itemView.findViewById(R.id.hail_fw_appSwitch)
         val profileBadge: TextView = itemView.findViewById(R.id.hail_fw_profileBadge)
         private val modeControls: View = itemView.findViewById(R.id.hail_fw_appModeControls)
@@ -270,6 +287,14 @@ class AppListAdapter(
             bindInteractions(appInfo, selectionEnabled)
             bindModeControls(appInfo)
             bindExpandedControls(appInfo)
+            bindTrackers(appInfo)
+        }
+
+        fun bindTrackers(appInfo: AppInfo) {
+            TrackerPresentation.bind(trackerLabels, itemView.context, trackerResults[appInfo.key]) {
+                onTrackerClick(appInfo)
+            }
+            onTrackerVisible(appInfo)
         }
 
         private fun animateSelection(fromColor: Int, toColor: Int) {
@@ -546,7 +571,16 @@ class AppListAdapter(
         holder.bind(getItem(position))
     }
 
+    override fun onBindViewHolder(holder: AppViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it == TRACKER_PAYLOAD }) {
+            holder.bindTrackers(getItem(position))
+        } else {
+            holder.bind(getItem(position))
+        }
+    }
+
     private companion object {
+        const val TRACKER_PAYLOAD = "tracker_labels"
         const val FAVORITE_FADE_IN_MS = 260L
         const val FAVORITE_FADE_OUT_MS = 160L
         const val FAVORITE_SCALE_FROM = 0.4f

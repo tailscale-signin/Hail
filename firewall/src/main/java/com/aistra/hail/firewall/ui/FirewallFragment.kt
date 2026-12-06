@@ -157,6 +157,13 @@ import com.aistra.hail.firewall.utils.AppIds
 import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.CrossUserAppInfo
 import com.aistra.hail.firewall.utils.MultiUserApps
+import com.aistra.hail.firewall.trackers.TrackerRepository
+import com.aistra.hail.firewall.trackers.TrackerPreferences
+import com.aistra.hail.firewall.trackers.TrackerScanner
+import com.aistra.hail.firewall.trackers.ui.TrackerDetailsDialog
+import com.aistra.hail.firewall.trackers.ui.TrackerDisplaySettings
+import com.aistra.hail.firewall.trackers.ui.TrackerFilter
+import com.aistra.hail.firewall.trackers.ui.TrackerPresentation
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -172,6 +179,7 @@ class FirewallFragment : FirewallFragmentHost() {
         private const val TOUR_DEMO_HOLD_MS = 1200L
         private const val TOUR_PROGRESS_MS = 2500L
         private const val KEY_APPS_CACHE_JSON = "apps_cache_json_v1"
+        private const val KEY_TRACKER_FILTER = "tracker_filter"
     }
 
     private val recyclerViewRef = viewReference<RecyclerView>()
@@ -217,8 +225,20 @@ class FirewallFragment : FirewallFragmentHost() {
     private var hideUnblockableApps = false
     private var hideNoInternetApps = false
     private var firewallMode = FirewallMode.DEFAULT
-    private enum class SortOrder { NAME_ASC, NAME_DESC, INSTALL_TIME, MODE }
+    private enum class SortOrder { NAME_ASC, NAME_DESC, INSTALL_TIME, MODE, TRACKER_COUNT }
     private var currentSortOrder = SortOrder.NAME_ASC
+    private var currentTrackerFilter = TrackerFilter.ALL
+    private var trackerResults: Map<String, TrackerScanner.ScanResult> = emptyMap()
+    private var trackerRefreshPosted = false
+    private val trackerRefreshRunnable = Runnable {
+        trackerRefreshPosted = false
+        if (appListAdapterRef.isInitialized) {
+            appListAdapter.setTrackerResults(trackerResults)
+            if (currentTrackerFilter != TrackerFilter.ALL || currentSortOrder == SortOrder.TRACKER_COUNT) {
+                sortAndFilterApps(preserveScrollPosition = true)
+            }
+        }
+    }
 
     private lateinit var sharedPreferences: SharedPreferences
 
@@ -350,6 +370,9 @@ class FirewallFragment : FirewallFragmentHost() {
 
 
         val prefs = requireContext().getSharedPreferences("hail_firewall_ui", Context.MODE_PRIVATE)
+        currentTrackerFilter = runCatching {
+            TrackerFilter.valueOf(prefs.getString(KEY_TRACKER_FILTER, TrackerFilter.ALL.name)!!)
+        }.getOrDefault(TrackerFilter.ALL)
         val firstRun = !prefs.getBoolean("onboarding_complete", false)
         if (firstRun) {
             prefs.edit().putBoolean("onboarding_complete", true).apply()
@@ -474,6 +497,8 @@ class FirewallFragment : FirewallFragmentHost() {
         setupSearchView()
         setupSelectAllCheckbox()
         setupRecyclerView()
+        observeTrackerResults()
+        updateTrackerFilterChip()
         firewallProgressFader = DelayedFader(firewallProgress)
         appListLoadingFader = DelayedFader(appListLoadingContainer)
         appListRefreshFader = DelayedFader(appListRefreshIndicator)
@@ -563,6 +588,7 @@ class FirewallFragment : FirewallFragmentHost() {
         if (!firewallToggleRef.isInitialized) {
             return
         }
+        if (appListAdapterRef.isInitialized) appListAdapter.refreshTrackerLabels()
 
         if (pendingAutoEnable && FirewallShizukuConnection.refresh().ready) {
             pendingAutoEnable = false
@@ -657,6 +683,8 @@ class FirewallFragment : FirewallFragmentHost() {
         profilesBottomSheet = null
         if (recyclerViewRef.isInitialized) {
             recyclerView.removeCallbacks(sortFilterRunnable)
+            recyclerView.removeCallbacks(trackerRefreshRunnable)
+            trackerRefreshPosted = false
             recyclerView.clearOnScrollListeners()
             recyclerView.adapter = null
         }
@@ -879,8 +907,17 @@ class FirewallFragment : FirewallFragmentHost() {
             onExpansionChanged = { keys ->
                 requireContext().getSharedPreferences("hail_firewall_ui", Context.MODE_PRIVATE).edit()
                     .putStringSet("expanded_rule_apps", keys).apply()
+            },
+            onTrackerClick = { app ->
+                TrackerDetailsDialog.show(firewallContext, app.packageName, app.userId, app.appName,
+                    owner = viewLifecycleOwner)
+            },
+            onTrackerVisible = { app ->
+                TrackerRepository.request(requireContext(), app.packageName, app.userId, priority = true)
             }
         )
+        trackerResults = TrackerRepository.results.value
+        appListAdapter.setTrackerResults(trackerResults)
         appListAdapter.setMode(firewallMode)
         appListAdapter.restoreExpandedKeys(restoredExpandedRules ?: requireContext()
             .getSharedPreferences("hail_firewall_ui", Context.MODE_PRIVATE)
@@ -890,6 +927,42 @@ class FirewallFragment : FirewallFragmentHost() {
         defaultItemAnimator = recyclerView.itemAnimator
         (defaultItemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
 
+    }
+
+    private fun observeTrackerResults() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    TrackerRepository.results.collect { results ->
+                        trackerResults = results
+                        if (!trackerRefreshPosted) {
+                            trackerRefreshPosted = true
+                            recyclerView.postDelayed(trackerRefreshRunnable, 200L)
+                        }
+                    }
+                }
+                launch { TrackerPreferences.changes.collect { appListAdapter.refreshTrackerLabels() } }
+            }
+        }
+    }
+
+    private fun setTrackerFilter(filter: TrackerFilter) {
+        currentTrackerFilter = filter
+        requireContext().getSharedPreferences("hail_firewall_ui", Context.MODE_PRIVATE).edit()
+            .putString(KEY_TRACKER_FILTER, filter.name).apply()
+        updateTrackerFilterChip()
+    }
+
+    private fun updateTrackerFilterChip() {
+        val chip = findViewById<Chip>(R.id.hail_fw_activeTrackerFilter)
+        chip.visibility = if (currentTrackerFilter == TrackerFilter.ALL) View.GONE else View.VISIBLE
+        chip.text = getString(R.string.hail_fw_privacy_filter_active, currentTrackerFilter.label(firewallContext))
+        chip.closeIconContentDescription = getString(R.string.hail_fw_privacy_clear_filter)
+        chip.setOnClickListener { showSortDialog() }
+        chip.setOnCloseIconClickListener {
+            setTrackerFilter(TrackerFilter.ALL)
+            sortAndFilterApps(preserveScrollPosition = true)
+        }
     }
 
     private fun handleAppClick(appInfo: AppInfo) {
@@ -923,18 +996,16 @@ class FirewallFragment : FirewallFragmentHost() {
             appListAdapter.notifyDataSetChanged()
             return
         }
-        val group = appList.filter { it.key == appInfo.key ||
-            (it.uid == appInfo.uid && appInfo.uid >= 0 && it.isSelectableIn(firewallMode == FirewallMode.WHITELIST))
-        }.map { it.key }
+        val group = AppSelectionEdits.targets(appList, listOf(appInfo), firewallMode == FirewallMode.WHITELIST)
         appList.replaceAll { if (it.key in group) it.copy(isSelected = appInfo.isSelected, appFirewallMode = appInfo.appFirewallMode) else it }
         updateSelectedCount()
-        saveSelectedApps()
+        saveSelectedApps(group)
         sortAndFilterApps(preserveScrollPosition = true)
 
         if (isFirewallEnabled && firewallMode.allowsDynamicSelection()) {
             val shouldBlock = FirewallTargets.shouldBlockOnToggle(firewallMode, appInfo.isSelected,
                 appInfo.appFirewallMode, ScreenLockModeReceiver.isDeviceLocked(requireContext()))
-            val operation = FirewallOperations.delta(requireContext(), group, shouldBlock)
+            val operation = FirewallOperations.delta(requireContext(), group.toList(), shouldBlock)
             viewLifecycleOwner.lifecycleScope.launch {
                 showOperationResult(operation.await())
             }
@@ -956,41 +1027,54 @@ class FirewallFragment : FirewallFragmentHost() {
     private fun selectableFilteredApps(): List<AppInfo> =
         filteredAppList.filter { it.isSelectableIn(firewallMode == FirewallMode.WHITELIST) }
 
-    private fun showBulkSelectDialog(select: Boolean) {
+    private fun showBulkSelectDialog(select: Boolean, trackerOnly: Boolean = false) {
         val selectedMode = firewallMode
         val whitelist = selectedMode == FirewallMode.WHITELIST
-        val filtered = selectableFilteredApps().filter { it.isSelected != select }
-        val all = appList.filter { it.isSelected != select && it.isSelectableIn(whitelist) &&
+        val filtered = selectableFilteredApps().filter {
+            it.isSelected != select && (!trackerOnly || TrackerPresentation.trackerCount(trackerResults[it.key]) > 0)
+        }
+        val all = if (trackerOnly) filtered else appList.filter { it.isSelected != select && it.isSelectableIn(whitelist) &&
             (showSystemApps || !it.isSystem || it.isSelected) }
-        if (all.isEmpty() && filtered.isEmpty()) return
+        if (!trackerOnly && currentTrackerFilter != TrackerFilter.ALL && filtered.isEmpty()) {
+            Toast.makeText(firewallContext, R.string.hail_fw_privacy_no_selection_targets, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (all.isEmpty() && filtered.isEmpty()) {
+            if (trackerOnly) Toast.makeText(firewallContext, R.string.hail_fw_privacy_no_tracker_targets, Toast.LENGTH_SHORT).show()
+            return
+        }
         val apply = applySelection@{ changed: List<AppInfo> ->
             if (firewallMode != selectedMode || isFirewallProcessRunning ||
                 (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission())) return@applySelection
             val currentByKey = appList.associateBy { it.key }
             // Do not apply a dialog to a different UID after package/profile changes.
             if (changed.any { currentByKey[it.key]?.uid != it.uid }) return@applySelection
-            val chosenKeys = changed.map { it.key }.toSet()
-            val chosenUids = changed.map { it.uid }.filter { it >= 0 }.toSet()
-            val keys = appList.filter {
-                it.isSelectableIn(whitelist) && (it.key in chosenKeys || it.uid in chosenUids)
-            }.map { it.key }.toSet()
+            val keys = AppSelectionEdits.targets(appList, changed, whitelist)
             for (i in appList.indices) if (appList[i].key in keys) appList[i] = appList[i].copy(isSelected = select)
             updateSelectedCount()
-            saveSelectedApps()
+            saveSelectedApps(keys)
             sortAndFilterApps(preserveScrollPosition = true)
             applyBulkNetworking(keys.toList(), isSelected = select, revertOnFail = select,
                 failToastRes = if (select) R.string.hail_fw_failed_to_update_rules_count else R.string.hail_fw_failed_to_unblock_count)
         }
         val dialog = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
-            .setTitle(firewallContext.getString(if (select) R.string.hail_fw_select_all else R.string.hail_fw_unselect_all))
+            .setTitle(firewallContext.getString(if (trackerOnly) R.string.hail_fw_privacy_select_tracker_apps
+                else if (select) R.string.hail_fw_select_all else R.string.hail_fw_unselect_all))
             .setNegativeButton(firewallContext.getString(R.string.hail_fw_cancel), null)
+        val messages = mutableListOf<String>()
         if (select && (all + filtered).any { AppIds.isSystemUid(it.uid) }) {
-            dialog.setMessage(R.string.hail_fw_system_uid_rule_message_bulk)
+            messages.add(getString(R.string.hail_fw_system_uid_rule_message_bulk))
         }
-        val narrowed = filtered.isNotEmpty() && (all.isEmpty() || currentQuery.isNotEmpty() || currentCategory != Category.NONE)
+        if (trackerOnly) {
+            val additional = AppSelectionEdits.targets(appList, filtered, whitelist) - filtered.map { it.key }.toSet()
+            if (additional.isNotEmpty()) messages.add(getString(R.string.hail_fw_privacy_shared_uid_bulk, additional.size))
+        }
+        if (messages.isNotEmpty()) dialog.setMessage(messages.joinToString("\n\n"))
+        val narrowed = filtered.isNotEmpty() && (trackerOnly || all.isEmpty() || currentQuery.isNotEmpty() ||
+            currentCategory != Category.NONE || currentTrackerFilter != TrackerFilter.ALL)
         if (narrowed) {
             dialog.setPositiveButton(firewallContext.getString(R.string.hail_fw_bulk_only_filtered, filtered.size)) { _, _ -> apply(filtered) }
-            if (all.size > filtered.size) {
+            if (!trackerOnly && all.size > filtered.size) {
                 dialog.setNeutralButton(firewallContext.getString(R.string.hail_fw_bulk_all_apps, all.size)) { _, _ -> apply(all) }
             }
         } else {
@@ -1176,7 +1260,8 @@ class FirewallFragment : FirewallFragmentHost() {
         }.filter { app ->
             (currentCategory == Category.SYSTEM || showSystemApps || !app.isSystem) &&
                 !(hideUnblockableApps && !AppIds.isBlockable(app.uid)) &&
-                !(hideNoInternetApps && !app.hasInternet)
+                !(hideNoInternetApps && !app.hasInternet) &&
+                currentTrackerFilter.matches(trackerResults[app.key])
         }
 
         if (query.isEmpty()) {
@@ -1197,6 +1282,29 @@ class FirewallFragment : FirewallFragmentHost() {
         val radioGroup = sheetView.findViewById<RadioGroup>(R.id.hail_fw_radioGroupSort)
         val checkboxShowSystem = sheetView.findViewById<MaterialCheckBox>(R.id.hail_fw_checkboxShowSystemApps)
         val checkboxShowOtherProfiles = sheetView.findViewById<MaterialCheckBox>(R.id.hail_fw_checkboxShowOtherProfiles)
+        val trackerGroup = sheetView.findViewById<ChipGroup>(R.id.hail_fw_trackerFilterGroup)
+        var pendingTrackerFilter = currentTrackerFilter
+        TrackerFilter.entries.forEach { filter ->
+            trackerGroup.addView(Chip(firewallContext).apply {
+                id = View.generateViewId()
+                text = filter.label(firewallContext)
+                isCheckable = true
+                isChecked = filter == currentTrackerFilter
+                setOnCheckedChangeListener { _, checked -> if (checked) pendingTrackerFilter = filter }
+            })
+        }
+        val scanStatus = sheetView.findViewById<TextView>(R.id.hail_fw_trackerScanStatus)
+        val scanStatusJob = viewLifecycleOwner.lifecycleScope.launch {
+            TrackerRepository.results.collect { results ->
+                val checked = appList.count { results[it.key] != null }
+                val complete = appList.count { (results[it.key] as? TrackerScanner.ScanResult.Success)?.complete == true }
+                scanStatus.text = getString(R.string.hail_fw_privacy_scan_progress, checked, appList.size, complete)
+            }
+        }
+        sheetView.findViewById<MaterialButton>(R.id.hail_fw_scanTrackerApps).setOnClickListener {
+            TrackerRepository.requestAll(requireContext(), appList.map { it.packageName to it.userId }, force = true)
+            Toast.makeText(firewallContext, R.string.hail_fw_privacy_scan_queued, Toast.LENGTH_SHORT).show()
+        }
 
         val hybrid = firewallMode == FirewallMode.HYBRID
         sheetView.findViewById<View>(R.id.hail_fw_radioMode).visibility = if (hybrid) View.VISIBLE else View.GONE
@@ -1205,6 +1313,7 @@ class FirewallFragment : FirewallFragmentHost() {
             SortOrder.NAME_ASC -> radioGroup.check(R.id.hail_fw_radioNameAsc)
             SortOrder.NAME_DESC -> radioGroup.check(R.id.hail_fw_radioNameDesc)
             SortOrder.MODE -> radioGroup.check(if (hybrid) R.id.hail_fw_radioMode else R.id.hail_fw_radioNameAsc)
+            SortOrder.TRACKER_COUNT -> radioGroup.check(R.id.hail_fw_radioTrackerCount)
         }
 
         checkboxShowSystem.isChecked = showSystemApps
@@ -1252,9 +1361,33 @@ class FirewallFragment : FirewallFragmentHost() {
 
         var pendingApply: (() -> Unit)? = null
         sheet.setOnDismissListener {
+            scanStatusJob.cancel()
             val action = pendingApply
             pendingApply = null
             action?.invoke()
+        }
+
+        sheetView.findViewById<MaterialButton>(R.id.hail_fw_trackerDisplaySettings).setOnClickListener {
+            pendingApply = {
+                TrackerDisplaySettings.show(firewallContext) {
+                    if (appListAdapterRef.isInitialized) {
+                        appListAdapter.refreshTrackerLabels()
+                        TrackerRepository.requestAll(requireContext(), appList.map { it.packageName to it.userId })
+                    }
+                }
+            }
+            sheet.dismiss()
+        }
+        sheetView.findViewById<MaterialButton>(R.id.hail_fw_selectTrackerApps).apply {
+            isEnabled = !isFirewallProcessRunning && (!isFirewallEnabled || firewallMode.allowsDynamicSelection())
+            setOnClickListener {
+                pendingApply = {
+                    setTrackerFilter(pendingTrackerFilter)
+                    sortAndFilterApps(preserveScrollPosition = true)
+                    showBulkSelectDialog(select = true, trackerOnly = true)
+                }
+                sheet.dismiss()
+            }
         }
 
         sheetView.findViewById<MaterialButton>(R.id.hail_fw_sortApplyButton).setOnClickListener {
@@ -1264,10 +1397,13 @@ class FirewallFragment : FirewallFragmentHost() {
                     R.id.hail_fw_radioNameAsc -> SortOrder.NAME_ASC
                     R.id.hail_fw_radioNameDesc -> SortOrder.NAME_DESC
                     R.id.hail_fw_radioMode -> SortOrder.MODE
+                    R.id.hail_fw_radioTrackerCount -> SortOrder.TRACKER_COUNT
                     else -> currentSortOrder
                 }
 
                 val sortChanged = newSortOrder != currentSortOrder
+                val trackerFilterChanged = pendingTrackerFilter != currentTrackerFilter
+                setTrackerFilter(pendingTrackerFilter)
                 if (sortChanged) {
                     currentSortOrder = newSortOrder
                     sharedPreferences.edit().putString(KEY_SORT_ORDER, currentSortOrder.name).apply()
@@ -1278,7 +1414,7 @@ class FirewallFragment : FirewallFragmentHost() {
                 if (showSystemChanged) {
                     applyShowSystemAppsChange(newShowSystem)
                     sortAndFilterApps(preserveScrollPosition = false, scrollToTop = true, instant = true)
-                } else if (sortChanged) {
+                } else if (sortChanged || trackerFilterChanged) {
                     sortAndFilterApps(preserveScrollPosition = false, scrollToTop = true, animate = true)
                 }
 
@@ -1384,8 +1520,12 @@ class FirewallFragment : FirewallFragmentHost() {
             SortOrder.NAME_DESC -> byName.reversed()
             SortOrder.INSTALL_TIME -> compareByDescending<AppInfo> { it.installTime }
             SortOrder.MODE -> compareBy<AppInfo> { if (hybrid && it.isSelected) it.appFirewallMode else Int.MAX_VALUE }.then(byName)
+            SortOrder.TRACKER_COUNT -> compareByDescending<AppInfo> {
+                TrackerPresentation.trackerCount(trackerResults[it.key])
+            }.then(byName)
         }
-        val reorders = moveSelectedTop || (hybrid && currentSortOrder == SortOrder.MODE)
+        val reorders = moveSelectedTop || (hybrid && currentSortOrder == SortOrder.MODE) ||
+            currentSortOrder == SortOrder.TRACKER_COUNT || currentTrackerFilter != TrackerFilter.ALL
 
         if (moveSelectedTop) {
             finalComparator = compareByDescending<AppInfo> { it.isSelected }.then(finalComparator)
@@ -1394,10 +1534,12 @@ class FirewallFragment : FirewallFragmentHost() {
         val layoutManager = recyclerView.layoutManager as LinearLayoutManager
         
         var firstVisible = RecyclerView.NO_POSITION
+        var firstVisibleKey: String? = null
         var offset = 0
 
         if (preserveScrollPosition && reorders) {
             firstVisible = layoutManager.findFirstVisibleItemPosition()
+            firstVisibleKey = appListAdapter.currentList.getOrNull(firstVisible)?.key
             offset = layoutManager.findViewByPosition(firstVisible)?.top ?: 0
         }
 
@@ -1405,7 +1547,9 @@ class FirewallFragment : FirewallFragmentHost() {
         val onCommit: () -> Unit = commit@{
             if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return@commit
             if (preserveScrollPosition && reorders && firstVisible != RecyclerView.NO_POSITION) {
-                layoutManager.scrollToPositionWithOffset(firstVisible, offset)
+                val anchor = appListAdapter.currentList.indexOfFirst { it.key == firstVisibleKey }
+                layoutManager.scrollToPositionWithOffset(if (anchor >= 0) anchor else firstVisible.coerceAtMost(
+                    (appListAdapter.itemCount - 1).coerceAtLeast(0)), offset)
             } else if (scrollToTop) {
                 layoutManager.scrollToPosition(0)
             }
@@ -1867,6 +2011,7 @@ class FirewallFragment : FirewallFragmentHost() {
                 dropUnsupportedSelections()
                 sortAndFilterApps(preserveScrollPosition = false, scrollToTop = !recyclerView.canScrollVertically(-1))
             }
+            TrackerRepository.requestAll(requireContext(), builtList.map { it.packageName to it.userId })
             updateCategoryChips()
 
             viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Default) { saveAppsCache(builtList) }
@@ -2147,6 +2292,18 @@ class FirewallFragment : FirewallFragmentHost() {
         if (!show) return
 
         val searching = currentQuery.isNotEmpty()
+        if (currentTrackerFilter != TrackerFilter.ALL) {
+            appListEmptyTitle.setText(R.string.hail_fw_privacy_filter_empty_title)
+            appListEmptyMessage.setText(R.string.hail_fw_privacy_filter_empty_message)
+            appListEmptyMessage.visibility = View.VISIBLE
+            appListEmptyAction.setText(R.string.hail_fw_privacy_clear_filter)
+            appListEmptyAction.visibility = View.VISIBLE
+            appListEmptyAction.setOnClickListener {
+                setTrackerFilter(TrackerFilter.ALL)
+                sortAndFilterApps(preserveScrollPosition = false, scrollToTop = true)
+            }
+            return
+        }
         val favorites = !searching && currentCategory == Category.FAVORITES
         val offerSystemApps = !searching && !favorites && !showSystemApps && currentCategory != Category.SYSTEM
 
@@ -2161,6 +2318,8 @@ class FirewallFragment : FirewallFragmentHost() {
             }
         )
         appListEmptyMessage.visibility = if (searching || favorites || offerSystemApps) View.VISIBLE else View.GONE
+        appListEmptyAction.setText(R.string.hail_fw_empty_app_list_action)
+        appListEmptyAction.setOnClickListener { enableShowSystemAppsFromEmptyState() }
         appListEmptyAction.visibility = if (offerSystemApps) View.VISIBLE else View.GONE
     }
 
@@ -2184,11 +2343,22 @@ class FirewallFragment : FirewallFragmentHost() {
         updateSelectedCount()
     }
 
-    private fun saveSelectedApps() {
-        val selectedPackages = appList
+    private fun saveSelectedApps(changedKeys: Set<String>? = null) {
+        val selectedInList = appList
             .filter { it.isSelected && !ShizukuPackageResolver.isShizukuPackage(firewallContext, it.packageName) }
             .map { it.key }
             .toSet()
+        // A background tracker rule may have selected another app since the last UI snapshot.
+        // User actions update only their targets, retaining unrelated freshly persisted rules.
+        val selectedPackages = if (changedKeys == null) selectedInList
+            else AppSelectionEdits.merge(loadSelectedApps(), selectedInList, changedKeys)
+        if (changedKeys != null) {
+            appList.replaceAll { app ->
+                if (app.key !in changedKeys && app.isSelected != (app.key in selectedPackages)) {
+                    app.copy(isSelected = app.key in selectedPackages)
+                } else app
+            }
+        }
 
         val modesJson = try { JSONObject(sharedPreferences.getString(KEY_APP_MODES, "{}") ?: "{}") }
             catch (_: Exception) { JSONObject() }

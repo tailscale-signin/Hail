@@ -1,0 +1,175 @@
+package com.aistra.hail.firewall.trackers
+
+import android.content.Context
+import android.os.SystemClock
+import android.os.Process
+import com.aistra.hail.firewall.utils.AppKey
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.Executors
+
+/** Process-local, sequential work queue shared by Apps, Firewall, detail sheets and scheduled work. */
+object TrackerRepository {
+    private const val MAX_PENDING = 1024
+    private const val VALIDATED_FOR_MS = 60_000L
+    private val dispatcher = Executors.newSingleThreadExecutor { task ->
+        Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND); task.run() }, "HailTrackerScan").apply {
+            isDaemon = true
+        }
+    }.asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val lock = Any()
+    private val mutableResults = MutableStateFlow<Map<String, TrackerScanner.ScanResult>>(emptyMap())
+    val results: StateFlow<Map<String, TrackerScanner.ScanResult>> = mutableResults.asStateFlow()
+    private val pending = LinkedHashMap<String, Request>()
+    private val generations = HashMap<String, Long>()
+    private val validatedAt = HashMap<String, Long>()
+    private val dirty = HashSet<String>()
+    private val forgotten = HashSet<String>()
+    private var running: Request? = null
+    private var draining = false
+
+    private data class Request(
+        val context: Context, val packageName: String, val userId: Int, val generation: Long,
+        var priority: Boolean, var forced: Boolean, var refresh: Boolean,
+        val reply: CompletableDeferred<TrackerScanner.ScanResult> = CompletableDeferred(),
+    ) { val key: String = AppKey.of(userId, packageName) }
+
+    @Suppress("UNUSED_PARAMETER")
+    fun cached(context: Context, packageName: String, userId: Int = 0): TrackerScanner.ScanResult? =
+        results.value[AppKey.of(userId, packageName)]
+
+    fun request(context: Context, packageName: String, userId: Int = 0, priority: Boolean = false) {
+        if (!TrackerPreferences.automaticScanning(context)) return
+        enqueue(context, packageName, userId, priority, force = false, useRecent = true)
+    }
+
+    /** Manual list actions pass force=true. Awaiting each item keeps the queue and memory bounded. */
+    fun requestAll(context: Context, apps: Collection<Pair<String, Int>>, force: Boolean = false) {
+        val appContext = context.applicationContext
+        val snapshot = apps.distinct()
+        scope.launch {
+            for ((name, user) in snapshot) {
+                if (!force && !TrackerPreferences.automaticScanning(appContext)) break
+                enqueue(appContext, name, user, priority = false, force = force, useRecent = false).await()
+            }
+        }
+    }
+
+    /** Explicit requests run even when automatic scanning is disabled and join any existing scan. */
+    suspend fun scan(context: Context, packageName: String, userId: Int = 0, priority: Boolean = false,
+        refresh: Boolean = false): TrackerScanner.ScanResult =
+        enqueue(context, packageName, userId, priority, force = true, useRecent = false, refresh = refresh).await()
+
+    private fun enqueue(context: Context, packageName: String, userId: Int, priority: Boolean,
+        force: Boolean, useRecent: Boolean, refresh: Boolean = false): CompletableDeferred<TrackerScanner.ScanResult> = synchronized(lock) {
+        if (packageName.isBlank() || userId < 0) return@synchronized CompletableDeferred(TrackerScanner.ScanResult.Failed)
+        val key = AppKey.of(userId, packageName)
+        var generation = generations[key] ?: 0L
+        running?.takeIf { it.key == key && it.generation == generation && (!refresh || it.refresh) }?.let {
+            it.forced = it.forced || force
+            return@synchronized it.reply
+        }
+        pending[key]?.takeIf { it.generation == generation }?.let {
+            it.priority = it.priority || priority
+            it.forced = it.forced || force
+            it.refresh = it.refresh || refresh
+            return@synchronized it.reply
+        }
+        if (refresh && running?.key == key) {
+            generation++
+            generations[key] = generation
+        }
+        if (useRecent && key !in dirty && SystemClock.elapsedRealtime() - (validatedAt[key] ?: -VALIDATED_FOR_MS) < VALIDATED_FOR_MS) {
+            mutableResults.value[key]?.let { return@synchronized CompletableDeferred(it) }
+        }
+        if (pending.size >= MAX_PENDING) {
+            // Row prefetch is best effort. Make room for an explicit/visible request without spawning parallel scans.
+            val replace = if (priority || force) pending.entries.firstOrNull { !it.value.priority && !it.value.forced } else null
+            if (replace == null) return@synchronized CompletableDeferred(TrackerScanner.ScanResult.Failed)
+            pending.remove(replace.key)?.reply?.complete(TrackerScanner.ScanResult.Failed)
+        }
+        val request = Request(context.applicationContext, packageName, userId, generation, priority, force, refresh)
+        pending[key] = request
+        if (!draining) {
+            draining = true
+            scope.launch { drain() }
+        }
+        request.reply
+    }
+
+    private suspend fun drain() {
+        while (true) {
+            val request = synchronized(lock) {
+                val next = pending.entries.firstOrNull { it.value.priority } ?: pending.entries.firstOrNull()
+                if (next == null) {
+                    running = null
+                    draining = false
+                    return
+                }
+                pending.remove(next.key)
+                next.value.also { running = it }
+            }
+            val shouldRun = request.forced || TrackerPreferences.automaticScanning(request.context)
+            val result = if (shouldRun) {
+                val mustForget: Boolean
+                val bypassCache: Boolean
+                synchronized(lock) {
+                    mustForget = forgotten.remove(request.key)
+                    bypassCache = dirty.remove(request.key) || request.refresh
+                }
+                if (mustForget) TrackerScanner.invalidateDisk(request.context, request.packageName, request.userId, forget = true)
+                TrackerScanner.performScan(request.context, request.packageName, request.userId, bypassCache) { persist ->
+                    // The generation check and writes are atomic relative to uninstall/invalidation.
+                    synchronized(lock) { if ((generations[request.key] ?: 0L) == request.generation) persist() }
+                }
+            } else TrackerScanner.ScanResult.Failed
+            synchronized(lock) {
+                if (shouldRun && (generations[request.key] ?: 0L) == request.generation) {
+                    mutableResults.value = mutableResults.value + (request.key to result)
+                    validatedAt[request.key] = SystemClock.elapsedRealtime()
+                }
+                running = null
+                request.reply.complete(if ((generations[request.key] ?: 0L) == request.generation) result else TrackerScanner.ScanResult.Failed)
+            }
+        }
+    }
+
+    /** Retains the last complete scan so an app update can show added and removed SDKs. */
+    @Suppress("UNUSED_PARAMETER")
+    fun invalidate(context: Context, packageName: String, userId: Int? = null, refresh: Boolean = false) {
+        synchronized(lock) {
+            val keys = if (userId != null) setOf(AppKey.of(userId, packageName)) else
+                (mutableResults.value.keys + pending.keys + generations.keys + listOfNotNull(running?.key))
+                    .filterTo(linkedSetOf()) { AppKey.packageOf(it) == packageName }
+            keys.forEach { key ->
+                generations[key] = (generations[key] ?: 0L) + 1
+                if (refresh) dirty.add(key)
+                validatedAt.remove(key)
+                pending.remove(key)?.reply?.complete(TrackerScanner.ScanResult.Failed)
+            }
+            mutableResults.value = mutableResults.value - keys
+        }
+        // APK fingerprints also invalidate disk records after process death, without discarding history.
+    }
+
+    /** A real uninstall begins a new history; package replacement must use invalidate instead. */
+    fun forget(context: Context, packageName: String, userId: Int) {
+        invalidate(context, packageName, userId)
+        val key = AppKey.of(userId, packageName)
+        synchronized(lock) { forgotten.add(key) }
+        scope.launch {
+            synchronized(lock) {
+                // A scan already consuming this marker will perform the deletion before scanning.
+                if (!forgotten.remove(key)) return@launch
+                TrackerScanner.invalidateDisk(context.applicationContext, packageName, userId, forget = true)
+            }
+        }
+    }
+}

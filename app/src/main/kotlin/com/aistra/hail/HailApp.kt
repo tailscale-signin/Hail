@@ -36,6 +36,7 @@ import com.aistra.hail.utils.AppIconCache
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.FirewallControlTrace
+import com.aistra.hail.firewall.trackers.TrackerRuntime
 import com.aistra.hail.utils.DecisionTrace
 import kotlinx.coroutines.flow.map
 import com.aistra.hail.widget.HomeSurfaceReceiver
@@ -117,6 +118,7 @@ class HailApp : Application() {
             override fun onReceive(context: Context, intent: Intent) {
                 MultiUserApps.invalidate()
                 AppMetadataRepository.invalidate()
+                TrackerRuntime.onForeground(context, force = true)
             }
         }, IntentFilter().apply {
             addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
@@ -129,6 +131,7 @@ class HailApp : Application() {
             override fun onReceive(context: Context, intent: Intent) {
                 val pkg = intent.data?.schemeSpecificPart ?: return
                 LauncherChangeSignals.changed(pkg)
+                TrackerRuntime.onPackageChanged(context, intent)
                 PrivacyRuntime.onPackageChanged(context, pkg,
                     intent.action == Intent.ACTION_PACKAGE_REMOVED && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false))
                 if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context))
@@ -251,6 +254,7 @@ class HailApp : Application() {
     }
 
     private fun runDeferredMaintenance() {
+        TrackerRuntime.onForeground(this)
         if (shortcutIconRepair?.isActive == true) return
         val repairIcons = shortcutIconRepairRequested
         shortcutIconRepairRequested = false

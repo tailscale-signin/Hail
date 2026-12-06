@@ -1,172 +1,325 @@
 package com.aistra.hail.firewall.trackers
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Process
+import android.util.AtomicFile
+import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.utils.CrossUserAppInfo
+import com.aistra.hail.firewall.utils.MultiUserApps
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.DataInputStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.zip.ZipFile
 
 object TrackerScanner {
-
     sealed class ScanResult {
-        data class Success(val trackers: List<Tracker>) : ScanResult()
+        data class Success(
+            val trackers: List<Tracker>,
+            val complete: Boolean = true,
+            val scannedAt: Long = 0,
+            val addedIds: Set<Int> = emptySet(),
+            val removedIds: Set<Int> = emptySet(),
+            val evidence: Map<Int, List<String>> = emptyMap(),
+            val inspection: PackageInspection? = null,
+            val versionCode: Long = 0,
+            val databaseStamp: String = "",
+            val installationStamp: String = "",
+        ) : ScanResult()
         object Failed : ScanResult()
     }
 
-    private const val MAX_DEX_BYTES = 64 * 1024 * 1024
+    internal const val MAX_APKS = 256
+    private const val MAX_DEX_BYTES = 32 * 1024 * 1024
+    private const val MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+    private const val MAX_TOTAL_BYTES = 256L * 1024 * 1024
+    private const val MAX_ZIP_ENTRIES = 100_000
+    private const val MAX_DEX_FILES = 128
+    private val dexName = Regex("classes(?:[2-9][0-9]*|1[0-9]+)?\\.dex")
 
-    private const val CACHE_PREFIX = "scan:"
-
-    private fun packageInfo(context: Context, packageName: String, userId: Int): PackageInfo? = try {
-        context.packageManager.getPackageInfo(packageName, 0)
-    } catch (_: PackageManager.NameNotFoundException) {
-        CrossUserAppInfo.applicationInfo(context, packageName, userId)?.sourceDir?.let { path ->
-            context.packageManager.getPackageArchiveInfo(path, 0)?.apply { applicationInfo?.sourceDir = path }
-        }
-    }
-
-    fun cachedResult(context: Context, packageName: String, userId: Int = 0): ScanResult? {
-        val definitions = TrackerRegistry.trackersIfLoaded() ?: return null
-        if (definitions.isEmpty()) return null
-
-        val versionCode = packageInfo(context, packageName, userId)?.longVersionCode ?: return null
-
-        val ids = cachedIds(context, packageName, versionCode, TrackerRegistry.stamp(context)) ?: return null
-        return ScanResult.Success(definitions.filter { it.id in ids }.sortedBy { it.name.lowercase() })
-    }
-
-    private fun cachedIds(context: Context, packageName: String, versionCode: Long, stamp: String): Set<Int>? {
-        val cached = context.getSharedPreferences(TrackerRegistry.PREFS_NAME, Context.MODE_PRIVATE)
-            .getString("$CACHE_PREFIX$packageName", null) ?: return null
-        val parts = cached.split('|')
-        if (parts.size != 3 || parts[0] != versionCode.toString() || parts[1] != stamp) return null
-        return parts[2].split(',').mapNotNull { it.toIntOrNull() }.toSet()
-    }
+    /** Memory only: disk/fingerprint validation is always scheduled by the repository off the UI thread. */
+    fun cachedResult(context: Context, packageName: String, userId: Int = 0): ScanResult? =
+        TrackerRepository.cached(context, packageName, userId)
 
     suspend fun scan(context: Context, packageName: String, userId: Int = 0): ScanResult =
+        TrackerRepository.scan(context, packageName, userId)
+
+    private data class PackageSnapshot(
+        val info: PackageInfo, val app: ApplicationInfo, val apks: List<String>,
+        val inventoryComplete: Boolean, val grantsKnown: Boolean, val uid: Int?,
+    )
+    private data class ApkInventory(
+        val fingerprint: ApkFingerprint, val dex: List<String>, val manifest: Boolean,
+        val available: Boolean, val complete: Boolean,
+    )
+
+    /** Revalidates an installed identity before an automation decision; no DEX or manifest parsing. */
+    internal suspend fun installationStamp(context: Context, packageName: String, userId: Int): String? =
         withContext(Dispatchers.IO) {
+            try {
+                val snapshot = packageSnapshot(context, packageName, userId) ?: return@withContext null
+                if (!snapshot.inventoryComplete || snapshot.apks.isEmpty()) return@withContext null
+                val coroutine = currentCoroutineContext()
+                val apks = snapshot.apks.map { inventory(it) { coroutine.ensureActive() } }
+                if (apks.any { !it.complete || !it.fingerprint.readable || !it.manifest }) return@withContext null
+                val latest = packageSnapshot(context, packageName, userId) ?: return@withContext null
+                if (latest.apks != snapshot.apks || latest.uid != snapshot.uid ||
+                    versionCode(latest.info) != versionCode(snapshot.info) ||
+                    latest.info.firstInstallTime != snapshot.info.firstInstallTime ||
+                    latest.info.lastUpdateTime != snapshot.info.lastUpdateTime
+                ) return@withContext null
+                ScanFingerprint(packageName, userId, versionCode(snapshot.info), snapshot.info.firstInstallTime,
+                    snapshot.info.lastUpdateTime, "", apks.map { it.fingerprint }, snapshot.uid).installationStamp()
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (_: Exception) { null }
+        }
+
+    /** This is the only scanning implementation. Repository requests, both tabs and workers share it. */
+    internal suspend fun performScan(
+        context: Context, packageName: String, userId: Int, bypassCache: Boolean = false,
+        persistIfCurrent: (() -> Unit) -> Unit,
+    ): ScanResult {
+        val coroutine = currentCoroutineContext()
+        val checkCancelled = { coroutine.ensureActive(); Unit }
+        return try {
             val definitions = TrackerRegistry.trackers(context)
-            if (definitions.isEmpty()) return@withContext ScanResult.Failed
-
-            val packageInfo = packageInfo(context, packageName, userId) ?: return@withContext ScanResult.Failed
-
-            val versionCode = packageInfo.longVersionCode
-            val stamp = TrackerRegistry.stamp(context)
-            val cacheKey = "$CACHE_PREFIX$packageName"
-            val prefs = context.getSharedPreferences(TrackerRegistry.PREFS_NAME, Context.MODE_PRIVATE)
-
-            cachedIds(context, packageName, versionCode, stamp)?.let { ids ->
-                return@withContext ScanResult.Success(definitions.filter { it.id in ids }.sortedBy { it.name.lowercase() })
+            val database = TrackerRegistry.stamp(context)
+            val index = TrackerRegistry.index(context)
+            val snapshot = packageSnapshot(context, packageName, userId) ?: return ScanResult.Failed
+            val inventories = snapshot.apks.take(MAX_APKS).map { path -> inventory(path, checkCancelled) }
+            if (inventories.isEmpty()) return ScanResult.Failed
+            val fingerprint = ScanFingerprint(packageName, userId, versionCode(snapshot.info),
+                snapshot.info.firstInstallTime, snapshot.info.lastUpdateTime, database, inventories.map { it.fingerprint }, snapshot.uid)
+            val store = CacheStore(context, packageName, userId)
+            store.read("current", definitions)?.takeIf { !bypassCache && it.fingerprint.reusableFor(fingerprint) }?.let {
+                // Permission grants/component overrides can change without an APK update.
+                return it.result.copy(inspection = refreshRuntimeInspection(it.result.inspection, snapshot))
             }
-
-            val appInfo = packageInfo.applicationInfo ?: return@withContext ScanResult.Failed
-            val apks = buildList {
-                appInfo.sourceDir?.let { add(it) }
-                appInfo.splitSourceDirs?.let { addAll(it) }
-            }
-            if (apks.isEmpty()) return@withContext ScanResult.Failed
-
-            val signatureIndex = HashMap<String, MutableList<Int>>()
-            for (tracker in definitions) {
-                for (signature in tracker.signatures) {
-                    signatureIndex.getOrPut(signature) { mutableListOf() }.add(tracker.id)
-                }
-            }
-
-            val found = HashSet<Int>()
-            var scannedAnything = false
-
-            for (path in apks) {
+            val evidence = linkedMapOf<Int, MutableSet<String>>()
+            val manifestComponents = linkedMapOf<Pair<String, String>, InspectedComponent>()
+            val manifestPermissions = linkedSetOf<String>()
+            var complete = snapshot.inventoryComplete && inventories.all { it.complete }
+            var manifestComplete = complete
+            var inspectedFiles = 0
+            var totalBytes = 0L
+            var dexFiles = 0
+            for (apk in inventories) {
+                checkCancelled()
+                if (!apk.available) { complete = false; manifestComplete = false; continue }
                 try {
-                    ZipFile(path).use { zip ->
-                        val entries = zip.entries()
-                        while (entries.hasMoreElements()) {
-                            val entry = entries.nextElement()
-                            val name = entry.name
-                            if (!name.startsWith("classes") || !name.endsWith(".dex")) continue
-                            if (entry.size > MAX_DEX_BYTES) continue
-
-                            val bytes = try {
-                                DataInputStream(zip.getInputStream(entry)).use { it.readBytes() }
-                            } catch (_: OutOfMemoryError) {
-                                continue
+                    ZipFile(apk.fingerprint.path).use { zip ->
+                        val manifest = zip.getEntry("AndroidManifest.xml")
+                        if (manifest == null || !apk.manifest || manifest.size > MAX_MANIFEST_BYTES ||
+                            totalBytes + manifest.size.coerceAtLeast(0) > MAX_TOTAL_BYTES
+                        ) { complete = false; manifestComplete = false } else {
+                            val bytes = zip.getInputStream(manifest).use { it.readBytesBounded(MAX_MANIFEST_BYTES, checkCancelled) }
+                            if (bytes == null) { complete = false; manifestComplete = false } else {
+                                totalBytes += bytes.size
+                                val parsed = ManifestTrackerReader.scan(bytes, packageName, snapshot.app.targetSdkVersion)
+                                complete = complete && parsed.complete
+                                manifestComplete = manifestComplete && parsed.complete
+                                if (parsed.complete) inspectedFiles++
+                                parsed.components.forEach {
+                                    manifestComponents[it.type to it.name] = it
+                                    index.matchComponent(it.name, evidence)
+                                }
+                                manifestPermissions.addAll(parsed.permissions)
                             }
-                            if (matchDex(bytes, signatureIndex, found)) scannedAnything = true
+                        }
+                        for (name in apk.dex) {
+                            checkCancelled()
+                            dexFiles++
+                            val entry = zip.getEntry(name)
+                            if (entry == null || dexFiles > MAX_DEX_FILES || entry.size > MAX_DEX_BYTES ||
+                                totalBytes + entry.size.coerceAtLeast(0) > MAX_TOTAL_BYTES
+                            ) { complete = false; continue }
+                            val remaining = minOf(MAX_DEX_BYTES.toLong(), MAX_TOTAL_BYTES - totalBytes).toInt()
+                            val bytes = zip.getInputStream(entry).use { it.readBytesBounded(remaining, checkCancelled) }
+                            if (bytes == null) { complete = false; continue }
+                            totalBytes += bytes.size
+                            val read = DexTrackerReader.scan(bytes, index, evidence, checkCancelled)
+                            complete = complete && read.complete
+                            if (read.complete || read.classesRead > 0) inspectedFiles++
                         }
                     }
-                } catch (_: Exception) {
-
-                }
+                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (_: Exception) { complete = false; manifestComplete = false }
             }
-
-            if (!scannedAnything) return@withContext ScanResult.Failed
-
-            prefs.edit()
-                .putString(cacheKey, "$versionCode|$stamp|${found.joinToString(",")}")
-                .apply()
-
-            ScanResult.Success(definitions.filter { it.id in found }.sortedBy { it.name.lowercase() })
-        }
-
-    private fun matchDex(
-        dex: ByteArray,
-        signatureIndex: Map<String, MutableList<Int>>,
-        found: MutableSet<Int>
-    ): Boolean {
-        if (dex.size < 112) return false
-        if (dex[0] != 'd'.code.toByte() || dex[1] != 'e'.code.toByte() ||
-            dex[2] != 'x'.code.toByte() || dex[3] != '\n'.code.toByte()
-        ) return false
-
-        val stringIdsSize = readInt(dex, 56)
-        val stringIdsOff = readInt(dex, 60)
-        if (stringIdsSize <= 0 || stringIdsOff <= 0) return false
-        if (stringIdsOff + stringIdsSize * 4 > dex.size) return false
-
-        val builder = StringBuilder(128)
-        for (i in 0 until stringIdsSize) {
-            val dataOff = readInt(dex, stringIdsOff + i * 4)
-            if (dataOff <= 0 || dataOff >= dex.size) continue
-
-            var p = dataOff
-            while (p < dex.size && (dex[p].toInt() and 0x80) != 0) p++
-            p++
-            if (p >= dex.size) continue
-
-            if (dex[p] != 'L'.code.toByte()) continue
-            p++
-
-            builder.setLength(0)
-            var slashes = 0
-            while (p < dex.size) {
-                val b = dex[p].toInt()
-                if (b == 0) break
-                if (b == ';'.code) break
-                if (b < 0) break
-                if (b == '/'.code) {
-                    slashes++
-                    signatureIndex[builder.toString()]?.let { found.addAll(it) }
-                    builder.append('.')
-                } else {
-                    builder.append(b.toChar())
-                }
-                p++
+            // Recheck inventory after reading, including content CRCs, to catch replacement during a scan.
+            val latest = packageSnapshot(context, packageName, userId) ?: return ScanResult.Failed
+            val after = latest.apks.take(MAX_APKS).map { inventory(it, checkCancelled).fingerprint }
+            val afterFingerprint = ScanFingerprint(packageName, userId, versionCode(latest.info),
+                latest.info.firstInstallTime, latest.info.lastUpdateTime, database, after, latest.uid)
+            if (afterFingerprint != fingerprint) return ScanResult.Failed
+            if (inspectedFiles == 0 && evidence.isEmpty()) return ScanResult.Failed
+            if (snapshot.app.flags and ApplicationInfo.FLAG_HAS_CODE != 0 && dexFiles == 0) complete = false
+            val pmInspection = inspectPackage(snapshot)
+            val components = manifestComponents.toMutableMap()
+            pmInspection.components.forEach { pm ->
+                val declared = components[pm.type to pm.name]
+                components[pm.type to pm.name] = pm.copy(bootReceiver = declared?.bootReceiver == true)
+                index.matchComponent(pm.name, evidence)
             }
-            if (slashes > 0) {
-                signatureIndex[builder.toString()]?.let { found.addAll(it) }
+            val grants = pmInspection.permissions.associate { it.name to it.granted }
+            val inspection = pmInspection.copy(
+                components = components.values.sortedWith(compareBy({ it.type }, { it.name })),
+                permissions = (manifestPermissions + grants.keys).sorted().map { InspectedPermission(it, grants[it]) },
+                complete = manifestComplete,
+            )
+            val found = evidence.keys
+            val previous = store.read("history", definitions)
+            val changes = TrackerHistory.changes(previous?.fingerprint,
+                previous?.result?.trackers?.map { it.id }?.toSet().orEmpty(), fingerprint, found, complete,
+                TrackerChange(previous?.result?.addedIds.orEmpty(), previous?.result?.removedIds.orEmpty()))
+            val result = ScanResult.Success(definitions.filter { it.id in found }.sortedBy { it.name.lowercase(Locale.ROOT) },
+                complete, System.currentTimeMillis(), changes.added, changes.removed,
+                evidence.mapValues { it.value.toList() }, inspection, fingerprint.versionCode, database, fingerprint.installationStamp())
+            persistIfCurrent {
+                val stored = StoredTrackerScan(fingerprint, result)
+                store.write("current", stored)
+                if (complete) store.write("history", stored)
             }
-        }
-        return true
+            result
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { ScanResult.Failed }
     }
 
-    private fun readInt(bytes: ByteArray, offset: Int): Int {
-        if (offset + 3 >= bytes.size) return -1
-        return (bytes[offset].toInt() and 0xFF) or
-            ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
-            ((bytes[offset + 2].toInt() and 0xFF) shl 16) or
-            ((bytes[offset + 3].toInt() and 0xFF) shl 24)
+    @Suppress("DEPRECATION")
+    private fun packageSnapshot(context: Context, name: String, userId: Int): PackageSnapshot? {
+        if (userId < 0 || name.isBlank()) return null
+        val flags = PackageManager.GET_ACTIVITIES or PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES or
+            PackageManager.GET_PROVIDERS or PackageManager.GET_PERMISSIONS or PackageManager.GET_DISABLED_COMPONENTS
+        val pm = context.packageManager
+        if (userId == Process.myUid() / 100_000) {
+            val info = pm.getPackageInfo(name, flags)
+            val app = info.applicationInfo ?: return null
+            if (app.uid < 0 || app.uid / 100_000 != userId) return null
+            val paths = listOfNotNull(app.sourceDir) + app.splitSourceDirs.orEmpty()
+            return PackageSnapshot(info, app, paths.distinct().sorted(), paths.size <= MAX_APKS, true, app.uid)
+        }
+        // CrossUserAppInfo has a primary-user fallback for labels. Reject it for security-sensitive identities.
+        val accessible = CrossUserAppInfo.applicationInfo(context, name, userId)?.takeIf {
+            it.uid >= 0 && it.uid / 100_000 == userId
+        }
+        val known = if (accessible == null) MultiUserApps.cachedSnapshot(context).apps.firstOrNull {
+            it.userId == userId && it.packageName == name && it.uid / 100_000 == userId
+        } else null
+        val path = accessible?.sourceDir ?: known?.apkPath ?: return null
+        val source = File(path).let { if (it.isDirectory) File(it, "base.apk") else it }
+        val info = pm.getPackageArchiveInfo(source.path, flags)?.takeIf { it.packageName == name } ?: return null
+        val app = accessible ?: info.applicationInfo ?: return null
+        val siblings = source.parentFile?.listFiles { file -> file.isFile && file.extension == "apk" }
+        val paths = if (accessible != null) (listOf(source.path) + accessible.splitSourceDirs.orEmpty()).distinct()
+            else siblings?.map { it.path }?.sorted() ?: listOf(source.path)
+        // A cached shell inventory cannot establish that a locked/inaccessible profile is still installed.
+        return PackageSnapshot(info, app, paths.sorted(), paths.size <= MAX_APKS && accessible != null,
+            false, accessible?.uid ?: known?.uid)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun versionCode(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+
+    private fun inventory(path: String, checkCancelled: () -> Unit): ApkInventory {
+        val file = File(path)
+        val dex = mutableListOf<String>()
+        var hasManifest = false
+        var readable = true
+        var available = false
+        var complete = true
+        val digest = MessageDigest.getInstance("SHA-256")
+        try {
+            ZipFile(file).use { zip ->
+                available = true
+                val entries = zip.entries()
+                var count = 0
+                val seen = hashSetOf<String>()
+                while (entries.hasMoreElements()) {
+                    checkCancelled()
+                    if (++count > MAX_ZIP_ENTRIES) { readable = false; complete = false; break }
+                    val entry = entries.nextElement()
+                    digest.update("${entry.name}\u0000${entry.crc}:${entry.size}:${entry.compressedSize}\n".toByteArray(Charsets.UTF_8))
+                    val isDex = dexName.matches(entry.name)
+                    if (isDex || entry.name == "AndroidManifest.xml") {
+                        if (!seen.add(entry.name) || entry.size < 0 || entry.crc < 0) { readable = false; complete = false }
+                    }
+                    if (isDex) {
+                        if (dex.size < MAX_DEX_FILES) dex.add(entry.name) else complete = false
+                    }
+                    if (entry.name.endsWith(".dex") && !isDex) complete = false
+                    if (entry.name == "AndroidManifest.xml") hasManifest = true
+                }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { readable = false; complete = false }
+        val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return ApkInventory(ApkFingerprint(file.absolutePath, file.length(), file.lastModified(), hash, readable), dex, hasManifest,
+            available, complete)
+    }
+
+    private fun inspectPackage(snapshot: PackageSnapshot): PackageInspection {
+        val info = snapshot.info
+        val components = buildList {
+            info.activities?.forEach { add(InspectedComponent(it.name, "activity", it.exported, it.enabled && snapshot.app.enabled, it.permission)) }
+            info.services?.forEach { add(InspectedComponent(it.name, "service", it.exported, it.enabled && snapshot.app.enabled, it.permission)) }
+            info.receivers?.forEach { add(InspectedComponent(it.name, "receiver", it.exported, it.enabled && snapshot.app.enabled, it.permission)) }
+            info.providers?.forEach { add(InspectedComponent(it.name, "provider", it.exported, it.enabled && snapshot.app.enabled,
+                listOfNotNull(it.readPermission, it.writePermission).distinct().joinToString(", ").ifEmpty { null })) }
+        }
+        val permissions = info.requestedPermissions.orEmpty().mapIndexed { i, permission ->
+            val granted = if (!snapshot.grantsKnown) null else info.requestedPermissionsFlags?.getOrNull(i)?.let {
+                it and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0
+            }
+            InspectedPermission(permission, granted)
+        }
+        @Suppress("DEPRECATION")
+        return PackageInspection(components, permissions, false, info.sharedUserId, snapshot.uid)
+    }
+
+    private fun refreshRuntimeInspection(cached: PackageInspection?, snapshot: PackageSnapshot): PackageInspection {
+        val runtime = inspectPackage(snapshot)
+        if (cached == null) return runtime
+        val components = cached.components.associateByTo(linkedMapOf()) { it.type to it.name }
+        runtime.components.forEach { component ->
+            components[component.type to component.name] = component.copy(
+                bootReceiver = components[component.type to component.name]?.bootReceiver == true)
+        }
+        val grants = runtime.permissions.associate { it.name to it.granted }
+        return cached.copy(components = components.values.toList(), permissions = cached.permissions.map {
+            it.copy(granted = grants[it.name])
+        }, sharedUserId = runtime.sharedUserId, uid = runtime.uid)
+    }
+
+    internal fun invalidateDisk(context: Context, name: String, userId: Int, forget: Boolean = false) {
+        CacheStore(context, name, userId).delete("current")
+        if (forget) CacheStore(context, name, userId).delete("history")
+    }
+
+    private class CacheStore(context: Context, name: String, userId: Int) {
+        private val directory = File(context.filesDir, "tracker_scans")
+        private val key = TrackerRegistry.sha256(AppKey.of(userId, name).toByteArray(Charsets.UTF_8))
+        private fun file(suffix: String) = AtomicFile(File(directory, "$key.$suffix.json"))
+        fun read(suffix: String, definitions: List<Tracker>): StoredTrackerScan? = try {
+            file(suffix).openRead().use { input ->
+                StoredTrackerScan.decode(input.readBytesBounded(2_000_000)?.toString(Charsets.UTF_8), definitions)
+            }
+        } catch (_: Exception) { null }
+        fun write(suffix: String, scan: StoredTrackerScan) {
+            val bytes = scan.encode().toByteArray(Charsets.UTF_8)
+            if (bytes.size > 2_000_000) return
+            directory.mkdirs()
+            val atomic = file(suffix)
+            val output = atomic.startWrite()
+            try { output.write(bytes); atomic.finishWrite(output) } catch (error: Exception) { atomic.failWrite(output) }
+        }
+        fun delete(suffix: String) { file(suffix).delete() }
     }
 }

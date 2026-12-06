@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -40,6 +41,7 @@ def trim(raw_trackers):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true", help="report changes without writing")
+    parser.add_argument("--input", help="saved Exodus API response for a reproducible offline update")
     args = parser.parse_args()
 
     if not os.path.isfile(ASSET):
@@ -48,16 +50,23 @@ def main():
     with open(ASSET, encoding="utf-8") as f:
         old = {t["id"]: t for t in json.load(f)["trackers"]}
 
-    new_list = trim(fetch())
+    if args.input:
+        with open(args.input, encoding="utf-8") as source:
+            raw = json.load(source)["trackers"]
+    else:
+        raw = fetch()
+    new_list = trim(raw)
+    if not new_list:
+        sys.exit("Refusing to replace the bundled catalog with an empty response")
     new = {t["id"]: t for t in new_list}
 
     added = [new[i]["name"] for i in sorted(set(new) - set(old))]
     removed = [old[i]["name"] for i in sorted(set(old) - set(new))]
     changed = [new[i]["name"] for i in sorted(set(old) & set(new))
-               if old[i]["signatures"] != new[i]["signatures"]]
+               if old[i] != new[i]]
 
     print("upstream: %d definitions (was %d)" % (len(new), len(old)))
-    for label, names in (("added", added), ("removed", removed), ("signatures changed", changed)):
+    for label, names in (("added", added), ("removed", removed), ("metadata or signatures changed", changed)):
         print("  %s: %s" % (label, ", ".join(names) if names else "none"))
 
     if args.dry_run:
@@ -70,6 +79,8 @@ def main():
     payload = {
         "version": 1,
         "source": API,
+        "source_sha256": hashlib.sha256(json.dumps(raw, sort_keys=True, ensure_ascii=False,
+                                                  separators=(",", ":")).encode()).hexdigest(),
         "license": "ODbL-1.0",
         "license_url": "https://opendatacommons.org/licenses/odbl/1-0/",
         "attribution": "Tracker definitions derived from the Exodus Privacy database, "

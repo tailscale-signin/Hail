@@ -28,6 +28,7 @@ on:
       - '!.github/scripts/test-shortcut-icons.sh'
       - '!.github/scripts/test-shortcut-staging.sh'
       - '!.github/scripts/install-network-fixture.sh'
+      - '!.github/scripts/install-tracker-fixtures.sh'
       - '!.github/scripts/firewall-echo-server.py'
       - '!.github/fixtures/network/**'
       - '!.github/scripts/check-device-results.py'

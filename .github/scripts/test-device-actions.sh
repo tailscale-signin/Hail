@@ -68,6 +68,7 @@ XML
 for name in one two; do install_fixture "$name"; done
 install_fixture dormant false
 bash .github/scripts/install-network-fixture.sh
+bash .github/scripts/install-tracker-fixtures.sh
 python3 .github/scripts/firewall-echo-server.py > "$report/firewall-echo.log" 2>&1 &
 firewall_echo_pid=$!
 # Exercise the same shell-backed Shizuku release and consent screen used on an unrooted phone.
@@ -86,6 +87,8 @@ classes+=,com.aistra.hail.privacy.FirewallPrivacyLaunchTest
 classes+=,com.aistra.hail.privacy.PrivacySecuritySettingsTest
 classes+=,com.aistra.hail.privacy.PrivacyNotificationSettingsTest
 classes+=,com.aistra.hail.ui.firewall.WorkingModeMigrationTest
+classes+=,com.aistra.hail.trackers.TrackerScanIntegrationTest
+classes+=,com.aistra.hail.ui.apps.TrackerLabelsTest,com.aistra.hail.ui.firewall.TrackerRowTest
 # Have the complete APK on the device before instrumentation starts. Keep Android's startup diagnostics on failure.
 capture_runner_state() {
     local prefix="$1"
