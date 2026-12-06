@@ -202,14 +202,17 @@ class ForegroundDetectionService : Service() {
 
     private fun promoteToForeground(): Boolean {
         return try {
-            // Acknowledge Android's start before reading policy journals or building
-            // notification controls. The full notification follows initialization.
-            val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            // Acknowledge Android's start before reading policy journals. Every
+            // published version has real controls: Android can defer or shed later
+            // updates, so the initial notification must already be usable.
+            val notification = FirewallNotificationControls.addExplicitStop(this,
+                NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(getString(R.string.hail_fw_privacy_observer_title))
                 .setContentText(getString(R.string.hail_fw_privacy_observer_summary))
                 .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
+                .setContentIntent(FirewallNotificationControls.open(this))
                 .setOngoing(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setPriority(NotificationCompat.PRIORITY_LOW))
                 .build()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
@@ -397,7 +400,9 @@ class ForegroundDetectionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
-        if (!promoteToForeground()) {
+        // onCreate already acknowledged the foreground start. Reposting the
+        // startup notification here can replace richer controls that are live.
+        if (!foregroundAcknowledged && !promoteToForeground()) {
             if (stopSelfResult(startId)) lifecycle.promotionFailed()
             return START_NOT_STICKY
         }
@@ -416,9 +421,9 @@ class ForegroundDetectionService : Service() {
         if (!foregroundAcknowledged || lifecycle.phase != ForegroundDetectionLifecycle.Phase.RUNNING) return
         if (!ForegroundTaskWatcher.isActiveFor(watchOwner)) eventObserverAttempted = false
         recoveryRequested = true
+        updateNotification(lastManagedPackage)
         startPolling()
         reconcile.trySend(Unit)
-        updateNotification(lastManagedPackage)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
