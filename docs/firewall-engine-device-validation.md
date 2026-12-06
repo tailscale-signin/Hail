@@ -4,7 +4,7 @@ The `verify` CI job runs the actual firewall backend and socket fixtures on Andr
 
 | Acceptance case | Evidence | Runs in |
 | --- | --- | --- |
-| Partial activation | A real installed UID is denied while an unresolved selected package remains selected, requested, and pending. Only the installed app is verified. | CI and physical session |
+| Partial activation | A real installed UID is denied while an unresolved selected package remains selected, requested, and pending. Only the installed app is verified. A subsequent stop cancels the never-applied request, restores the owned manual rule, and preserves an independent automatic deny. | CI and physical session |
 | Pending reconciliation | A deliberately staged lost completion record is recovered through the live backend. Retrying one rule preserves another verified deny. Pending allow and deny counts clear only after readback succeeds. | CI and physical session |
 | Watcher stream recovery | Stopping the actual foreground subscription causes the running service to start another subscription. The replacement observes the visible app and restores its deny after it leaves the foreground. | CI and physical session |
 | Automatic and manual ownership | Freezing and thawing preserve an independently requested manual rule; manual disable preserves an automatic rule; explicitly removed automatic protection stays removed. | CI and physical session |

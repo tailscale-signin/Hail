@@ -6,6 +6,34 @@ import org.junit.Test
 class FreezeFirewallPolicyTest {
     private val aliases = setOf("app.one", "app.alias")
 
+    @Test fun automaticAcquisitionDistinguishesProtectedUidsFromMissingMetadata() {
+        for (uid in listOf(1000, 9999, 10 * AppIds.PER_USER_RANGE + 1000)) {
+            val error = requireNotNull(FreezeFirewallPolicy.eligibilityError(
+                frozen = true, uid = uid, protectedAlias = false, blockable = true))
+            assertEquals(setOf("UID_NOT_BLOCKABLE"), FirewallFailureCategories.of(listOf(error)))
+        }
+        val unresolved = requireNotNull(FreezeFirewallPolicy.eligibilityError(
+            frozen = true, uid = null, protectedAlias = false, blockable = true))
+        assertEquals(setOf("UID_UNRESOLVED"), FirewallFailureCategories.of(listOf(unresolved)))
+        assertNull(FreezeFirewallPolicy.eligibilityError(
+            frozen = true, uid = 10000, protectedAlias = false, blockable = true))
+        assertNull(FreezeFirewallPolicy.eligibilityError(
+            frozen = true, uid = 10 * AppIds.PER_USER_RANGE + 10000, protectedAlias = false, blockable = true))
+    }
+
+    @Test fun cleanupDoesNotAcquireAutomaticSystemUidRestrictions() {
+        for (uid in listOf(null, 1000, 9999, 10000)) {
+            assertNull(FreezeFirewallPolicy.eligibilityError(
+                frozen = false, uid = uid, protectedAlias = false, blockable = true))
+        }
+        for (frozen in listOf(false, true)) {
+            assertEquals(setOf("UID_NOT_BLOCKABLE"), FirewallFailureCategories.of(listOf(requireNotNull(
+                FreezeFirewallPolicy.eligibilityError(frozen, 10000, protectedAlias = true, blockable = true)))))
+            assertEquals(setOf("UID_NOT_BLOCKABLE"), FirewallFailureCategories.of(listOf(requireNotNull(
+                FreezeFirewallPolicy.eligibilityError(frozen, 999, protectedAlias = false, blockable = false)))))
+        }
+    }
+
     @Test fun scopedRetryKeepsPendingIntentWithoutClaimingUntrackedApps() {
         assertEquals(setOf("pending.app"), FreezeFirewallPolicy.retryKeys(
             setOf("verified.owner"), setOf("pending.app"),

@@ -37,4 +37,39 @@ class FirewallOwnershipTest {
         assertEquals(2, FirewallOwnership.mergedRule(listOf(2, 0)))
         assertEquals(0, FirewallOwnership.mergedRule(listOf(0, 0)))
     }
+
+    @Test fun neverAppliedResolvedOrMissingRequestCanBeCancelled() {
+        val records = mapOf((10001 to 9) to FirewallOwnership.Record(0, 2, keys = setOf("other.app")))
+        assertEquals(false, FirewallOwnership.hasOwnedRuleForKey(records, "unapplied.app", 1000))
+        assertEquals(false, FirewallOwnership.hasOwnedRuleForKey(records, "missing.app", null, packageAbsent = true))
+        assertEquals(false, FirewallOwnership.hasOwnedRuleForKey(emptyMap(), "unapplied.app", 1000))
+        assertEquals(false, FirewallOwnership.hasOwnedRuleForKey(emptyMap(), "missing.app", null))
+    }
+
+    @Test fun sharedUidOrReinstalledPackageCannotAbandonOwnedCleanup() {
+        val records = mapOf((10001 to 12) to FirewallOwnership.Record(0, 0, pending = 2,
+            keys = setOf("original.app")))
+        assertEquals(true, FirewallOwnership.hasOwnedRuleForKey(records, "shared.alias", 10001))
+        assertEquals(true, FirewallOwnership.hasOwnedRuleForKey(records, "original.app", 10002))
+        assertEquals(true, FirewallOwnership.hasOwnedRuleForKey(records, "original.app", null))
+        assertEquals(true, FirewallOwnership.hasOwnedRuleForKey(records, "original.app", null, packageAbsent = true))
+        assertEquals(true, FirewallOwnership.hasOwnedRuleForKey(records, "10:original.app", 1010002))
+    }
+
+    @Test fun anonymousLegacyOrLeasedRecordsCannotBeTreatedAsUnowned() {
+        val legacy = mapOf((10001 to 9) to FirewallOwnership.Record(0, 2))
+        assertNull(FirewallOwnership.hasOwnedRuleForKey(legacy, "unknown.app", 10002))
+        assertNull(FirewallOwnership.hasOwnedRuleForKey(legacy, "missing.app", null))
+        assertNull(FirewallOwnership.hasOwnedRuleForKey(legacy, "missing.app", null, packageAbsent = true))
+        assertEquals(true, FirewallOwnership.hasOwnedRuleForKey(legacy, "shared.alias", 10001))
+        val leased = mapOf((10001 to 9) to FirewallOwnership.Record(0, 0, leased = true,
+            keys = setOf("leased.app")))
+        assertEquals(true, FirewallOwnership.hasOwnedRuleForKey(leased, "leased.app", 10001))
+    }
+
+    @Test fun unresolvedAliasCannotBeProvedUnownedFromDifferentPackageNames() {
+        val records = mapOf((10001 to 9) to FirewallOwnership.Record(0, 2, keys = setOf("original.app")))
+        assertNull(FirewallOwnership.hasOwnedRuleForKey(records, "unresolved.alias", null))
+        assertNull(FirewallOwnership.hasOwnedRuleForKey(records, "10:unresolved.alias", null))
+    }
 }

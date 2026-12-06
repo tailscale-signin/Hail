@@ -99,9 +99,9 @@ internal object FirewallFailureCategories {
         "SNAPSHOT_MAP_CHANGED", "SNAPSHOT_MAP_READ", "SNAPSHOT_CONFIG_MISSING",
         "SNAPSHOT_MAP_MISSING", "SNAPSHOT_CHAIN_MISMATCH", "SHIZUKU_BIND_EXCEPTION",
         "SHIZUKU_BIND_INVALIDATED", "SHIZUKU_BIND_TIMEOUT", "SHIZUKU_SERVER_TOO_OLD",
-        "SHIZUKU_MIGRATION_RECOVERY", "SHIZUKU_MIGRATION_DEFERRED", "ROOT_HELPER_VERSION",
+        "SHIZUKU_MIGRATION_RECOVERY", "SHIZUKU_MIGRATION_DEFERRED", "SHIZUKU_HELPER_UPGRADE_REQUIRED", "ROOT_HELPER_VERSION",
         "ROOT_HELPER_START", "ROOT_REPLY_PENDING", "ROOT_WRITE_UNCERTAIN", "LADB_REPLY_UNCERTAIN",
-        "UID_BATCH_SNAPSHOT", "UID_BATCH_READBACK", "UID_RULE_CONFLICT", "UID_RULE_UNCERTAIN",
+        "UID_BATCH_SNAPSHOT", "UID_BATCH_READBACK", "UID_RULE_CONFLICT", "UID_RULE_UNCERTAIN", "UID_NOT_BLOCKABLE", "UID_UNRESOLVED",
         "UID_BATCH_REPLY_UNCERTAIN", "SHIZUKU_REPLY_UNCERTAIN",
         "UID_READBACK_UNAVAILABLE", "UID_WRITE_REPLY_UNCERTAIN", "UID_CAPABILITY_UNAVAILABLE", "UID_CHAIN_READBACK", "UID_VERIFY_INTERRUPTED",
         "LADB_AUTH_MISSING", "LADB_READ_TIMEOUT", "LADB_REPLY_TOO_LARGE", "LADB_ENDPOINT_OCCUPIED",
@@ -110,7 +110,7 @@ internal object FirewallFailureCategories {
     )
     private val codePattern = Regex("""\[([A-Z0-9_]+)]""")
     private val fallbackCodes = setOf("OWNERSHIP_CONFLICT", "PERMISSION_OR_AUTH", "RECOVERY_REQUIRED",
-        "BACKEND_UNAVAILABLE", "TIMEOUT", "SNAPSHOT_UNAVAILABLE", "READBACK_FAILED", "UID_UNRESOLVED", "UNCLASSIFIED")
+        "BACKEND_UNAVAILABLE", "TIMEOUT", "SNAPSHOT_UNAVAILABLE", "READBACK_FAILED", "UNCLASSIFIED")
 
     fun sanitize(categories: Collection<String>): Set<String> = categories.filterTo(sortedSetOf()) {
         it in knownCodes || it in fallbackCodes
@@ -132,6 +132,10 @@ internal object FirewallFailureCategories {
             "snapshot" in value || "owner map" in value -> "SNAPSHOT_UNAVAILABLE"
             "readback" in value -> "READBACK_FAILED"
             "unresolved" in value || "no uid" in value -> "UID_UNRESOLVED"
+            "unsupported system uid" in value || "hail's own uid cannot be firewalled" in value ||
+                "system uid is excluded" in value || "uid shares hail" in value ||
+                "can't set firewall rule for system app" in value -> "UID_NOT_BLOCKABLE"
+            "system uid package group could not be verified" in value -> "PACKAGE_STATE_UNAVAILABLE"
             else -> "UNCLASSIFIED"
         }
     }

@@ -44,7 +44,7 @@ class FirewallHelperMigrationTest {
     private val context = instrumentation.targetContext
     private val prefs = context.getSharedPreferences(FirewallSettings.PREF_NAME, Context.MODE_PRIVATE)
     private val legacyVersion = 4607
-    private val currentVersion = 4710
+    private val currentVersion = 4711
 
     private fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
         instrumentation.uiAutomation.executeShellCommand(command)
@@ -163,6 +163,13 @@ class FirewallHelperMigrationTest {
         assertNotEquals("A new Binder is required", prior.helper.asBinder(), current.asBinder())
         assertEquals(currentVersion, requireNotNull(connect(currentVersion, create = false)).version)
         assertEquals("Migration must not change chain state", before, current.getFirewallChainState())
+        // Read through the actual privileged Binder implementation. Older helpers
+        // reject this system application UID even though explicit policy allows it.
+        // This assertion never writes a system UID rule or acquires ownership.
+        val systemRules = current.getUidFirewallRules(intArrayOf(9), intArrayOf(1000))
+        assertEquals(1, systemRules.size)
+        assertTrue("The upgraded helper must read a system UID: ${systemRules.single()}",
+            systemRules.single() in setOf("OK 9:1000 0", "OK 9:1000 2"))
         assertFalse(PerUidFirewall.hasRecoveryState(context))
     }
 }

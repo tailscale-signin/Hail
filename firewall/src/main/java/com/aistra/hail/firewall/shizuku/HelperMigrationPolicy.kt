@@ -3,13 +3,27 @@ package com.aistra.hail.firewall.shizuku
 /** The service identity is a protocol revision, not an app release number. */
 internal object HelperMigrationPolicy {
     const val LEGACY_VERSION = 4607
-    const val CURRENT_VERSION = 4710
+    const val CURRENT_VERSION = 4711
 
     // API 12 only reports zero for a live service. Unknown/newer versions must
     // never be removed by guessing their version or ownership.
     fun mayReplace(observedVersion: Int, recoveryPending: Boolean, previouslyExposed: Boolean): Boolean =
-        observedVersion in setOf(LEGACY_VERSION, 4708, 4709) && !recoveryPending && !previouslyExposed
+        observedVersion in setOf(LEGACY_VERSION, 4708, 4709, 4710) && !recoveryPending && !previouslyExposed
 
-    fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, CURRENT_VERSION)
-    fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion == CURRENT_VERSION
+    fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, 4710, CURRENT_VERSION)
+    fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion in setOf(4710, CURRENT_VERSION)
+
+    /** An older live helper is retained until its ownership and leases are safely recovered. */
+    fun describeUidReply(observedVersion: Int?, uid: Int, reply: String): String {
+        val legacySystemUid = observedVersion in setOf(LEGACY_VERSION, 4708, 4709, 4710) &&
+            uid >= 0 && uid % 100_000 in 1_000 until 10_000
+        if (!legacySystemUid || !reply.startsWith("Error ")) return reply
+        // Keep the original response framing, so neither a refusal nor a malformed
+        // batch can become successful merely because its explanation is improved.
+        val split = reply.indexOf(' ', "Error ".length)
+        val prefix = if (split >= 0) reply.substring(0, split + 1) else "Error "
+        return prefix + "[SHIZUKU_HELPER_UPGRADE_REQUIRED] Retained helper $observedVersion cannot handle system UID rules. " +
+            "Restart the device and start Shizuku again to load the updated helper. " +
+            "Recovery records were preserved. " + reply.removePrefix(prefix)
+    }
 }

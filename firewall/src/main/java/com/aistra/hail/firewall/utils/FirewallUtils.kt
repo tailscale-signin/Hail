@@ -344,7 +344,7 @@ object FirewallUtils {
         if (block) ManualFirewallState.requestChain(prefs, true)
         if (!requireReady(context, errors)) return@performOperation false
         val protected = if (block) emptySet() else automaticProtectedKeys(context, prefs)
-        val cancelled = cancelUnownedUnresolvedAllows(context, allows - protected)
+        val cancelled = cancelUnownedAllows(context, allows - protected)
         val toApply = requested.filterNot { it in protected || it in cancelled }
         val executor = ShellExecutorProvider.forContext(context)
         if (block) {
@@ -467,7 +467,7 @@ object FirewallUtils {
             return false
         }
         ManualFirewallState.verifyChain(prefs)
-        val cancelled = cancelUnownedUnresolvedAllows(context, allow.toSet())
+        val cancelled = cancelUnownedAllows(context, allow.toSet())
         val toClear = allow.filterNot { it in cancelled }
         val cleared = executor.execBatch(FirewallCommands.unblockAll(toClear))
         logFailures(errors, toClear, cleared)
@@ -504,8 +504,9 @@ object FirewallUtils {
         val protected = FreezeFirewall.protectedKeys(context, prefs).toMutableSet()
         tracked.forEach { protected.addAll(sharedUidKeys(context, it)); protected.add(it) }
         val keepAutomatic = tracked.isNotEmpty()
+        val cancelled = cancelUnownedAllows(context, toUnblock - protected)
         val targets = if (keepAutomatic || WorkingMode.of(context) == WorkingMode.VPN)
-            toUnblock.filterNot { isSelfOrBackend(context, it) || it in protected } else emptyList()
+            toUnblock.filterNot { isSelfOrBackend(context, it) || it in protected || it in cancelled } else emptyList()
         val results = executor.execBatch(FirewallCommands.unblockAll(targets))
         logFailures(errors, targets, results)
         val chainResult = if (keepAutomatic) ShellResult(0, "", "") else executor.exec(FirewallCommands.CHAIN3_DISABLE)
@@ -513,7 +514,8 @@ object FirewallUtils {
         if (!chainOk) errors["_chain3"] = detail(chainResult)
         else ManualFirewallState.verifyChain(prefs)
         val verifiedAllows = if (!keepAutomatic && chainOk) toUnblock else
-            targets.filterIndexed { index, _ -> results.getOrNull(index)?.isEffectivelySuccess == true }.toSet() + protected.intersect(toUnblock)
+            targets.filterIndexed { index, _ -> results.getOrNull(index)?.isEffectivelySuccess == true }.toSet() +
+                protected.intersect(toUnblock) + cancelled
         ManualFirewallState.recordResults(prefs, emptySet(), toUnblock, emptySet(), verifiedAllows)
         val ok = chainOk && targets.indices.all { results.getOrNull(it)?.isEffectivelySuccess == true }
         if (ok) {
@@ -548,7 +550,7 @@ object FirewallUtils {
                     if (!chain.success) { errors["_chain3"] = detail(chain); return@performOperation false }
                     ManualFirewallState.verifyChain(prefs)
                 }
-                val cancelled = cancelUnownedUnresolvedAllows(context, allow - protected)
+                val cancelled = cancelUnownedAllows(context, allow - protected)
                 val safeAllow = allow.filterNot { it in protected || it in cancelled || isSelfOrBackend(context, it) }
                 val clearResults = executor.execBatch(FirewallCommands.unblockAll(safeAllow))
                 logFailures(errors, safeAllow, clearResults)
@@ -583,11 +585,11 @@ object FirewallUtils {
         return protected
     }
 
-    /** Only a complete ownership journal can prove a never-resolved request needs no cleanup. */
-    private suspend fun cancelUnownedUnresolvedAllows(context: Context, allows: Set<String>): Set<String> =
-        allows.filterTo(linkedSetOf()) { key ->
-            PerUidFirewall.resolveUidChecked(context, key) == null && PerUidFirewall.hasOwnedRuleForKey(context, key) == false
-        }
+    /** Cancel only requests proven never applied; this does not clear or verify a kernel rule. */
+    private suspend fun cancelUnownedAllows(context: Context, allows: Set<String>): Set<String> =
+        // VPN rules live in its own service, not the privileged UID journal.
+        if (WorkingMode.of(context) == WorkingMode.VPN) emptySet()
+        else PerUidFirewall.unownedRequestKeys(context, allows)
 
     private suspend fun applyPendingBlocks(context: Context, prefs: SharedPreferences, executor: ShellExecutor,
         targets: Set<String>, errors: MutableMap<String, String>): Set<String> {

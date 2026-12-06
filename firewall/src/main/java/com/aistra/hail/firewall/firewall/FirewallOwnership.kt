@@ -1,5 +1,7 @@
 package com.aistra.hail.firewall.firewall
 
+import com.aistra.hail.firewall.utils.AppKey
+
 /** Pure ownership decisions shared by the persistent journal and its tests. */
 internal object FirewallOwnership {
     data class Record(
@@ -22,4 +24,20 @@ internal object FirewallOwnership {
 
     /** A UID is indivisible. A deny must never be lost because an alias was later in a batch. */
     fun mergedRule(rules: Collection<Int>): Int = if (2 in rules) 2 else 0
+
+    /**
+     * False proves that cancelling a request cannot abandon a journaled Hail write.
+     * Check both identities: a reinstall may change the package UID, while a shared
+     * UID may be journaled under another package. Legacy rows lack that proof.
+     */
+    fun hasOwnedRuleForKey(records: Map<Pair<Int, Int>, Record>, key: String, uid: Int?,
+        packageAbsent: Boolean = false): Boolean? = when {
+        records.any { (target, record) ->
+            (uid != null && target.first == uid) ||
+                record.keys.any { AppKey.packageOf(it) == AppKey.packageOf(key) }
+        } -> true
+        records.values.any { it.keys.isEmpty() } -> null
+        uid == null && !packageAbsent && records.isNotEmpty() -> null
+        else -> false
+    }
 }

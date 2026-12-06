@@ -94,6 +94,26 @@ class FirewallNetworkTest {
             assertEquals(FirewallProtectionState.PARTIAL, receipt.protection)
             assertTrue(receipt.diagnosticSummary().startsWith("Hail firewall diagnostic v2\n"))
             assertFalse("The summary exposes counts rather than package identities", receipt.diagnosticSummary().contains(missing))
+
+            // An independent automatic rule keeps the chain active. Stopping the partial
+            // manual request must cancel the never-applied missing target, while restoring
+            // the journaled manual rule and preserving the automatic owner's live deny.
+            AppManager.changeFrozen(listOf(control), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+            try {
+                assertTrue(control in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+                val stopped = FirewallUtils.toggleResult(context, prefs, false)
+                assertTrue(stopped.diagnosticSummary(), stopped.success && stopped.errors.isEmpty())
+                assertFalse(ManualFirewallState.intent(prefs))
+                assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+                assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+                assertTrue(control in FreezeFirewall.owners(context))
+            } finally {
+                AppManager.changeFrozen(listOf(control), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                FreezeFirewall.disableExplicitly(context, control)
+            }
         }
     }
 
