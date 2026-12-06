@@ -80,6 +80,11 @@ internal class FirewallReconciliationGate {
 }
 
 internal object FirewallScopePolicy {
+    /** A saved scope never authorizes a new deny or cancels a requested release. */
+    fun migrationTargets(intent: Boolean, requested: Set<String>, pendingBlocks: Set<String>,
+                         pendingAllows: Set<String>): Set<String> =
+        if (intent) (requested + pendingBlocks) - pendingAllows else emptySet()
+
     fun isIsolated(uidAliases: Set<String>, changedKeys: Set<String>, manualClaims: Set<String>): Boolean =
         uidAliases.isNotEmpty() && (uidAliases - changedKeys).intersect(manualClaims).isEmpty()
 }

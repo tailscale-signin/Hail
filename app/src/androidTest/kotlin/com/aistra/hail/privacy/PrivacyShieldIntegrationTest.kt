@@ -63,11 +63,20 @@ class PrivacyShieldIntegrationTest {
                 assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
             }
             capture(scenario, "settings-access", listOf(R.string.privacy_access_title, R.string.privacy_lock_hail))
+            assertFalse("Help should not clutter the settings screen",
+                device.hasObject(By.textContains(context.getString(R.string.privacy_lock_hail_summary))))
+            awaitText(R.string.privacy_lock_hail).longClick()
+            awaitText(R.string.privacy_lock_hail_summary)
+            assertFalse("Reading help must not enable authentication", HailData.biometricLogin)
+            awaitText(R.string.privacy_lock_hail).longClick()
+            waitFor("Help can be collapsed without changing the setting") {
+                !device.hasObject(By.textContains(context.getString(R.string.privacy_lock_hail_summary)))
+            }
             val controls = listOf(
                 R.string.privacy_lock_hail, R.string.privacy_require_device_unlock,
                 R.string.privacy_hide_recents, R.string.privacy_recent_shortcuts,
-                R.string.privacy_guard_enabled, R.string.privacy_guard_strict,
-                R.string.privacy_refreeze_enabled, R.string.privacy_refreeze_delay,
+                R.string.privacy_guard_enabled, R.string.privacy_guard_strict, R.string.privacy_firewall_frozen_apps,
+                R.string.privacy_refreeze_enabled,
                 R.string.privacy_lockdown_enabled, R.string.privacy_lockdown_screen_off, R.string.privacy_restore_enabled,
                 R.string.privacy_firewall_launch_toast, R.string.privacy_hide_notification_details,
                 R.string.privacy_record_diagnostics, R.string.privacy_diagnostics_enabled
@@ -75,7 +84,7 @@ class PrivacyShieldIntegrationTest {
             for (control in controls) {
                 scrollTo(By.textContains(context.getString(control)))
                 assertNoDashboardActions()
-                if (control == R.string.privacy_refreeze_delay) capture(scenario, "settings-automation")
+                if (control == R.string.privacy_refreeze_enabled) capture(scenario, "settings-automation")
             }
             capture(scenario, "settings-diagnostics", listOf(R.string.privacy_diagnostics_enabled))
             for (removed in listOf("PrivacyAuditRepository", "PrivacyAuditSnapshot", "PrivacySnapshotCache")) {
@@ -192,29 +201,37 @@ class PrivacyShieldIntegrationTest {
                     assertTrue(switchMatches(R.string.privacy_refreeze_enabled, checked = false, enabled = false))
                     return@use
                 }
+                scrollTo(By.textContains(context.getString(R.string.privacy_refreeze_enabled)))
+                assertFalse("Delay is hidden while refreezing is off",
+                    device.hasObject(By.textContains(context.getString(R.string.privacy_refreeze_delay))))
                 clickSwitch(R.string.privacy_refreeze_enabled, checkedBeforeClick = false)
                 waitFor("The refreeze switch writes its real setting") { PrivacyRuntime.settings(context).refreezeOnLeave }
-                scrollTo(By.textContains(context.getString(R.string.privacy_refreeze_delay))).click()
-                val input = requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 10_000))
+                scrollTo(By.textContains(context.getString(R.string.privacy_refreeze_delay)))
+                val input = scrollTo(By.clazz("android.widget.EditText"))
+                input.click()
                 input.text = "0"
-                waitFor("The delay cannot be saved outside its supported range") {
-                    device.findObject(By.text(context.getString(R.string.privacy_save)))?.isEnabled == false
+                waitFor("Invalid input is identified inline") {
+                    device.hasObject(By.textContains(context.getString(R.string.privacy_delay_range)))
                 }
+                assertEquals("Invalid input must not alter the saved delay", 10, PrivacyRuntime.settings(context).delaySeconds)
                 input.text = "23"
-                waitFor("A supported delay can be saved") {
-                    device.findObject(By.text(context.getString(R.string.privacy_save)))?.isEnabled == true
+                waitFor("Valid delay saves immediately without a dialog or Save action") {
+                    PrivacyRuntime.settings(context).delaySeconds == 23
                 }
-                awaitText(R.string.privacy_save).click()
-                waitFor("The delay is saved without a protection action") { PrivacyRuntime.settings(context).delaySeconds == 23 }
+                assertFalse(device.hasObject(By.text(context.getString(R.string.privacy_save))))
+                device.pressBack()
                 scenario.recreate()
                 waitFor("Both refreeze preferences survive activity recreation") {
                     PrivacyRuntime.settings(context).let { it.refreezeOnLeave && it.delaySeconds == 23 }
                 }
                 scrollTo(By.textContains(context.getString(R.string.privacy_refreeze_delay)))
-                assertTrue(device.hasObject(By.textContains(context.resources.getQuantityString(
-                    R.plurals.privacy_refreeze_delay_value, 23, 23))))
+                assertTrue(scrollTo(By.clazz("android.widget.EditText")).text.contains("23"))
                 clickSwitch(R.string.privacy_refreeze_enabled, checkedBeforeClick = true, upwards = true)
                 waitFor("The recreated refreeze switch remains connected") { !PrivacyRuntime.settings(context).refreezeOnLeave }
+                waitFor("Disabling refreeze collapses its delay without deleting the saved value") {
+                    !device.hasObject(By.textContains(context.getString(R.string.privacy_refreeze_delay)))
+                }
+                assertEquals(23, PrivacyRuntime.settings(context).delaySeconds)
                 assertNoDashboardActions()
             }
         } finally {

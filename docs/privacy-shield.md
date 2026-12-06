@@ -1,7 +1,11 @@
 # Privacy settings
 
 The Privacy tab contains settings for Hail's own interface, launches, automation,
-notifications and diagnostic data. Its four groups are **Access**, **Protection**, **Notifications** and **Diagnostics**. There are no audit cards,
+notifications and diagnostic data. Its four groups are **Access**, **Protection**,
+**Notifications** and **Diagnostics**. Compact rounded sections contain short labels,
+icons and immediately saved toggles. Long press reveals the explanation without
+changing the preference; the same action is exposed to accessibility services.
+There are no audit cards,
 verification counters, refresh/recheck buttons, quick actions, profile information
 or links to Android settings. Opening the tab reads saved configuration without
 requesting a privacy audit or enforcement readback.
@@ -22,9 +26,10 @@ Defaults apply when no saved preference exists. Upgrades retain saved choices.
 | Recent app shortcuts | Allow recently opened apps in Hail's launcher shortcut menu. Turning this off removes dynamic recent shortcuts, preserving deliberately pinned shortcuts. | Off |
 | Protect app launches | Verify already-requested manual/lockdown network protection before thaw and launch; repair stale authorized rules. | On |
 | Stop unprotected launches | Refuse a Hail launch when required network protection cannot be verified. Applies while launch protection is enabled. | On |
+| Firewall frozen apps | Acquire automatic UID protection after a confirmed freeze. Turning this off releases only freeze-owned claims, preserving manual and lockdown rules; unavailable cleanup remains durable and is retried. Off prevents acquisition after reboot/reconnect or delayed events. | On |
 | Refreeze apps after use | Observe departures from managed apps, wait the delay, then recheck foreground and safety exclusions before freezing. | Off |
-| Refreeze delay | Configure a delay from 1 to 300 seconds. | 10 seconds |
-| Privacy lockdown | Request or release the existing owned freeze/network operation. The switch shows requested policy, not verification; release preserves independently owned protection. | Off |
+| Refreeze delay | Expanded inline only while refreezing is enabled. Valid values from 1 to 300 seconds save immediately; invalid/incomplete input leaves the saved value unchanged. | 10 seconds |
+| Lockdown | Request or release the existing owned freeze/network operation. The switch shows requested policy, not verification; release preserves independently owned protection. | Off |
 | Lockdown on screen off | Activate the existing owned network-block/freeze operation on screen-off, subject to foreground and safety checks. Screen-on does not release an active lockdown. | Off |
 | Restore manual firewall | Restore existing requested manual protection after reboot or backend reconnection with Shizuku/root. Explicit Off stays off. | Off |
 | Firewall launch toast | Show the exact `Firewall enabled` message only for verified unconditional all-network blocking. Conditional and metered-only policies stay silent. | On |
@@ -87,6 +92,13 @@ Runtime recovery and launch verification remain active where needed for enforcem
 they are not Privacy-screen audit controls. Operation/backend errors remain on the
 relevant firewall and operation surfaces. Removing the dashboard does not turn a saved
 request into verified protection.
+
+The independent **Local** entry belongs in each app's expanded Firewall controls. It
+combines LAN and IP loopback rather than suggesting that either alone proves local
+isolation. Existing UID backends do not provide that complete independent scope, so
+the entry is unavailable with an explanation. Privacy does not duplicate it with a
+nonfunctional global toggle. Android Binder, intents, content providers and Unix
+domain sockets are outside IP filtering.
 
 ## Data and protection boundaries
 

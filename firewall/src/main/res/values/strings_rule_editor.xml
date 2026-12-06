@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hail_fw_network_wifi">Wi-Fi</string>
+    <string name="hail_fw_network_mobile">Mobile</string>
+    <string name="hail_fw_network_local">Local</string>
+    <string name="hail_fw_network_vpn">VPN</string>
+    <string name="hail_fw_network_block">Block</string>
+    <string name="hail_fw_network_allow">Allow</string>
+    <string name="hail_fw_network_unavailable">Unavailable</string>
+    <string name="hail_fw_network_rule_description">%1$s: %2$s. %3$s</string>
+    <string name="hail_fw_scope_all_short">All networks</string>
+    <string name="hail_fw_scope_metered_short">Metered</string>
+    <string name="hail_fw_scope_all_help">Block this app’s covered network traffic. Granular local or VPN isolation is not provided by this backend.</string>
+    <string name="hail_fw_scope_metered_help">Block metered connections, including mobile data and Wi-Fi marked as metered. This is not a cellular-only rule.</string>
+    <string name="hail_fw_expand_rules">Expand rules for %1$s</string>
+    <string name="hail_fw_collapse_rules">Collapse rules for %1$s</string>
+    <string name="hail_fw_rule_disabled_summary">Off · %1$s</string>
+    <string name="hail_fw_rule_whitelist_allow">Whitelist · Allow</string>
+    <string name="hail_fw_rule_whitelist_block">Whitelist · Block</string>
+    <string name="hail_fw_rule_whitelist_excluded">Whitelist · Excluded</string>
+    <string name="hail_fw_rule_focus">Follows Hail focus</string>
+    <string name="hail_fw_app_rule_description">%1$s. %2$s. %3$s</string>
+    <string name="hail_fw_saved_rule_summary">Saved: %1$s</string>
+    <string name="hail_fw_rules_global_override">%1$s governs access</string>
+    <string name="hail_fw_rules_global_help">Your per-app rules are saved. The current global policy controls access until you choose Per-app rules in Firewall settings.</string>
+    <string name="hail_fw_rules_store_failed">Could not save firewall rules</string>
+    <string name="hail_fw_rule_batch">Edit selected app rules</string>
+    <string name="hail_fw_rule_batch_title">Selected apps: %1$d</string>
+    <string name="hail_fw_rule_batch_scope">Current filtered selection</string>
+    <string name="hail_fw_rule_batch_empty">Select apps to edit their rules</string>
+    <string name="hail_fw_rule_help_always">Keep the selected network restrictions active whenever this app’s firewall is on.</string>
+    <string name="hail_fw_rule_help_screen">Apply the selected restrictions when the screen is off or the device is locked, using the configured screen-lock delay.</string>
+    <string name="hail_fw_rule_help_foreground">Allow selected network access only while this app is confirmed in the foreground.</string>
+    <color name="hail_fw_network_allowed_color">#257647</color>
+</resources>

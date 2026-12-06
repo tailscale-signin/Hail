@@ -7,30 +7,66 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Shortcut
+import androidx.compose.material.icons.outlined.AcUnit
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.PrivacyTip
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.ScreenLockPortrait
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -41,7 +77,9 @@ import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.privacy.FirewallNotificationPrivacy
 import com.aistra.hail.firewall.privacy.FirewallPrivacy
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
+import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.privacy.HailPrivacySettings
+import com.aistra.hail.privacy.PrivacyAutomationPolicy
 import com.aistra.hail.privacy.PrivacyAutomationSettings
 import com.aistra.hail.privacy.PrivacyRuntime
 import com.aistra.hail.ui.DeviceUnlock
@@ -51,21 +89,21 @@ import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.DiagnosticPrivacy
 import com.aistra.hail.utils.HShortcuts
 import com.aistra.hail.utils.HUI
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import me.zhanghai.compose.preference.ProvidePreferenceLocals
-import me.zhanghai.compose.preference.SwitchPreference
-import me.zhanghai.compose.preference.preference
-import me.zhanghai.compose.preference.preferenceCategory
+import kotlinx.coroutines.withContext
 
-/** Saved privacy preferences only. Opening this screen never checks or reapplies protection. */
+/** Privacy controls. Opening this screen only observes existing protection state. */
 class PrivacyShieldFragment : MainFragment() {
     private var preferences by mutableStateOf(PrivacyPreferences())
     private var lockdownRequested by mutableStateOf(PrivacyRuntime.state.value.lockdownRequested)
     private var lockdownBusy by mutableStateOf(PrivacyRuntime.state.value.busy)
     private var lockdownRequestPending by mutableStateOf(false)
+    private var changingFrozenAppProtection by mutableStateOf(false)
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View {
         readPreferences()
@@ -74,9 +112,7 @@ class PrivacyShieldFragment : MainFragment() {
             setContent {
                 AppTheme {
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background,
-                        contentColor = MaterialTheme.colorScheme.onBackground) {
-                        ProvidePreferenceLocals { PrivacyScreen() }
-                    }
+                        contentColor = MaterialTheme.colorScheme.onBackground) { PrivacyScreen() }
                 }
             }
         }
@@ -110,6 +146,7 @@ class PrivacyShieldFragment : MainFragment() {
             launchGuard = PrivacyEnforcementCoordinator.launchGuardEnabled(context),
             strictLaunch = PrivacyEnforcementCoordinator.strictLaunchEnabled(context),
             automation = PrivacyRuntime.settings(context),
+            firewallFrozenApps = FreezeFirewall.automaticEnabled(context),
             restoreFirewall = FirewallPrivacy.automaticRestorationEnabled(context),
             restorationSupported = FirewallPrivacy.automaticRestorationSupported(context),
             launchToast = FirewallPrivacy.launchToastEnabled(context),
@@ -168,98 +205,132 @@ class PrivacyShieldFragment : MainFragment() {
         }
     }
 
+    private fun setFrozenAppProtection(enabled: Boolean) {
+        if (changingFrozenAppProtection) return
+        val context = requireContext().applicationContext
+        changingFrozenAppProtection = true
+        lifecycleScope.launch {
+            try {
+                val accepted = withContext(Dispatchers.IO) { FreezeFirewall.setAutomaticEnabled(context, enabled) }
+                if (!accepted) HUI.showToast(R.string.privacy_setting_failed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: RuntimeException) {
+                HUI.showToast(R.string.privacy_setting_failed)
+            } finally {
+                changingFrozenAppProtection = false
+                if (isAdded) readPreferences()
+            }
+        }
+    }
+
     @Composable private fun PrivacyScreen() {
         val current = preferences
         val firewallSupported = Build.VERSION.SDK_INT >= 33
         val foregroundSupported = Build.VERSION.SDK_INT >= 30
-        var editDelay by rememberSaveable { mutableStateOf(false) }
-        if (editDelay) RefreezeDelayDialog(current.automation.delaySeconds,
-            dismiss = { editDelay = false },
-            save = { seconds ->
-                changePreference { PrivacyRuntime.setRefreezeDelay(it, seconds) }
-                editDelay = false
-            })
-
-        LazyColumn(Modifier.fillMaxSize()) {
-            preferenceCategory(key = "access", title = { Text(stringResource(R.string.privacy_access_title)) })
-            privacySwitch(R.string.privacy_lock_hail, R.string.privacy_lock_hail_summary, current.lockHail,
-                change = ::setLockHail)
-            privacySwitch(R.string.privacy_require_device_unlock, R.string.privacy_require_device_unlock_summary,
-                current.requireDeviceUnlock) { enabled ->
-                changePreference { HailPrivacySettings.setRequireDeviceUnlock(it, enabled) }
-            }
-            privacySwitch(R.string.privacy_hide_recents, R.string.privacy_hide_recents_summary, current.hideFromRecents) { enabled ->
-                changePreference { HailPrivacySettings.setHideFromRecents(it, enabled) }
-            }
-            privacySwitch(R.string.privacy_recent_shortcuts,
-                if (current.lockHail) R.string.privacy_recent_shortcuts_locked else R.string.privacy_recent_shortcuts_summary,
-                current.recentShortcuts, enabled = !current.lockHail) { enabled ->
-                changePreference {
-                    PreferenceManager.getDefaultSharedPreferences(it).edit()
-                        .putBoolean(HailData.RECENT_SHORTCUTS, enabled).apply()
-                    if (!enabled) HailApp.app.clearRecentShortcuts()
+        LazyColumn(modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            item("access") {
+                PrivacySection(R.string.privacy_access_title) {
+                    PrivacySwitch(Icons.Outlined.Fingerprint, R.string.privacy_lock_hail,
+                        R.string.privacy_lock_hail_summary, current.lockHail, change = ::setLockHail)
+                    PrivacySwitch(Icons.Outlined.Lock, R.string.privacy_require_device_unlock,
+                        R.string.privacy_require_device_unlock_summary, current.requireDeviceUnlock) { enabled ->
+                        changePreference { HailPrivacySettings.setRequireDeviceUnlock(it, enabled) }
+                    }
+                    PrivacySwitch(Icons.Outlined.History, R.string.privacy_hide_recents,
+                        R.string.privacy_hide_recents_summary, current.hideFromRecents) { enabled ->
+                        changePreference { HailPrivacySettings.setHideFromRecents(it, enabled) }
+                    }
+                    PrivacySwitch(Icons.AutoMirrored.Outlined.Shortcut, R.string.privacy_recent_shortcuts,
+                        if (current.lockHail) R.string.privacy_recent_shortcuts_locked else R.string.privacy_recent_shortcuts_summary,
+                        current.recentShortcuts, enabled = !current.lockHail) { enabled ->
+                        changePreference {
+                            PreferenceManager.getDefaultSharedPreferences(it).edit()
+                                .putBoolean(HailData.RECENT_SHORTCUTS, enabled).apply()
+                            if (!enabled) HailApp.app.clearRecentShortcuts()
+                        }
+                    }
                 }
             }
-
-            item("access_divider") { HorizontalDivider() }
-            preferenceCategory(key = "automatic_protection", title = { Text(stringResource(R.string.privacy_automation_title)) })
-            privacySwitch(R.string.privacy_guard_enabled,
-                if (firewallSupported) R.string.privacy_guard_summary else R.string.privacy_firewall_requirement,
-                current.launchGuard, enabled = firewallSupported) { enabled ->
-                changePreference { PrivacyEnforcementCoordinator.setLaunchGuardEnabled(it, enabled) }
+            item("automatic_protection") {
+                PrivacySection(R.string.privacy_automation_title) {
+                    PrivacySwitch(Icons.Outlined.Shield, R.string.privacy_guard_enabled,
+                        if (firewallSupported) R.string.privacy_guard_summary else R.string.privacy_firewall_requirement,
+                        current.launchGuard, enabled = firewallSupported) { enabled ->
+                        changePreference { PrivacyEnforcementCoordinator.setLaunchGuardEnabled(it, enabled) }
+                    }
+                    PrivacySwitch(Icons.Outlined.Security, R.string.privacy_guard_strict,
+                        when {
+                            !firewallSupported -> R.string.privacy_firewall_requirement
+                            !current.launchGuard -> R.string.privacy_strict_requires_launch_guard
+                            else -> R.string.privacy_guard_strict_summary
+                        },
+                        current.strictLaunch, enabled = firewallSupported && current.launchGuard) { enabled ->
+                        changePreference { PrivacyEnforcementCoordinator.setStrictLaunch(it, enabled) }
+                    }
+                    PrivacySwitch(Icons.Outlined.Shield, R.string.privacy_firewall_frozen_apps,
+                        if (firewallSupported) R.string.privacy_firewall_frozen_apps_help else R.string.privacy_firewall_requirement,
+                        current.firewallFrozenApps,
+                        enabled = !changingFrozenAppProtection && (firewallSupported || current.firewallFrozenApps),
+                        change = ::setFrozenAppProtection)
+                    PrivacySwitch(Icons.Outlined.AcUnit, R.string.privacy_refreeze_enabled,
+                        if (foregroundSupported) R.string.privacy_refreeze_summary else R.string.privacy_foreground_requirement,
+                        current.automation.refreezeOnLeave, enabled = foregroundSupported) { enabled ->
+                        changePreference { PrivacyRuntime.setRefreezeOnLeave(it, enabled) }
+                    }
+                    AnimatedVisibility(foregroundSupported && current.automation.refreezeOnLeave) {
+                        RefreezeDelay(current.automation.delaySeconds) { seconds ->
+                            changePreference { PrivacyRuntime.setRefreezeDelay(it, seconds) }
+                        }
+                    }
+                    PrivacySwitch(Icons.Outlined.Lock, R.string.privacy_lockdown_enabled,
+                        if (firewallSupported) R.string.privacy_lockdown_summary else R.string.privacy_firewall_requirement,
+                        lockdownRequested,
+                        enabled = !lockdownBusy && !lockdownRequestPending && (firewallSupported || lockdownRequested),
+                        change = ::requestLockdown)
+                    PrivacySwitch(Icons.Outlined.ScreenLockPortrait, R.string.privacy_lockdown_screen_off,
+                        if (firewallSupported) R.string.privacy_lockdown_screen_off_summary else R.string.privacy_firewall_requirement,
+                        current.automation.lockdownOnScreenOff,
+                        enabled = firewallSupported || current.automation.lockdownOnScreenOff) { enabled ->
+                        changePreference { PrivacyRuntime.setLockdownOnScreenOff(it, enabled) }
+                    }
+                    PrivacySwitch(Icons.Outlined.Restore, R.string.privacy_restore_enabled,
+                        when {
+                            !firewallSupported -> R.string.privacy_firewall_requirement
+                            !current.restorationSupported -> R.string.privacy_restore_requirement
+                            else -> R.string.privacy_restore_summary
+                        }, current.restoreFirewall, enabled = current.restorationSupported) { enabled ->
+                        changePreference { check(FirewallPrivacy.setAutomaticRestorationEnabled(it, enabled)) }
+                    }
+                }
             }
-            privacySwitch(R.string.privacy_guard_strict, R.string.privacy_guard_strict_summary,
-                current.strictLaunch, enabled = firewallSupported && current.launchGuard) { enabled ->
-                changePreference { PrivacyEnforcementCoordinator.setStrictLaunch(it, enabled) }
+            item("notifications") {
+                PrivacySection(R.string.privacy_notifications_title) {
+                    PrivacySwitch(Icons.Outlined.NotificationsNone, R.string.privacy_firewall_launch_toast,
+                        if (firewallSupported) R.string.privacy_firewall_launch_toast_summary else R.string.privacy_firewall_requirement,
+                        current.launchToast, enabled = firewallSupported) { enabled ->
+                        changePreference { FirewallPrivacy.setLaunchToastEnabled(it, enabled) }
+                    }
+                    PrivacySwitch(Icons.Outlined.VisibilityOff, R.string.privacy_hide_notification_details,
+                        if (foregroundSupported) R.string.privacy_hide_notification_details_summary else R.string.privacy_notifications_requirement,
+                        current.hideNotificationDetails, enabled = foregroundSupported) { enabled ->
+                        changePreference { FirewallNotificationPrivacy.setHideAppDetails(it, enabled) }
+                    }
+                }
             }
-            privacySwitch(R.string.privacy_refreeze_enabled,
-                if (foregroundSupported) R.string.privacy_refreeze_summary else R.string.privacy_foreground_requirement,
-                current.automation.refreezeOnLeave, enabled = foregroundSupported) { enabled ->
-                changePreference { PrivacyRuntime.setRefreezeOnLeave(it, enabled) }
-            }
-            preference(key = "refreeze_delay", title = { Text(stringResource(R.string.privacy_refreeze_delay)) },
-                summary = { Text(pluralStringResource(R.plurals.privacy_refreeze_delay_value,
-                    current.automation.delaySeconds, current.automation.delaySeconds)) },
-                enabled = foregroundSupported && current.automation.refreezeOnLeave,
-                onClick = { editDelay = true })
-            privacySwitch(R.string.privacy_lockdown_enabled, R.string.privacy_lockdown_summary,
-                lockdownRequested, enabled = !lockdownBusy && !lockdownRequestPending && (firewallSupported || lockdownRequested),
-                change = ::requestLockdown)
-            privacySwitch(R.string.privacy_lockdown_screen_off,
-                if (firewallSupported) R.string.privacy_lockdown_screen_off_summary else R.string.privacy_firewall_requirement,
-                current.automation.lockdownOnScreenOff,
-                enabled = firewallSupported || current.automation.lockdownOnScreenOff) { enabled ->
-                changePreference { PrivacyRuntime.setLockdownOnScreenOff(it, enabled) }
-            }
-            privacySwitch(R.string.privacy_restore_enabled,
-                when {
-                    !firewallSupported -> R.string.privacy_firewall_requirement
-                    !current.restorationSupported -> R.string.privacy_restore_requirement
-                    else -> R.string.privacy_restore_summary
-                }, current.restoreFirewall, enabled = current.restorationSupported) { enabled ->
-                changePreference { check(FirewallPrivacy.setAutomaticRestorationEnabled(it, enabled)) }
-            }
-
-            item("protection_divider") { HorizontalDivider() }
-            preferenceCategory(key = "notifications", title = { Text(stringResource(R.string.privacy_notifications_title)) })
-            privacySwitch(R.string.privacy_firewall_launch_toast,
-                if (firewallSupported) R.string.privacy_firewall_launch_toast_summary else R.string.privacy_firewall_requirement,
-                current.launchToast, enabled = firewallSupported) { enabled ->
-                changePreference { FirewallPrivacy.setLaunchToastEnabled(it, enabled) }
-            }
-            privacySwitch(R.string.privacy_hide_notification_details,
-                if (foregroundSupported) R.string.privacy_hide_notification_details_summary else R.string.privacy_notifications_requirement,
-                current.hideNotificationDetails, enabled = foregroundSupported) { enabled ->
-                changePreference { FirewallNotificationPrivacy.setHideAppDetails(it, enabled) }
-            }
-
-            item("notifications_divider") { HorizontalDivider() }
-            preferenceCategory(key = "diagnostics", title = { Text(stringResource(R.string.privacy_diagnostics_title)) })
-            privacySwitch(R.string.privacy_record_diagnostics, R.string.privacy_record_diagnostics_summary,
-                current.recordDiagnostics) { enabled -> changePreference { DecisionLog.setEnabled(enabled) } }
-            privacySwitch(R.string.privacy_diagnostics_enabled, R.string.privacy_diagnostics_summary,
-                current.redactDiagnostics) { enabled ->
-                changePreference { DiagnosticPrivacy.setEnabled(it, enabled) }
+            item("diagnostics") {
+                PrivacySection(R.string.privacy_diagnostics_title) {
+                    PrivacySwitch(Icons.Outlined.BugReport, R.string.privacy_record_diagnostics,
+                        R.string.privacy_record_diagnostics_summary, current.recordDiagnostics) { enabled ->
+                        changePreference { DecisionLog.setEnabled(enabled) }
+                    }
+                    PrivacySwitch(Icons.Outlined.PrivacyTip, R.string.privacy_diagnostics_enabled,
+                        R.string.privacy_diagnostics_summary, current.redactDiagnostics) { enabled ->
+                        changePreference { DiagnosticPrivacy.setEnabled(it, enabled) }
+                    }
+                }
             }
         }
     }
@@ -272,6 +343,7 @@ class PrivacyShieldFragment : MainFragment() {
         val launchGuard: Boolean = true,
         val strictLaunch: Boolean = true,
         val automation: PrivacyAutomationSettings = PrivacyAutomationSettings(),
+        val firewallFrozenApps: Boolean = true,
         val restoreFirewall: Boolean = false,
         val restorationSupported: Boolean = false,
         val launchToast: Boolean = true,
@@ -281,32 +353,73 @@ class PrivacyShieldFragment : MainFragment() {
     )
 }
 
-private fun LazyListScope.privacySwitch(@StringRes title: Int, @StringRes summary: Int,
-                                      checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    item(key = title, contentType = "SwitchPreference") {
-        SwitchPreference(value = checked, onValueChange = change, enabled = enabled,
-            title = { Text(stringResource(title)) }, summary = { Text(stringResource(summary)) })
+@Composable private fun PrivacySection(@StringRes title: Int, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(title), modifier = Modifier.padding(horizontal = 12.dp),
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), content = content)
+        }
     }
 }
 
-@Composable private fun RefreezeDelayDialog(seconds: Int, dismiss: () -> Unit, save: (Int) -> Unit) {
-    var text by rememberSaveable { mutableStateOf(seconds.toString()) }
+/** One accessible switch per row. Long press reveals help without changing the preference. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun PrivacySwitch(icon: ImageVector, @StringRes title: Int, @StringRes summary: Int,
+                                     checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    val label = stringResource(title)
+    val helpLabel = stringResource(R.string.privacy_setting_help, label)
+    val textColor = MaterialTheme.colorScheme.onSurface.let { if (enabled) it else it.copy(alpha = 0.5f) }
+    Column {
+        Row(modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)
+            .combinedClickable(role = Role.Switch, onClick = { if (enabled) change(!checked) else showHelp = !showHelp },
+                onLongClickLabel = helpLabel, onLongClick = { showHelp = !showHelp })
+            .semantics(mergeDescendants = true) {
+                role = Role.Switch
+                toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+                if (!enabled) disabled()
+            }.padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp),
+                tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else textColor)
+            Text(label, modifier = Modifier.weight(1f), color = textColor, style = MaterialTheme.typography.bodyLarge)
+            Switch(checked = checked, onCheckedChange = null, enabled = enabled,
+                modifier = Modifier.clearAndSetSemantics { })
+        }
+        AnimatedVisibility(showHelp) {
+            Text(stringResource(summary), modifier = Modifier.padding(start = 56.dp, end = 16.dp, bottom = 16.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Valid values save immediately; incomplete or out-of-range input never changes the saved delay. */
+@Composable private fun RefreezeDelay(seconds: Int, save: (Int) -> Unit) {
+    var text by rememberSaveable(seconds) { mutableStateOf(seconds.toString()) }
+    val focus = LocalFocusManager.current
     val delay = text.toIntOrNull()
-    val valid = delay != null && delay in 1..300
-    AlertDialog(onDismissRequest = dismiss,
-        title = { Text(stringResource(R.string.privacy_refreeze_delay)) },
-        text = {
-            OutlinedTextField(value = text, onValueChange = { text = it.filter(Char::isDigit).take(3) },
-                label = { Text(stringResource(R.string.privacy_refreeze_delay_input)) },
-                supportingText = { Text(stringResource(R.string.privacy_refreeze_delay_invalid)) },
-                isError = text.isNotEmpty() && !valid, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { if (valid) save(requireNotNull(delay)) }))
-        },
-        confirmButton = {
-            TextButton(onClick = { if (valid) save(requireNotNull(delay)) }, enabled = valid) {
-                Text(stringResource(R.string.privacy_save))
-            }
-        },
-        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(android.R.string.cancel)) } })
+    val valid = delay != null && delay in PrivacyAutomationPolicy.MIN_DELAY_SECONDS..PrivacyAutomationPolicy.MAX_DELAY_SECONDS
+    Row(Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.privacy_refreeze_delay), modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(value = text, modifier = Modifier.width(112.dp),
+            onValueChange = { value ->
+                text = value.filter(Char::isDigit).take(3)
+                text.toIntOrNull()?.takeIf {
+                    it in PrivacyAutomationPolicy.MIN_DELAY_SECONDS..PrivacyAutomationPolicy.MAX_DELAY_SECONDS
+                }?.let { if (it != seconds) save(it) }
+            },
+            label = { Text(stringResource(R.string.privacy_refreeze_delay_input)) },
+            isError = text.isNotEmpty() && !valid, singleLine = true,
+            supportingText = if (text.isNotEmpty() && !valid) {
+                { Text(stringResource(R.string.privacy_delay_range)) }
+            } else null,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = {
+                if (!valid) text = seconds.toString()
+                focus.clearFocus()
+            }))
+    }
 }

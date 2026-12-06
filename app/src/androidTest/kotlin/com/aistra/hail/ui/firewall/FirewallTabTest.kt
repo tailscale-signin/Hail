@@ -174,7 +174,7 @@ class FirewallTabTest {
             scenario.onActivity { activity ->
                 val list = activity.findViewById<RecyclerView>(FirewallR.id.hail_fw_recyclerView)
                 val liveAdapter = list.adapter as AppListAdapter
-                val app = liveAdapter.currentList.first { it.isSelectable }
+                val app = liveAdapter.currentList.first { it.isSelectableIn(true) }
                 target = app
 
                 // Rebind the same recycled holder to check that all three choices reset correctly.
@@ -185,26 +185,55 @@ class FirewallTabTest {
                 fun buttons() = ruleIds.map { (id, _) ->
                     holder.itemView.findViewById<MaterialButton>(id)
                 }
+                adapter.setExpanded(app.key, true)
                 holder.bind(app.copy(isSelected = false))
-                assertEquals(View.VISIBLE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appModeControls).visibility)
-                assertTrue(buttons().all { it.isEnabled && !it.isSelected && !it.contentDescription.isNullOrBlank() })
+                assertEquals(View.VISIBLE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appExpandedControls).visibility)
+                assertTrue(buttons().all { it.isEnabled && !it.contentDescription.isNullOrBlank() })
+                assertEquals(1, buttons().count { it.isSelected })
                 for ((index, rule) in ruleIds.withIndex()) {
                     assertTrue(buttons()[index].performClick())
                     assertEquals(rule.second, clicks.last().appFirewallMode)
-                    assertTrue(clicks.last().isSelected)
+                    assertFalse("Choosing a saved mode must not select or enable the app", clicks.last().isSelected)
                     holder.bind(clicks.last())
                     assertEquals(1, buttons().count { it.isSelected })
                     assertTrue(buttons()[index].isSelected)
                 }
                 adapter.setSelectionEnabled(false)
                 holder.bind(clicks.last())
+                assertTrue("Default selection lock must not hide mode configuration", buttons().all { it.isEnabled })
+                adapter.setPolicyEditingEnabled(false)
+                holder.bind(clicks.last())
                 assertTrue(buttons().none { it.isEnabled })
+                adapter.setPolicyEditingEnabled(true)
                 adapter.setSelectionEnabled(true)
                 holder.bind(app.copy(hasInternet = false, isSelected = false))
                 assertTrue(buttons().none { it.isEnabled || it.isSelected })
                 adapter.setMode(FirewallMode.DEFAULT)
                 holder.bind(app)
-                assertEquals(View.GONE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appModeControls).visibility)
+                assertEquals(View.VISIBLE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appExpandedControls).visibility)
+                assertEquals(View.VISIBLE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appModeControls).visibility)
+                val network = holder.itemView.findViewById<android.widget.LinearLayout>(FirewallR.id.hail_fw_appNetworkControls)
+                assertEquals(4, network.childCount)
+                assertTrue((0 until network.childCount).all { !network.getChildAt(it).isEnabled })
+                assertTrue((0 until network.childCount).map { network.getChildAt(it) as MaterialButton }
+                    .single { it.text.toString().startsWith(context.getString(FirewallR.string.hail_fw_network_local)) }.contentDescription.toString().contains("localhost", ignoreCase = true))
+                adapter.setMode(FirewallMode.WHITELIST)
+                holder.bind(app.copy(isSelected = true))
+                assertEquals(context.getString(FirewallR.string.hail_fw_rule_whitelist_allow),
+                    holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_packageName).text.toString())
+                holder.bind(app.copy(isSelected = false))
+                assertEquals(context.getString(FirewallR.string.hail_fw_rule_whitelist_block),
+                    holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_packageName).text.toString())
+                adapter.setMode(FirewallMode.FOCUS_TRACKER)
+                holder.bind(app.copy(isSelected = true, appFirewallMode = FirewallTargets.APP_MODE_INHERIT))
+                assertEquals(context.getString(FirewallR.string.hail_fw_rule_focus),
+                    holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_packageName).text.toString())
+                adapter.setMode(FirewallMode.HYBRID)
+                adapter.setExpanded(app.key, false)
+                holder.bind(app)
+                assertEquals(View.GONE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appExpandedControls).visibility)
+                assertFalse(holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_packageName).text.isNullOrBlank())
+                liveAdapter.setExpanded(app.key, true)
             }
 
             val app = requireNotNull(target)
@@ -231,8 +260,15 @@ class FirewallTabTest {
                 waitFor("Rule ${mode} is saved for the app") {
                     val selected = preferences.getStringSet(FirewallEntry.KEY_SELECTED_APPS, emptySet()).orEmpty()
                     val modes = JSONObject(preferences.getString(FirewallEntry.KEY_APP_MODES, "{}") ?: "{}")
-                    app.key in selected && modes.optInt(app.key, FirewallTargets.APP_MODE_INHERIT) == mode
+                    app.key !in selected && modes.optInt(app.key, FirewallTargets.APP_MODE_INHERIT) == mode
                 }
+            }
+            scenario.recreate()
+            openTab()
+            awaitAppRows(scenario)
+            scenario.onActivity { activity ->
+                val adapter = activity.findViewById<RecyclerView>(FirewallR.id.hail_fw_recyclerView).adapter as AppListAdapter
+                assertTrue("Expanded rows survive recreation", app.key in adapter.expandedKeys())
             }
             assertFalse("Configuring an app must not enable the firewall",
                 preferences.getBoolean(FirewallEntry.KEY_FIREWALL_ENABLED, false))

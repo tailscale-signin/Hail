@@ -48,13 +48,14 @@ class FirewallBackupPolicyTest {
 
     @Test fun privacyPreferencesArePortableButLaunchEvidenceAndHistoryAreNot() {
         for (key in listOf("privacy_firewall_launch_toast", "privacy_launch_guard", "privacy_strict_launch",
-            "privacy_hide_notification_details")) {
+            "privacy_hide_notification_details", "freeze_firewall_automatic_enabled")) {
             assertTrue(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", key, "boolean", false))
             rejects { FirewallBackupPolicy.shouldImport("HailFirewallPrefs", key, "string", "false") }
         }
         for (key in listOf("privacy_last_launched_package", "privacy_launch_time", "privacy_usage_history",
             "manual_firewall_verified_v2", "freeze_firewall_verified_keys", "privacy_lockdown_network_v3",
-            "privacy_lockdown_releasing_v3", "privacy_lockdown_uids_v3")) {
+            "privacy_lockdown_releasing_v3", "privacy_lockdown_uids_v3",
+            "freeze_firewall_automatic_revision", "freeze_firewall_automatic_releases")) {
             assertFalse(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", key, "string", "ignored"))
         }
     }

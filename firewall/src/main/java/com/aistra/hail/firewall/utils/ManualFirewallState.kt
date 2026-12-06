@@ -76,13 +76,19 @@ object ManualFirewallState {
     }
 
     internal fun recordScopeRequest(prefs: SharedPreferences, key: String, scope: String?, targets: Set<String>) {
+        recordScopeRequests(prefs, setOf(key), scope, targets)
+    }
+
+    /** Selection, requested scope and invalidated evidence change in one durable batch. */
+    internal fun recordScopeRequests(prefs: SharedPreferences, selectedKeys: Set<String>, scope: String?, targets: Set<String>) {
+        require(scope == null || scope == MainActivity.KEY_MOBILE_ONLY_APPS) { "Unsupported network scope" }
         val edit = write(prefs, policy(prefs).request(targets, emptySet()))
             .putStringSet(KEY_PENDING_SCOPES, pendingScopes(prefs) + targets)
             .putStringSet(KEY_RETRYABLE, retryableKeys(prefs) - targets)
             .putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) + targets)
         val existing = keys(prefs, MainActivity.KEY_MOBILE_ONLY_APPS)
         edit.putStringSet(MainActivity.KEY_MOBILE_ONLY_APPS,
-            if (scope == MainActivity.KEY_MOBILE_ONLY_APPS) existing + key else existing - key)
+            if (scope == MainActivity.KEY_MOBILE_ONLY_APPS) existing + selectedKeys else existing - selectedKeys)
         check(edit.commit()) {
             "Could not persist scope transition [POLICY_STORE_FAILED]"
         }

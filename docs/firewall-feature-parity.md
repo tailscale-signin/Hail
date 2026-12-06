@@ -57,6 +57,30 @@ UI and is subject to available backend APIs/readback. Wi-Fi-only filtering is no
 offered. Hail has no VPN service or connection. A saved legacy VPN backend migrates
 to inactive Shizuku, preserving app choices without automatically applying rules.
 
+### Expanded per-app controls
+
+App rows expand to show saved network scope and **Always on**, **Screen off** and
+**Foreground only** settings. The collapsed row retains the mode indicator.
+Turning an app off keeps its mode and scope for reuse; editing a saved setting does
+not enable a stopped firewall. Batch editing uses the same controls for selected apps.
+
+Four granular entries are shown as capability-aware controls: **Wi-Fi**, **Mobile**,
+**Local** and **VPN**. **Local** is one complete scope containing LAN, IP localhost,
+router destinations and multicast/broadcast IP discovery, on IPv4 and IPv6. None of
+the current UID-policy transports independently implements these four scopes,
+including Root. These entries are unavailable, with explanations; unsupported writes
+are rejected by the typed API. They do not show green Allow or red Block as if a
+granular policy had been installed. **All networks** and **Metered networks** remain
+the actual enforceable choices. A metered rule is not a cellular-interface rule and
+an all-network UID readback does not prove loopback isolation.
+
+Per-app mode edits retain hidden/filtered/profile selections. Modes that can be
+represented per app migrate to Hybrid while retaining other selected apps' effective
+behavior. Whitelist and Focus Tracker keep their global semantics; row settings are
+saved without silently replacing those policies. Screen-off protection includes a
+non-interactive display even when no credential lock is configured, and continues
+while a credential lock remains engaged after the display wakes.
+
 ## Firewall modes
 
 | Mode | Preserved semantics | Backend availability |

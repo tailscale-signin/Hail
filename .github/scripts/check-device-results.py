@@ -46,6 +46,8 @@ expected = {
     ("FirewallNetworkTest", "firewallBlocksTrafficWithoutFreezingAndExpiresTemporaryAccess"),
     ("FirewallNetworkTest", "foregroundAccessFollowsTheVisibleAppAndReblocksOnLock"),
     ("FirewallNetworkTest", "freezingOwnsOnlyTheAutomaticRuleAndThawPreservesManualRules"),
+    ("FirewallNetworkTest", "automaticPreferenceOffPreservesManualAndLockdownRules"),
+    ("FirewallNetworkTest", "automaticOffRetainsCleanupAcrossBackendLossAndRebootReadback"),
     ("FirewallNetworkTest", "failedActivationRestoresOnlyJournalOwnedRules"),
     ("FirewallNetworkTest", "retainedHelperSnapshotFallbackReadsLiveRulesWithoutMutatingOwnership"),
     ("FirewallNetworkTest", "partialActivationPreservesSelectionAndPendingRequests"),

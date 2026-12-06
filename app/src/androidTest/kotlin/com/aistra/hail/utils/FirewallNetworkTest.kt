@@ -23,6 +23,7 @@ import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.utils.FreezeFirewall
+import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
@@ -70,6 +71,111 @@ class FirewallNetworkTest {
     private val prefs = context.getSharedPreferences(FirewallSettings.PREF_NAME, Context.MODE_PRIVATE)
     private val targetUid get() = pm.getApplicationInfo(target, 0).uid
     private val controlUid get() = pm.getApplicationInfo(control, 0).uid
+
+    @Test fun automaticPreferenceOffPreservesManualAndLockdownRules() = runBlocking {
+        fixtureSession {
+            try {
+                val frozen = AppManager.changeFrozen(listOf(target, control), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+                assertTrue(frozen.toString(), frozen.reachedTarget(target, true) && frozen.reachedTarget(control, true))
+                assertTrue(FreezeFirewall.owners(context).containsAll(setOf(target, control)))
+                prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target)).commit()
+                val manual = FirewallUtils.toggleResult(context, prefs, true)
+                assertTrue(manual.diagnosticSummary(), manual.success)
+                val lockdown = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(control))
+                assertTrue(lockdown.failed.toString(), lockdown.failed.isEmpty())
+
+                // A previously applied deny may still be a pending manual request after
+                // interrupted activation. The legacy enabled flag is not its ownership.
+                FirewallUtils.stateLock.withLock {
+                    ManualFirewallState.recordRequest(prefs, setOf(target), emptySet(), intent = true)
+                    assertTrue(prefs.edit().putBoolean(FirewallSettings.KEY_FIREWALL_ENABLED, false).commit())
+                }
+                assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+                assertEquals(setOf(target), ManualFirewallState.pendingBlocks(prefs))
+
+                assertTrue(FreezeFirewall.setAutomaticEnabled(context, false))
+                assertFalse(FreezeFirewall.automaticEnabled(context))
+                val cleanup = FreezeFirewall.reconcile(context, setOf(target, control), emptySet())
+                assertTrue(cleanup.errors.toString(), cleanup.errors.isEmpty())
+                assertTrue(FreezeFirewall.owners(context).isEmpty())
+                assertTrue(FreezeFirewall.retryKeys(context).isEmpty())
+                assertEquals(setOf(target), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+                assertTrue(ManualFirewallState.intent(prefs))
+                assertEquals(setOf(target), ManualFirewallState.pendingBlocks(prefs))
+                assertEquals(setOf(control), PrivacyEnforcementCoordinator.lockdownKeys(context))
+                assertEquals("The manual rule survives automatic Off", 2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals("The lockdown rule survives automatic Off", 2, PerUidFirewall.readRule(context, controlUid, 9))
+
+                val manualOff = FirewallUtils.toggleResult(context, prefs, false)
+                assertTrue(manualOff.diagnosticSummary(), manualOff.success)
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertTrue(FreezeFirewall.onTransition(context, setOf(target), true).isEmpty())
+                assertFalse("Delayed freeze callbacks cannot reacquire after Off", target in FreezeFirewall.owners(context))
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+
+                assertTrue(FreezeFirewall.setAutomaticEnabled(context, true))
+                assertFalse("Re-enable does not infer a frozen-app inventory", target in FreezeFirewall.owners(context))
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertFalse("The fixture remains frozen for a fresh confirmed transition", pm.getApplicationInfo(target, 0).enabled)
+                assertTrue(FreezeFirewall.onTransition(context, setOf(target), true).isEmpty())
+                assertTrue(target in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+            } finally {
+                assertTrue(FreezeFirewall.setAutomaticEnabled(context, false))
+                FreezeFirewall.reconcile(context, emptySet(), emptySet(), setOf(target, control))
+                PrivacyEnforcementCoordinator.releaseLockdown(context, setOf(control))
+                AppManager.changeFrozen(listOf(target, control), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                FreezeFirewall.setAutomaticEnabled(context, true)
+            }
+        }
+    }
+
+    @Test fun automaticOffRetainsCleanupAcrossBackendLossAndRebootReadback() = runBlocking {
+        fixtureSession {
+            try {
+                AppManager.changeFrozen(listOf(target), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+                assertTrue(target in FreezeFirewall.owners(context))
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.LADB.name).commit()
+                assertFalse(FirewallUtils.checkBackendReady(context, false))
+                assertTrue("Off is durably accepted without the backend", FreezeFirewall.setAutomaticEnabled(context, false))
+                val unavailable = FreezeFirewall.reconcile(context, emptySet(), emptySet(), setOf(target))
+                assertTrue(unavailable.errors.toString(), unavailable.errors.containsKey(target))
+                assertTrue("Failed cleanup retains the original owner", target in FreezeFirewall.owners(context))
+                assertTrue("Cleanup remains eligible on reconnect", target in FreezeFirewall.retryKeys(context))
+                assertTrue(prefs.getStringSet("freeze_firewall_pending", emptySet()).orEmpty().isEmpty())
+                assertFalse(target in FreezeFirewall.activeKeys(context))
+
+                // Simulate reopening the saved Off state after Android advanced its boot counter.
+                // No new deny may be acquired even when the package remains confirmed frozen.
+                FirewallUtils.stateLock.withLock {
+                    val currentBoot = android.provider.Settings.Global.getInt(context.contentResolver,
+                        android.provider.Settings.Global.BOOT_COUNT, -1)
+                    assertTrue(currentBoot >= 0)
+                    prefs.edit().putInt("freeze_firewall_verified_boot", currentBoot - 1).commit()
+                }
+                FreezeFirewall.reconcile(context, setOf(target), emptySet())
+                assertFalse(FreezeFirewall.automaticEnabled(context))
+                assertTrue(prefs.getStringSet("freeze_firewall_pending", emptySet()).orEmpty().isEmpty())
+
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
+                assertTrue(FirewallUtils.checkBackendReady(context, false))
+                val restored = FreezeFirewall.reconcile(context, emptySet(), emptySet(), setOf(target))
+                assertTrue(restored.errors.toString(), restored.errors.isEmpty())
+                assertFalse(target in FreezeFirewall.tracked(context))
+                assertEquals("Cleanup does not need to thaw the app", 0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertFalse(pm.getApplicationInfo(target, 0).enabled)
+                assertTrue(FreezeFirewall.onTransition(context, setOf(target), true).isEmpty())
+                assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+            } finally {
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
+                FreezeFirewall.setAutomaticEnabled(context, false)
+                FreezeFirewall.reconcile(context, emptySet(), emptySet(), setOf(target, control))
+                AppManager.changeFrozen(listOf(target, control), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                FreezeFirewall.setAutomaticEnabled(context, true)
+            }
+        }
+    }
 
     @Test fun partialActivationPreservesSelectionAndPendingRequests() = runBlocking {
         fixtureSession {

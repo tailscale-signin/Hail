@@ -44,6 +44,32 @@ class ManualFirewallStateTest {
         assertEquals(setOf("transient", "conflict"), ManualFirewallState.pendingBlocks(prefs))
     }
 
+    @Test fun batchScopePersistsEveryChoiceAndInvalidatesOnlyAffectedEvidenceAtomically() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("a", "b", "c"), emptySet(), intent = true)
+        ManualFirewallState.recordResults(prefs, setOf("a", "b", "c"), emptySet(), setOf("a", "b", "c"), emptySet())
+        prefs.edit().putStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, setOf("untouched")).commit()
+        prefs.committed.clear()
+        ManualFirewallState.recordScopeRequests(prefs, setOf("a", "b", "10:a"), MainActivity.KEY_MOBILE_ONLY_APPS, setOf("a", "b"))
+        assertEquals(1, prefs.committed.size)
+        assertEquals(setOf("untouched", "a", "b", "10:a"), prefs.getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, emptySet()))
+        assertEquals(setOf("a", "b"), ManualFirewallState.pendingScopes(prefs))
+        assertEquals(setOf("c"), ManualFirewallState.verifiedKeys(prefs))
+        ManualFirewallState.recordScopeRequests(prefs, setOf("a", "10:a"), null, setOf("a"))
+        assertEquals(setOf("untouched", "b"), prefs.getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, emptySet()))
+    }
+
+    @Test fun unsupportedGranularScopeCannotRewriteAnExistingMeteredChoice() {
+        val prefs = MemoryPreferences()
+        prefs.edit().putStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, setOf("a")).commit()
+        prefs.committed.clear()
+        assertThrows(IllegalArgumentException::class.java) {
+            ManualFirewallState.recordScopeRequests(prefs, setOf("a"), "local", setOf("a"))
+        }
+        assertTrue(prefs.committed.isEmpty())
+        assertEquals(setOf("a"), prefs.getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, emptySet()))
+    }
+
     @Test fun stopIntentCancelsDeniesWhileKeepingOutstandingCleanup() {
         val prefs = MemoryPreferences()
         ManualFirewallState.recordRequest(prefs, setOf("a", "b"), emptySet(), intent = true)
