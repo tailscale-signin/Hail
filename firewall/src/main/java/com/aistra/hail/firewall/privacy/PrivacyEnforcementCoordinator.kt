@@ -164,6 +164,9 @@ object PrivacyEnforcementCoordinator {
         FirewallUtils.stateLock.withLock {
             needed = targets()
             if (needed.isNotEmpty()) verified = verifyLocked(context, needed).values.all { it }
+            if (!verified && group.none { it in lockdownKeys(context) }) {
+                repairManualOwnedLocked(context, needed) { targets() }
+            }
         }
         if (needed.isEmpty()) return@withContext LaunchProtectionResult(true, false)
         if (!verified) {
@@ -215,12 +218,12 @@ object PrivacyEnforcementCoordinator {
         val cleanup = releasing(context)
         val released = if (cleanup.isEmpty()) LockdownNetworkResult() else releaseLockdown(context, cleanup)
         FirewallUtils.stateLock.withLock {
-            val result = applyLockdownLocked(context, lockdownKeys(context))
+            val result = applyLockdownLocked(context, lockdownKeys(context), repairOwned = true)
             recordLockdownEvidence(result.verified); events.tryEmit(Unit)
             LockdownNetworkResult(result.verified, released.failed + result.failed)
         }
     }
-    private suspend fun applyLockdownLocked(context: Context, keys: Set<String>): LockdownNetworkResult {
+    private suspend fun applyLockdownLocked(context: Context, keys: Set<String>, repairOwned: Boolean = false): LockdownNetworkResult {
         if (keys.isEmpty()) return LockdownNetworkResult()
         if (Build.VERSION.SDK_INT < 33 || !FirewallUtils.checkBackendReady(context, false))
             return LockdownNetworkResult(failed = keys.associateWith { "Firewall backend is unavailable" })
@@ -229,9 +232,17 @@ object PrivacyEnforcementCoordinator {
         val current = verifyLocked(context, eligible)
         val missing = eligible.filter { current[it] != true }
         if (missing.isNotEmpty()) {
-            if (PerUidFirewall.setChainEnabled(context, true))
-                PerUidFirewall.setAlwaysRules(context, missing.map { it to PerUidFirewall.RULE_DENY },
-                    missing.associateWith { uids.optInt(it, -1) })
+            if (PerUidFirewall.setChainEnabled(context, true)) {
+                val expected = missing.associateWith { uids.optInt(it, -1) }
+                if (repairOwned) PerUidFirewall.repairOwnedDenies(context, expected, always = true) { key ->
+                    key in lockdownKeys(context) && uidMap(context).optInt(key, -1) == expected.getValue(key)
+                }
+                // Normal reconciliation completes interrupted journal transactions;
+                // repair itself cannot create an owner or authorize a new lockdown.
+                val stillRequested = missing.filter { it in lockdownKeys(context) && uidMap(context).optInt(it, -1) == expected.getValue(it) }
+                PerUidFirewall.setAlwaysRules(context, stillRequested.map { it to PerUidFirewall.RULE_DENY },
+                    expected)
+            }
         }
         val verified = verifyLocked(context, eligible).filterValues { it }.keys
         return LockdownNetworkResult(verified, (keys - verified).associateWith {
@@ -299,7 +310,13 @@ object PrivacyEnforcementCoordinator {
                             val foreground = ForegroundTaskProbe.query(app)?.let { aliases(app, it) }.orEmpty()
                             val targets = manualTargets(app, foreground, false)
                             val missing = verifyLocked(app, targets).filterValues { !it }.keys
-                            if (ManualFirewallState.intent(p) && missing.isNotEmpty()) ManualFirewallState.recordRequest(p, missing, emptySet())
+                            if (ManualFirewallState.intent(p) && missing.isNotEmpty()) {
+                                ManualFirewallState.recordRequest(p, missing, emptySet())
+                                repairManualOwnedLocked(app, missing) {
+                                    val currentForeground = ForegroundTaskProbe.query(app)?.let { aliases(app, it) }.orEmpty()
+                                    manualTargets(app, currentForeground, false)
+                                }
+                            }
                         }
                         FirewallUtils.reconcileResult(app, p)
                     } else if (!ManualFirewallState.intent(p) && ManualFirewallState.pendingChain(p) == "DISABLE") {
@@ -311,6 +328,18 @@ object PrivacyEnforcementCoordinator {
                 }
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) { invalidate() }
+        }
+    }
+    /** Caller holds stateLock; no ordinary enable/toggle uses this recovery exception. */
+    private suspend fun repairManualOwnedLocked(context: Context, keys: Set<String>,
+        currentTargets: suspend () -> Set<String>) {
+        if (keys.isEmpty() || Build.VERSION.SDK_INT < 33 || !FirewallUtils.checkBackendReady(context, false)) return
+        val p = prefs(context)
+        val expected = keys.mapNotNull { key -> PerUidFirewall.resolveUidChecked(context, key)?.let { key to it } }.toMap()
+        PerUidFirewall.repairOwnedDenies(context, expected, always = false) { key ->
+            ManualFirewallState.intent(p) && !FirewallControlRequests.hasPendingProfile(p) &&
+                key !in ManualFirewallState.pendingAllows(p) && key !in ManualFirewallState.pendingScopes(p) &&
+                key in currentTargets() && aliases(context, key).none { it in trackedLockdownKeys(context) }
         }
     }
     private suspend fun aliases(context: Context, key: String): Set<String> = (PerUidFirewall.foregroundGroup(context, key) + key).toSet()

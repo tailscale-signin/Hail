@@ -278,8 +278,16 @@ class FirewallTabTest {
 
     @Test fun migratedManualOffCannotAutoEnableOnReadyShizuku() = withSettings {
         assertTrue("The standard device gate exercises a supported privileged backend", Build.VERSION.SDK_INT >= 33)
-        val fixture = "com.aistra.hail.testfixture.one"
-        assertNotNull(context.packageManager.getApplicationInfo(fixture, 0))
+        // The UI intentionally removes selections without INTERNET permission. Use the
+        // actual network fixture so this regression exercises preservation of eligible rules.
+        val fixture = "com.aistra.hail.testfixture.network"
+        @Suppress("DEPRECATION")
+        val installed = context.packageManager.getPackageInfo(fixture, PackageManager.GET_PERMISSIONS)
+        assertTrue("The migration fixture must be selectable by the production firewall policy",
+            AppInfo("Migration network fixture", fixture,
+                uid = requireNotNull(installed.applicationInfo).uid,
+                hasInternet = installed.requestedPermissions?.contains(android.Manifest.permission.INTERNET) == true)
+                .isSelectable)
         waitFor("The real shared Shizuku backend must be ready before testing the admission guard") {
             FirewallShizukuConnection.refresh().ready
         }
@@ -297,6 +305,8 @@ class FirewallTabTest {
                 WorkingMode.migrateRemovedBackend(preferences)
             }
         }
+        assertEquals("Migration itself preserves the eligible app choice", setOf(fixture),
+            preferences.getStringSet(FirewallEntry.KEY_SELECTED_APPS, null))
         assertTrue(preferences.getBoolean(FirewallEntry.KEY_AUTO_ENABLE_ON_SHIZUKU_START, false))
         assertFalse(ManualFirewallState.intent(preferences))
         assertFalse(FirewallOperations.hasPendingControls(context))
