@@ -51,10 +51,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
-import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
-import com.aistra.hail.databinding.DialogInputBinding
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.ui.main.MainFragment
 import com.aistra.hail.ui.theme.AppTheme
@@ -134,6 +132,10 @@ class SettingsFragment : MainFragment(), MenuProvider {
         val autoFreezeAfterLock = rememberPreferenceState(HailData.AUTO_FREEZE_AFTER_LOCK, false)
         val shizuku by ShizukuConnection.state.collectAsState()
         LazyColumn(modifier = Modifier.fillMaxSize()) {
+            preference(key = "about_hail", title = { Text(stringResource(R.string.title_about)) },
+                icon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                onClick = { androidx.navigation.fragment.NavHostFragment.findNavController(this@SettingsFragment)
+                    .navigate(R.id.nav_about) })
             listPreference(
                 key = HailData.WORKING_MODE,
                 defaultValue = HailData.MODE_DEFAULT,
@@ -721,7 +723,7 @@ class SettingsFragment : MainFragment(), MenuProvider {
                     requireContext(),
                     CHANGE_COMPONENT_ENABLED_STATE
                 ) == PackageManager.PERMISSION_DENIED
-                && !HShell.grantPermission(requireContext().packageName, CHANGE_COMPONENT_ENABLED_STATE)
+                && !HShell.grantSelfFreezePermission()
             ) {
                 HUI.showToast(R.string.permission_denied)
                 return decision(false, "CHANGE_COMPONENT_ENABLED_STATE unavailable")
@@ -820,25 +822,8 @@ class SettingsFragment : MainFragment(), MenuProvider {
         super.onDestroyView()
     }
 
-    private suspend fun onTerminalResult(exitValue: Int, msg: String?) = withContext(Dispatchers.Main) {
-        if (exitValue == 0 && msg.isNullOrBlank()) return@withContext
-        PrivateDialogBuilder(requireActivity()).apply {
-            if (!msg.isNullOrBlank()) {
-                if (exitValue != 0) {
-                    setTitle(getString(R.string.operation_failed, exitValue.toString()))
-                }
-                setMessage(msg)
-                setNeutralButton(android.R.string.copy) { _, _ -> HUI.copyText(msg) }
-            } else if (exitValue != 0) {
-                setMessage(getString(R.string.operation_failed, exitValue.toString()))
-            }
-        }.setPositiveButton(android.R.string.ok, null).show().findViewById<MaterialTextView>(android.R.id.message)
-            ?.setTextIsSelectable(true)
-    }
-
     override fun onMenuItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.action_terminal -> showTerminalDialog()
             R.id.action_remove_owner -> (requireActivity() as MainActivity).ownerRemoveDialog()
             R.id.action_help -> HUI.openLink(HailData.URL_README)
         }
@@ -851,26 +836,6 @@ class SettingsFragment : MainFragment(), MenuProvider {
 
     override fun onPrepareMenu(menu: Menu) {
         super.onPrepareMenu(menu)
-        if (HailData.workingMode.startsWith(HailData.SU) || HailData.workingMode.startsWith(
-                HailData.SHIZUKU
-            )
-        ) menu.findItem(R.id.action_terminal).isVisible = true
-        else if (HPolicy.isDeviceOwnerActive) menu.findItem(R.id.action_remove_owner).isVisible = true
-    }
-
-    private fun showTerminalDialog() {
-        val binding = DialogInputBinding.inflate(layoutInflater)
-        binding.inputLayout.setHint(R.string.command)
-        binding.editText.run {
-            setSingleLine()
-            filters = arrayOf()
-        }
-        PrivateDialogBuilder(requireActivity()).setTitle(R.string.action_terminal).setView(binding.root)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                lifecycleScope.launch {
-                    val result = AppManager.execute(binding.editText.text.toString())
-                    onTerminalResult(result.first, result.second)
-                }
-            }.setNegativeButton(android.R.string.cancel, null).show()
+        menu.findItem(R.id.action_remove_owner).isVisible = HPolicy.isDeviceOwnerActive
     }
 }

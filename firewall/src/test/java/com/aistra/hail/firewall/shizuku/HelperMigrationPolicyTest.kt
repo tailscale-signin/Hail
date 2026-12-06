@@ -10,7 +10,8 @@ class HelperMigrationPolicyTest {
         assertTrue(HelperMigrationPolicy.mayReplace(4708, false, false))
         assertTrue(HelperMigrationPolicy.mayReplace(4709, false, false))
         assertTrue(HelperMigrationPolicy.mayReplace(4710, false, false))
-        for (version in listOf(-1, 0, 1, 4606, 4711, 4800)) {
+        assertTrue(HelperMigrationPolicy.mayReplace(4711, false, false))
+        for (version in listOf(-1, 0, 1, 4606, 4712, 4800)) {
             assertFalse(HelperMigrationPolicy.mayReplace(version, false, false))
         }
     }
@@ -25,6 +26,8 @@ class HelperMigrationPolicyTest {
         assertFalse(HelperMigrationPolicy.mayReplace(4709, false, true))
         assertFalse(HelperMigrationPolicy.mayReplace(4710, true, false))
         assertFalse(HelperMigrationPolicy.mayReplace(4710, false, true))
+        assertFalse(HelperMigrationPolicy.mayReplace(4711, true, false))
+        assertFalse(HelperMigrationPolicy.mayReplace(4711, false, true))
     }
 
     @Test fun capabilitiesAreNegotiatedSeparatelyFromBatchSupport() {
@@ -34,9 +37,18 @@ class HelperMigrationPolicyTest {
         assertTrue(HelperMigrationPolicy.supportsDiagnostics(4710))
         assertTrue(HelperMigrationPolicy.supportsUidBatches(4711))
         assertTrue(HelperMigrationPolicy.supportsDiagnostics(4711))
+        assertTrue(HelperMigrationPolicy.supportsUidBatches(4712))
+        assertTrue(HelperMigrationPolicy.supportsDiagnostics(4712))
         for (version in listOf(null, 0, 4607, 4708, 4800)) {
             assertFalse(HelperMigrationPolicy.supportsUidBatches(version))
             assertFalse(HelperMigrationPolicy.supportsDiagnostics(version))
+        }
+    }
+
+    @Test fun eventOnlyObserverNeverFallsBackToPollingAnOlderHelper() {
+        assertTrue(HelperMigrationPolicy.supportsForegroundObserver(4712))
+        for (version in listOf(null, 0, 4607, 4708, 4709, 4710, 4711, 4800)) {
+            assertFalse(HelperMigrationPolicy.supportsForegroundObserver(version))
         }
     }
 

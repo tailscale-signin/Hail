@@ -282,7 +282,7 @@ object ManualFirewallState {
         WorkingMode.SHIZUKU -> prefs.getBoolean(MainActivity.KEY_AUTO_ENABLE_ON_SHIZUKU_START, false)
         WorkingMode.ROOT -> prefs.getBoolean(MainActivity.KEY_APPLY_ROOT_RULES_AFTER_REBOOT, false)
         WorkingMode.LADB -> false
-        WorkingMode.VPN -> true
+        WorkingMode.VPN -> prefs.getBoolean(com.aistra.hail.firewall.privacy.FirewallPrivacy.KEY_RESTORE_VPN, true)
     }
 
     private fun migrationTargets(context: Context, prefs: SharedPreferences): Set<String> {

@@ -39,6 +39,8 @@ on:
       - '!.github/scripts/test-nova-shortcuts.sh'
       - '!.github/scripts/test-large-shortcuts.sh'
       - '!.github/scripts/install-candidate-apks.sh'
+      - '!scripts/check-privacy-boundary.py'
+      - '!scripts/test_privacy_boundary.py'
 
 permissions:
   contents: read
@@ -60,8 +62,22 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: 'platforms;android-37.2 build-tools;36.0.0'
+      - name: Enforce the no-other-app-permission-change boundary
+        run: |
+          python3 scripts/check-privacy-boundary.py
+          python3 -m unittest discover -s scripts -p 'test_privacy_boundary.py'
       - name: Test and build the candidate once for every device gate
         run: ./gradlew :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :firewall:assembleDebugAndroidTest :app:assembleRelease
+      - name: Verify merged APK manifests preserve the permission boundary
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+          manifests = sorted(Path('app/build/intermediates/merged_manifests').rglob('AndroidManifest.xml'))
+          assert manifests, 'No merged application manifests were generated'
+          subprocess.run(['python3', 'scripts/check-privacy-boundary.py',
+                          *[arg for path in manifests for arg in ('--manifest', str(path))]], check=True)
+          PY
       - name: Preserve unit test reports
         if: always()
         uses: actions/upload-artifact@v7.0.2

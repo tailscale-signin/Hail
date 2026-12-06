@@ -196,6 +196,12 @@ class HailApp : Application() {
         }
     }
 
+    /** Recheck existing manual and freeze-owned intentions without creating any new policy. */
+    fun recheckSavedProtection() {
+        scheduleFreezeFirewallReconcile()
+        com.aistra.hail.firewall.privacy.FirewallPrivacy.requestRestoration(this)
+    }
+
     fun exportDebugLog(uri: Uri) {
         appScope.launch {
             try {
@@ -271,6 +277,8 @@ class HailApp : Application() {
     }
 
     fun recordLaunch(pkg: String) {
+        // Readback runs off the launch path. It never changes access or network policy.
+        com.aistra.hail.firewall.privacy.FirewallPrivacy.onAppLaunched(this, pkg)
         if (HailData.recentShortcuts && !HailData.biometricLogin) appScope.launch(shortcutDispatcher) {
             runCatching { HShortcuts.addDynamicShortcut(pkg) }.onFailure { HLog.e(it) }
         }

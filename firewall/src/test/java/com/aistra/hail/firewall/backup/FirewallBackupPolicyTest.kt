@@ -46,6 +46,17 @@ class FirewallBackupPolicyTest {
         assertNull(FirewallBackupPolicy.expectedType("HailFirewallPrefs", "profile_widget_../1"))
     }
 
+    @Test fun privacyPreferencesArePortableButLaunchEvidenceAndHistoryAreNot() {
+        for (key in listOf("privacy_firewall_launch_toast", "privacy_restore_vpn_after_boot")) {
+            assertTrue(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", key, "boolean", false))
+            rejects { FirewallBackupPolicy.shouldImport("HailFirewallPrefs", key, "string", "false") }
+        }
+        for (key in listOf("privacy_last_launched_package", "privacy_launch_time", "privacy_usage_history",
+            "manual_firewall_verified_v2", "freeze_firewall_verified_keys")) {
+            assertFalse(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", key, "string", "ignored"))
+        }
+    }
+
     private fun rejects(action: () -> Unit) {
         try {
             action()

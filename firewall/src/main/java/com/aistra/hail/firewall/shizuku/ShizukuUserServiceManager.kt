@@ -189,6 +189,9 @@ object ShizukuUserServiceManager {
     internal fun supportsDiagnostics(helper: IShizuWallUserService): Boolean =
         service?.asBinder() == helper.asBinder() && HelperMigrationPolicy.supportsDiagnostics(serviceVersion)
 
+    internal fun supportsForegroundObserver(helper: IShizuWallUserService): Boolean =
+        service?.asBinder() == helper.asBinder() && HelperMigrationPolicy.supportsForegroundObserver(serviceVersion)
+
     internal fun protocolVersion(helper: IShizuWallUserService): Int? =
         serviceVersion.takeIf { service?.asBinder() == helper.asBinder() }
 

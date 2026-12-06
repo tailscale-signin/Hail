@@ -1,0 +1,5 @@
+<resources>
+    <string name="hail_fw_privacy_launch_toast">Firewall enabled</string>
+    <string name="hail_fw_privacy_observer_title">Firewall launch notifications</string>
+    <string name="hail_fw_privacy_observer_summary">Checks active protection when an app opens. No app usage history is saved.</string>
+</resources>

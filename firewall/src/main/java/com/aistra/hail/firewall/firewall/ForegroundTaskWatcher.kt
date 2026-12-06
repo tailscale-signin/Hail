@@ -37,6 +37,8 @@ object ForegroundTaskWatcher {
     @Volatile var restartCount: Int = 0
         private set
     private var hasStarted = false
+    @Volatile var observationOnly: Boolean = false
+        private set
     @Volatile private var taskConsumer: ((String) -> Unit)? = null
     fun isStale(now: Long = SystemClock.elapsedRealtime()): Boolean = health.stale(now)
 
@@ -53,7 +55,7 @@ object ForegroundTaskWatcher {
         health.belongsTo(owner) && health.state.active
     }
 
-    suspend fun start(context: Context, owner: Any, onTask: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    suspend fun start(context: Context, owner: Any, observeOnly: Boolean = false, onTask: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
         startLock.withLock {
             val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
             val working = WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))
@@ -64,14 +66,15 @@ object ForegroundTaskWatcher {
                 val generation = health.begin(SystemClock.elapsedRealtime(), owner)
                 taskConsumer = onTask
                 mode = working
+                observationOnly = observeOnly
                 if (hasStarted) restartCount++
                 hasStarted = true
                 generation
             }
             try {
                 val started = when (working) {
-                    WorkingMode.SHIZUKU, WorkingMode.VPN -> startShizuku(context, owner, expectedGeneration, onTask)
-                    WorkingMode.LADB -> startDaemon(context, owner, expectedGeneration, onTask)
+                    WorkingMode.SHIZUKU, WorkingMode.VPN -> startShizuku(context, owner, expectedGeneration, observeOnly, onTask)
+                    WorkingMode.LADB -> startDaemon(context, owner, expectedGeneration, observeOnly, onTask)
                     WorkingMode.ROOT -> {
                         val dex = PerUidFirewall.extractHelperDex(context).absolutePath
                         synchronized(lifecycleLock) {
@@ -80,7 +83,7 @@ object ForegroundTaskWatcher {
                             else {
                                 val token = Any()
                                 rootOwner = token
-                                RootForegroundWatchSession.start(dex, token) { line -> dispatch(line, expectedGeneration, onTask) }
+                                RootForegroundWatchSession.start(dex, token, observeOnly) { line -> dispatch(line, expectedGeneration, onTask) }
                             }
                         }
                     }
@@ -134,6 +137,7 @@ object ForegroundTaskWatcher {
         rootOwner = null
         taskConsumer = null
         mode = null
+        observationOnly = false
     }
 
     fun invalidateShizuku() {
@@ -146,6 +150,7 @@ object ForegroundTaskWatcher {
                 // issue IPC from its binder invalidation callback.
                 taskConsumer = null
                 mode = null
+                observationOnly = false
                 shizukuListener = null
                 shizukuService = null
                 consumer
@@ -157,9 +162,10 @@ object ForegroundTaskWatcher {
     private fun isCurrent(owner: Any, generation: Long): Boolean =
         health.belongsTo(owner) && health.isCurrent(generation)
 
-    private suspend fun startShizuku(context: Context, owner: Any, expectedGeneration: Long, onTask: (String) -> Unit): Boolean {
+    private suspend fun startShizuku(context: Context, owner: Any, expectedGeneration: Long, observeOnly: Boolean, onTask: (String) -> Unit): Boolean {
         if (!Shizuku.pingBinder()) return false
         val service = ShizukuUserServiceManager.obtain(context) ?: return false
+        if (observeOnly && !ShizukuUserServiceManager.supportsForegroundObserver(service)) return false
         val job = currentCoroutineContext()
         val listener = object : IShizuWallForegroundListener.Stub() {
             override fun onForegroundTask(task: String?) {
@@ -172,14 +178,14 @@ object ForegroundTaskWatcher {
             else {
                 shizukuService = service
                 shizukuListener = listener
-                service.startForegroundWatch(listener)
+                if (observeOnly) service.startForegroundObserver(listener) else service.startForegroundWatch(listener)
                 true
             }
         }
     }
 
-    private suspend fun startDaemon(context: Context, owner: Any, expectedGeneration: Long, onTask: (String) -> Unit): Boolean {
-        val opened = PersistentDaemonManager(context).openStreamingCommand(WATCH_COMMAND)
+    private suspend fun startDaemon(context: Context, owner: Any, expectedGeneration: Long, observeOnly: Boolean, onTask: (String) -> Unit): Boolean {
+        val opened = PersistentDaemonManager(context).openStreamingCommand(if (observeOnly) "fg-observe" else WATCH_COMMAND)
         val job = currentCoroutineContext()
         return synchronized(lifecycleLock) {
             if (!job.isActive || !isCurrent(owner, expectedGeneration)) {
@@ -217,8 +223,14 @@ object ForegroundTaskWatcher {
         if (!health.isCurrent(expectedGeneration)) return
         val value = line?.trim().orEmpty()
         if (value.isEmpty() || value == KEEPALIVE) return
+        if (observationOnly && value.startsWith("Error (code 2)")) {
+            // No visible task is a valid empty observation (for example, screen-off),
+            // not a lost event subscription. Later task-stack callbacks remain usable.
+            if (health.sample(expectedGeneration, SystemClock.elapsedRealtime())) onTask("")
+            return
+        }
         if (value.startsWith("Error", ignoreCase = true)) {
-            Log.w(TAG, "Foreground watch helper stopped: $value")
+            Log.w(TAG, "Foreground watch helper stopped")
             if (health.failed(expectedGeneration)) onTask("")
             return
         }

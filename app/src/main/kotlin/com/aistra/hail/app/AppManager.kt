@@ -559,13 +559,4 @@ object AppManager {
         }
     }
 
-    suspend fun execute(command: String): Pair<Int, String?> = withContext(Dispatchers.IO) {
-        with(HailData.workingMode) {
-            when {
-                startsWith(HailData.SU) || startsWith(HailData.JAILBREAK) -> HShell.execute(command, true)
-                startsWith(HailData.SHIZUKU) -> HShizuku.execute(command)
-                else -> 0 to null
-            }
-        }
-    }
 }
