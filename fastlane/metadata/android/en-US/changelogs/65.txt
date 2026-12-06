@@ -1,0 +1,1 @@
+Fix misleading Firewall enabled toasts for foreground-only, screen-off and metered-only policies. Redesign Privacy as a clean settings screen. Add unlocked-device launch protection, hide Hail from Recents, and private app notifications. Expose authentication, recent shortcuts and diagnostic controls. Preserve no-VPN and other-app permission boundaries.

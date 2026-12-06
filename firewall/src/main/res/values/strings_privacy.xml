@@ -2,4 +2,6 @@
     <string name="hail_fw_privacy_launch_toast">Firewall enabled</string>
     <string name="hail_fw_privacy_observer_title">Firewall launch notifications</string>
     <string name="hail_fw_privacy_observer_summary">Checks active protection when an app opens. No app usage history is saved.</string>
+    <string name="hail_fw_private_install_title">New app installed</string>
+    <string name="hail_fw_private_install_summary">Open Hail to manage its network access.</string>
 </resources>

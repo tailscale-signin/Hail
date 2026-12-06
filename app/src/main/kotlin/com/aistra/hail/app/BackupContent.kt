@@ -39,6 +39,8 @@ class BackupContent(
             HailData.SKIP_NOTIFYING_APP, HailData.SKIP_WHILE_CHARGING,
             com.aistra.hail.privacy.PrivacyAutomationPolicy.REFREEZE_ON_LEAVE,
             com.aistra.hail.privacy.PrivacyAutomationPolicy.LOCKDOWN_ON_SCREEN_OFF,
+            com.aistra.hail.privacy.HailPrivacySettings.REQUIRE_DEVICE_UNLOCK,
+            com.aistra.hail.privacy.HailPrivacySettings.HIDE_FROM_RECENTS,
             "privacy_redact_diagnostics"
         )
         private val choices get() = mapOf(

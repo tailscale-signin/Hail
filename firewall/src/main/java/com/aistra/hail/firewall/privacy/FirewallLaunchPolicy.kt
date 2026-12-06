@@ -1,5 +1,9 @@
 package com.aistra.hail.firewall.privacy
 
+import com.aistra.hail.firewall.FirewallMode
+import com.aistra.hail.firewall.firewall.FirewallTargets
+import org.json.JSONObject
+
 /** Current identity and a short duplicate-suppression window live only in memory, never history. */
 internal class FirewallLaunchPolicy {
     data class Ticket(val key: String, val revision: Long)
@@ -44,6 +48,22 @@ internal class FirewallLaunchPolicy {
     }
 
     companion object {
+        /** A temporary deny cannot make a conditional app policy an Always policy. */
+        fun hasUnconditionalScope(modeName: String?, appModesJson: String?, key: String,
+                                  meteredOnly: Boolean): Boolean {
+            if (meteredOnly) return false
+            val mode = FirewallMode.entries.firstOrNull { it.name == modeName } ?: return false
+            if (mode !in setOf(FirewallMode.DEFAULT, FirewallMode.ADAPTIVE, FirewallMode.WHITELIST,
+                    FirewallMode.HYBRID)) return false
+            return runCatching {
+                val modes = JSONObject(appModesJson ?: return false)
+                if (!modes.has(key)) true else {
+                    val appMode = modes.get(key)
+                    appMode is Number && appMode.toDouble() == FirewallTargets.APP_MODE_INHERIT.toDouble()
+                }
+            }.getOrDefault(false)
+        }
+
         fun mayShow(enabled: Boolean, current: Boolean, candidate: Boolean, freshDeny: Boolean,
                     matchingForeground: Boolean, unlocked: Boolean): Boolean =
             enabled && current && candidate && freshDeny && matchingForeground && unlocked

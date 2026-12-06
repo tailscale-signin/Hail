@@ -23,6 +23,7 @@ import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.ForegroundTaskProbe
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
+import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.privacy.FirewallPrivacy
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
@@ -42,6 +43,7 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.util.regex.Pattern
 
@@ -144,6 +146,64 @@ class FirewallPrivacyLaunchTest {
             assertTrue("Cached selection/evidence never produces a false protection toast", stale.isEmpty())
             assertEquals("The notification check is read-only and cannot restore the deny", 0,
                 PerUidFirewall.readRule(context, uid(network), 9))
+        }
+    }
+
+    @Test fun conditionalPoliciesStaySilentEvenWithVerifiedAllNetworkLockdown() = runBlocking {
+        fixtureSession {
+            enable(network)
+            val cases = listOf(
+                FirewallMode.SMART_FOREGROUND to FirewallTargets.APP_MODE_INHERIT,
+                FirewallMode.SCREEN_LOCK_MODE to FirewallTargets.APP_MODE_INHERIT,
+                FirewallMode.HYBRID to FirewallTargets.APP_MODE_SMART_FOREGROUND,
+                FirewallMode.HYBRID to FirewallTargets.APP_MODE_SCREEN_LOCK
+            )
+            try {
+                for ((mode, appMode) in cases) {
+                    prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, mode.name)
+                        .putString(FirewallSettings.KEY_APP_MODES, JSONObject().put(network, appMode).toString()).commit()
+                    // Keep a separately owned, freshly verified all-network deny. A conditional
+                    // choice must stay silent even while stronger or stale evidence is present.
+                    val locked = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(network))
+                    assertTrue(locked.toString(), locked.failed.isEmpty() && network in locked.verified)
+                    assertTrue(network in FreezeFirewall.activeKeys(context))
+                    val messages = captureResultToastTextElements(instrumentation, context.packageName) {
+                        if (mode == FirewallMode.HYBRID) launchThroughHail(network) else launchNetwork()
+                    }
+                    assertTrue("$mode/$appMode must never show the blanket protection toast: $messages", messages.isEmpty())
+                    assertEquals("Suppressing feedback must not remove the independent deny", 2,
+                        PerUidFirewall.readRule(context, uid(network), 9))
+                    openHail()
+                }
+
+                prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.HYBRID.name)
+                    .putString(FirewallSettings.KEY_APP_MODES, "{}").commit()
+                val locked = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(network))
+                assertTrue(locked.toString(), locked.failed.isEmpty() && network in locked.verified)
+                val always = captureResultToastTextElements(instrumentation, context.packageName) { launchThroughHail(network) }
+                assertEquals("Always/all-network still produces exactly one toast", expectedFirewallToast, always)
+            } finally {
+                prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
+                    .remove(FirewallSettings.KEY_APP_MODES).commit()
+            }
+        }
+    }
+
+    @Test fun meteredOnlyChoiceStaysSilentEvenWithAllNetworkLockdown() = runBlocking {
+        fixtureSession {
+            enable(network)
+            try {
+                prefs.edit().putStringSet(FirewallSettings.KEY_MOBILE_ONLY_APPS, setOf(network)).commit()
+                val locked = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(network))
+                assertTrue(locked.toString(), locked.failed.isEmpty() && network in locked.verified)
+                assertTrue(network in FreezeFirewall.activeKeys(context))
+                val messages = captureResultToastTextElements(instrumentation, context.packageName) { launchNetwork() }
+                assertTrue("Metered-only never claims blanket protection, even with an independent deny", messages.isEmpty())
+                assertEquals("The read-only toast check preserves the stronger lockdown rule", 2,
+                    PerUidFirewall.readRule(context, uid(network), 9))
+            } finally {
+                prefs.edit().remove(FirewallSettings.KEY_MOBILE_ONLY_APPS).commit()
+            }
         }
     }
 

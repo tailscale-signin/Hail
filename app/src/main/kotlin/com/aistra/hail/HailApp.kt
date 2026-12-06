@@ -49,6 +49,7 @@ class HailApp : Application() {
         app = this
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
+                com.aistra.hail.privacy.HailPrivacySettings.applyRecentsPrivacy(activity)
                 ShizukuConnection.refreshAsync()
                 scheduleMaintenanceAfterDraw(activity)
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return

@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.profiles.ProfilesStore
+import com.aistra.hail.firewall.privacy.FirewallNotificationPrivacy
 import com.aistra.hail.firewall.receivers.NotificationActionReceiver
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.AppKey
@@ -97,21 +98,29 @@ class AppMonitorService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val notification = NotificationCompat.Builder(context, CHANNEL_ID_LOUD)
-                .setContentIntent(openIntent)
-                .setContentTitle(context.getString(R.string.hail_fw_new_app_installed, appInfo?.let { pm.getApplicationLabel(it).toString() } ?: packageName))
-                .setContentText(if (AppKey.isSecondary(key)) "$packageName · ${MultiUserApps.userLabel(context, AppKey.userIdOf(key))}" else packageName)
-                .setSubText(if (hasInternet) null else context.getString(R.string.hail_fw_app_info_internet_no))
-                .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
-                .setLargeIcon(appInfo?.let { UiUtils.drawableToBitmap(pm.getApplicationIcon(it)) })
-                .setAutoCancel(true)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                .addAction(0, actionText, pendingActionIntent)
-                .build()
-
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             createLoudChannel(context, notificationManager)
-            notificationManager.notify(notificationId, notification)
+            FirewallNotificationPrivacy.withCurrentPolicy(context) { privateDetails ->
+                val notification = NotificationCompat.Builder(context, CHANNEL_ID_LOUD)
+                    .setContentIntent(openIntent)
+                    .setContentTitle(if (privateDetails) context.getString(R.string.hail_fw_private_install_title)
+                        else context.getString(R.string.hail_fw_new_app_installed, appInfo?.let { pm.getApplicationLabel(it).toString() } ?: packageName))
+                    .setContentText(if (privateDetails) context.getString(R.string.hail_fw_private_install_summary)
+                        else if (AppKey.isSecondary(key)) "$packageName · ${MultiUserApps.userLabel(context, AppKey.userIdOf(key))}" else packageName)
+                    .setSubText(if (privateDetails || hasInternet) null else context.getString(R.string.hail_fw_app_info_internet_no))
+                    .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
+                    .setLargeIcon(if (privateDetails) null else appInfo?.let { UiUtils.drawableToBitmap(pm.getApplicationIcon(it)) })
+                    .setVisibility(if (privateDetails) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
+                    .addExtras(android.os.Bundle().apply {
+                        putBoolean(FirewallNotificationPrivacy.EXTRA_DETAILS_HIDDEN, privateDetails)
+                    })
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .addAction(0, actionText, pendingActionIntent)
+                    .build()
+
+                notificationManager.notify(notificationId, notification)
+            }
         }
 
         private fun createLoudChannel(context: Context, manager: NotificationManager) {
@@ -134,7 +143,8 @@ class AppMonitorService : Service() {
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (FirewallControlPresentation.changed(key) ||
             key == MainActivity.KEY_SHOW_FIREWALL_STATUS_NOTIFICATION ||
-            key == MainActivity.KEY_ACTIVE_PROFILE_ID
+            key == MainActivity.KEY_ACTIVE_PROFILE_ID ||
+            key == FirewallNotificationPrivacy.KEY_HIDE_APP_DETAILS
         ) {
             updateForegroundNotification()
         }
@@ -155,10 +165,12 @@ class AppMonitorService : Service() {
         super.onCreate()
         prefs = getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         createNotificationChannel()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(FOREGROUND_NOTIFICATION_ID, createForegroundNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(FOREGROUND_NOTIFICATION_ID, createForegroundNotification())
+        FirewallNotificationPrivacy.withCurrentPolicy(this) { privateDetails ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(FOREGROUND_NOTIFICATION_ID, createForegroundNotification(privateDetails), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(FOREGROUND_NOTIFICATION_ID, createForegroundNotification(privateDetails))
+            }
         }
 
         val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
@@ -198,10 +210,10 @@ class AppMonitorService : Service() {
         createLoudChannel(this, notificationManager)
     }
 
-    private fun createForegroundNotification(): Notification {
+    private fun createForegroundNotification(privateDetails: Boolean): Notification {
         val showFirewallStatus = prefs.getBoolean(MainActivity.KEY_SHOW_FIREWALL_STATUS_NOTIFICATION, false)
         val state = FirewallControlPresentation.state(this, prefs)
-        val profileName = ProfilesStore.activeProfileId(this)
+        val profileName = if (privateDetails) null else ProfilesStore.activeProfileId(this)
             ?.let { ProfilesStore.getById(this, it)?.name }
         val title = if (showFirewallStatus) {
             FirewallControlPresentation.title(this, state)
@@ -220,6 +232,7 @@ class AppMonitorService : Service() {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID_SILENT)
             .setContentTitle(title)
             .setContentText(body)
+            .setVisibility(if (privateDetails) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PRIVATE)
             .setSmallIcon(R.drawable.hail_fw_ic_quick_tile)
             .setContentIntent(FirewallNotificationControls.open(this))
             .setOngoing(true)
@@ -231,7 +244,9 @@ class AppMonitorService : Service() {
     private fun updateForegroundNotification() {
         try {
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.notify(FOREGROUND_NOTIFICATION_ID, createForegroundNotification())
+            FirewallNotificationPrivacy.withCurrentPolicy(this) { privateDetails ->
+                notificationManager.notify(FOREGROUND_NOTIFICATION_ID, createForegroundNotification(privateDetails))
+            }
         } catch (_: Exception) {
         }
     }

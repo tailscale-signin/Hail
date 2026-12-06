@@ -250,6 +250,7 @@ object PrivacyRuntime {
         }
     }
     fun onSettingsRestored(context: Context) {
+        HailPrivacySettings.applyRecentsPrivacy(context)
         scope.launch {
             background?.resetObservation()
             screenOffJob?.cancel()

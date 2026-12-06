@@ -2,12 +2,12 @@ package com.aistra.hail.firewall.privacy
 
 import android.app.KeyguardManager
 import android.content.Context
-import android.net.ConnectivityManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.widget.Toast
 import com.aistra.hail.firewall.R
+import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.ForegroundTaskProbe
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
@@ -17,6 +17,7 @@ import com.aistra.hail.firewall.services.ForegroundDetectionService
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.AppIds
 import com.aistra.hail.firewall.utils.AppKey
+import com.aistra.hail.firewall.utils.FirewallControlRequests
 import com.aistra.hail.firewall.utils.FirewallReconciler
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FreezeFirewall
@@ -73,6 +74,12 @@ object FirewallPrivacy {
 
     fun launchToastEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_LAUNCH_TOAST, true)
 
+    fun automaticRestorationSupported(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && WorkingMode.of(context) != WorkingMode.LADB
+
+    fun automaticRestorationEnabled(context: Context): Boolean =
+        automaticRestorationSupported(context) && ManualFirewallState.autoStartAllowed(context, prefs(context))
+
     fun setLaunchToastEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_LAUNCH_TOAST, enabled).apply()
         if (!enabled) launches.reset()
@@ -85,7 +92,6 @@ object FirewallPrivacy {
         if (!supported) return FirewallPrivacySnapshot(false, enabled, FirewallToastCoverage.DISABLED)
         val prefs = prefs(context)
         val verified = FreezeFirewall.activeKeys(context)
-        val mode = WorkingMode.of(context)
         val pending = ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs) +
             FreezeFirewall.retryKeys(context)
         return FirewallPrivacySnapshot(
@@ -99,8 +105,8 @@ object FirewallPrivacy {
             manualRequested = ManualFirewallState.intent(prefs),
             knownVerifiedBlocks = verified.size,
             pendingRestorations = pending.size + if (ManualFirewallState.pendingChain(prefs).isNotEmpty()) 1 else 0,
-            automaticRestorationSupported = mode != WorkingMode.LADB,
-            automaticRestorationEnabled = ManualFirewallState.autoStartAllowed(context, prefs),
+            automaticRestorationSupported = automaticRestorationSupported(context),
+            automaticRestorationEnabled = automaticRestorationEnabled(context),
             restoring = FirewallReconciler.isRunning || prefs.getBoolean(ManualFirewallState.KEY_RECONCILING, false),
             frozenAppRules = FreezeFirewall.owners(context).size
         )
@@ -163,24 +169,31 @@ object FirewallPrivacy {
         context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
             context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
-    private fun scopeIsEffective(context: Context, key: String): Boolean {
+    private fun hasAlwaysProtection(context: Context, key: String): Boolean {
+        val prefs = prefs(context)
+        val perCopy = MultiUserApps.isEnabled(context)
+        val policyKey = if (perCopy) key else AppKey.packageOf(key)
+        // Check this app's selected scope before any stronger owner or shared-UID evidence.
+        // Screen-off, foreground-only and metered-only choices never use this blanket toast.
+        if (!FirewallLaunchPolicy.hasUnconditionalScope(
+                prefs.getString(MainActivity.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name),
+                prefs.getString(MainActivity.KEY_APP_MODES, "{}"), policyKey,
+                FirewallTargets.isMobileOnly(PerUidFirewall.mobileOnlyKeys(context), key, perCopy))) return false
+        if (key !in FreezeFirewall.activeKeys(context)) return false
         if (key in PrivacyEnforcementCoordinator.lockdownKeys(context)) return true
-        val meteredOnly = FirewallTargets.isMobileOnly(PerUidFirewall.mobileOnlyKeys(context), key,
-            MultiUserApps.isEnabled(context))
-        if (!meteredOnly) return true
-        val network = context.getSystemService(ConnectivityManager::class.java) ?: return false
-        val current = network.activeNetwork ?: return false
-        if (network.getNetworkCapabilities(current) == null) return false
-        return network.isActiveNetworkMetered
+        if (key in FreezeFirewall.owners(context) && key !in FreezeFirewall.retryKeys(context)) return true
+        return ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs) &&
+            !FirewallControlRequests.hasPendingProfile(prefs) && key in ManualFirewallState.requestedKeys(prefs) &&
+            key !in ManualFirewallState.pendingBlocks(prefs) && key !in ManualFirewallState.pendingAllows(prefs) &&
+            key !in ManualFirewallState.pendingScopes(prefs) && ManualFirewallState.pendingChain(prefs) != "DISABLE"
     }
 
     private suspend fun showIfProtected(observation: Observation) {
         val (context, ticket) = observation
         if (!launches.isCurrent(ticket) || !launchToastEnabled(context) || !unlocked(context)) return
         val verified = FirewallUtils.stateLock.withLock {
-            val candidate = ticket.key in FreezeFirewall.activeKeys(context)
-            if (!candidate || !launches.isCurrent(ticket) || !scopeIsEffective(context, ticket.key)) return@withLock false
-            PrivacyEnforcementCoordinator.verifyExistingBlock(context, ticket.key)
+            if (!launches.isCurrent(ticket) || !hasAlwaysProtection(context, ticket.key)) return@withLock false
+            PrivacyEnforcementCoordinator.verifyExistingAllNetworkBlock(context, ticket.key)
         }
         if (!verified || !launches.isCurrent(ticket)) return
         // A task callback can arrive after the user already switched away. Read once, never poll.
@@ -193,7 +206,7 @@ object FirewallPrivacy {
             val matching = foreground == ticket.key || (foreground == null &&
                 observation.trustedLaunchUntil >= 0 && now <= observation.trustedLaunchUntil)
             if (FirewallLaunchPolicy.mayShow(launchToastEnabled(context), launches.isCurrent(ticket),
-                    ticket.key in FreezeFirewall.activeKeys(context) && scopeIsEffective(context, ticket.key), verified,
+                    hasAlwaysProtection(context, ticket.key), verified,
                     matching, unlocked(context)) && launches.takeForDisplay(ticket, now)) {
                 Toast.makeText(context, R.string.hail_fw_privacy_launch_toast, Toast.LENGTH_SHORT).show()
             }

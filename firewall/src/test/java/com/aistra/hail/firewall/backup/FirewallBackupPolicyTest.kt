@@ -47,7 +47,8 @@ class FirewallBackupPolicyTest {
     }
 
     @Test fun privacyPreferencesArePortableButLaunchEvidenceAndHistoryAreNot() {
-        for (key in listOf("privacy_firewall_launch_toast", "privacy_launch_guard", "privacy_strict_launch")) {
+        for (key in listOf("privacy_firewall_launch_toast", "privacy_launch_guard", "privacy_strict_launch",
+            "privacy_hide_notification_details")) {
             assertTrue(FirewallBackupPolicy.shouldImport("HailFirewallPrefs", key, "boolean", false))
             rejects { FirewallBackupPolicy.shouldImport("HailFirewallPrefs", key, "string", "false") }
         }

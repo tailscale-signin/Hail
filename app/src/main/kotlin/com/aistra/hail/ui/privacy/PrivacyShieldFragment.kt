@@ -3,28 +3,20 @@ package com.aistra.hail.ui.privacy
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Toast
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Card
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,363 +24,239 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
-import androidx.navigation.fragment.findNavController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.preference.PreferenceManager
 import com.aistra.hail.HailApp
 import com.aistra.hail.R
-import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
+import com.aistra.hail.firewall.privacy.FirewallNotificationPrivacy
 import com.aistra.hail.firewall.privacy.FirewallPrivacy
-import com.aistra.hail.firewall.privacy.FirewallPrivacySnapshot
-import com.aistra.hail.firewall.privacy.FirewallToastCoverage
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
-import com.aistra.hail.firewall.privacy.PrivacyEnforcementPolicy
-import com.aistra.hail.firewall.privacy.ProtectionSnapshot
-import com.aistra.hail.firewall.privacy.ProtectionStatus
-import com.aistra.hail.privacy.AndroidProfileBridge
-import com.aistra.hail.privacy.AndroidProfileSnapshot
+import com.aistra.hail.privacy.HailPrivacySettings
 import com.aistra.hail.privacy.PrivacyAutomationSettings
-import com.aistra.hail.privacy.PrivacyAutomationSnapshot
-import com.aistra.hail.privacy.PrivacyLockdownWidget
 import com.aistra.hail.privacy.PrivacyRuntime
-import com.aistra.hail.privacy.PrivacySettings
-import com.aistra.hail.privacy.PrivacySettingsDestination
+import com.aistra.hail.ui.DeviceUnlock
 import com.aistra.hail.ui.main.MainFragment
 import com.aistra.hail.ui.theme.AppTheme
+import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.DiagnosticPrivacy
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.aistra.hail.utils.HShortcuts
+import com.aistra.hail.utils.HUI
+import me.zhanghai.compose.preference.ProvidePreferenceLocals
+import me.zhanghai.compose.preference.SwitchPreference
+import me.zhanghai.compose.preference.preference
+import me.zhanghai.compose.preference.preferenceCategory
 
-/** Selected protection controls and evidence. This screen never inventories app permissions. */
+/** Saved privacy preferences only. Opening this screen never checks or reapplies protection. */
 class PrivacyShieldFragment : MainFragment() {
-    private var protection by mutableStateOf<ProtectionSnapshot?>(null)
-    private var firewall by mutableStateOf<FirewallPrivacySnapshot?>(null)
-    private var automation by mutableStateOf<PrivacyAutomationSnapshot?>(null)
-    private var automationSettings by mutableStateOf<PrivacyAutomationSettings?>(null)
-    private var profiles by mutableStateOf<AndroidProfileSnapshot?>(null)
-    private var loading by mutableStateOf(false)
-    private var actionRunning by mutableStateOf(false)
-    private var failure by mutableStateOf<String?>(null)
-    private var redactDiagnostics by mutableStateOf(false)
-    private var refreshJob: Job? = null
-    private var refreshGeneration = 0L
-    private var evidenceExpiry: Job? = null
+    private var preferences by mutableStateOf(PrivacyPreferences())
 
-    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View =
-        ComposeView(requireContext()).apply {
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View {
+        readPreferences()
+        return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 AppTheme {
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background,
-                        contentColor = MaterialTheme.colorScheme.onBackground) { ProtectionScreen() }
+                        contentColor = MaterialTheme.colorScheme.onBackground) {
+                        ProvidePreferenceLocals { PrivacyScreen() }
+                    }
                 }
             }
         }
-    override fun onViewCreated(view: View, state: Bundle?) {
-        super.onViewCreated(view, state)
-        viewLifecycleOwner.lifecycleScope.launch {
-            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch { PrivacyRuntime.state.collect { automation = it } }
-                launch { AppManager.changes.collect { refresh() } }
-                launch { PrivacyEnforcementCoordinator.changes.collect { refresh() } }
-            }
-        }
     }
+
     override fun onResume() {
         super.onResume()
-        PrivacyRuntime.refreshState(requireContext().applicationContext)
-        refresh()
-    }
-    override fun onStop() {
-        refreshGeneration++
-        refreshJob?.cancel()
-        refreshJob = null
-        evidenceExpiry?.cancel()
-        evidenceExpiry = null
-        loading = false
-        super.onStop()
+        readPreferences()
     }
 
-    private fun refresh() {
-        if (view == null) return
-        refreshJob?.cancel()
-        val generation = ++refreshGeneration
+    private fun readPreferences() {
         val context = requireContext().applicationContext
-        refreshJob = viewLifecycleOwner.lifecycleScope.launch {
-            loading = true
-            try {
-                val next = withContext(Dispatchers.IO) {
-                    DashboardRead(PrivacyEnforcementCoordinator.snapshot(context), FirewallPrivacy.snapshot(context),
-                        PrivacyRuntime.settings(context), AndroidProfileBridge.snapshot(context), DiagnosticPrivacy.enabled(context))
-                }
-                if (generation == refreshGeneration) {
-                    protection = next.protection
-                    scheduleEvidenceExpiry(next.protection.checkedAtElapsedRealtime)
-                    firewall = next.firewall
-                    automationSettings = next.automation
-                    profiles = next.profiles
-                    redactDiagnostics = next.redactDiagnostics
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (generation == refreshGeneration) failure = getString(R.string.privacy_action_failed)
-            } finally {
-                if (generation == refreshGeneration) loading = false
-            }
-        }
+        preferences = PrivacyPreferences(
+            lockHail = HailData.biometricLogin,
+            requireDeviceUnlock = HailPrivacySettings.requireDeviceUnlock(context),
+            hideFromRecents = HailPrivacySettings.hideFromRecents(context),
+            recentShortcuts = HailData.recentShortcuts,
+            launchGuard = PrivacyEnforcementCoordinator.launchGuardEnabled(context),
+            strictLaunch = PrivacyEnforcementCoordinator.strictLaunchEnabled(context),
+            automation = PrivacyRuntime.settings(context),
+            restoreFirewall = FirewallPrivacy.automaticRestorationEnabled(context),
+            restorationSupported = FirewallPrivacy.automaticRestorationSupported(context),
+            launchToast = FirewallPrivacy.launchToastEnabled(context),
+            hideNotificationDetails = FirewallNotificationPrivacy.hideAppDetails(context),
+            recordDiagnostics = DecisionLog.enabled,
+            redactDiagnostics = DiagnosticPrivacy.enabled(context)
+        )
     }
-    private fun scheduleEvidenceExpiry(observedAt: Long?) {
-        evidenceExpiry?.cancel()
-        evidenceExpiry = null
-        if (observedAt == null) return
-        // One expiry wake-up invalidates the receipt. It does not poll or verify network rules.
-        val remaining = (observedAt + PrivacyEnforcementPolicy.EVIDENCE_TTL_MS + 1 -
-            SystemClock.elapsedRealtime()).coerceAtLeast(1)
-        evidenceExpiry = viewLifecycleOwner.lifecycleScope.launch {
-            delay(remaining)
-            if (viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) refresh()
-        }
-    }
-    private fun runAction(action: suspend (Context) -> Unit) {
-        if (actionRunning || view == null) return
-        val context = requireContext().applicationContext
-        viewLifecycleOwner.lifecycleScope.launch {
-            actionRunning = true
-            failure = null
-            try {
-                withContext(Dispatchers.IO) { action(context) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: IllegalArgumentException) {
-                failure = error.message?.take(240) ?: context.getString(R.string.privacy_action_failed)
-            } catch (error: IllegalStateException) {
-                failure = error.message?.take(240) ?: context.getString(R.string.privacy_action_failed)
-            } catch (_: Exception) {
-                failure = context.getString(R.string.privacy_action_failed)
-            } finally {
-                actionRunning = false
-                refresh()
-            }
-        }
-    }
-    private fun openSettings(destination: PrivacySettingsDestination) {
-        if (!PrivacySettings.open(requireContext(), destination)) {
-            Toast.makeText(requireContext(), R.string.privacy_settings_unavailable, Toast.LENGTH_SHORT).show()
+
+    private fun changePreference(change: (Context) -> Unit) {
+        try {
+            change(requireContext().applicationContext)
+        } catch (_: RuntimeException) {
+            HUI.showToast(R.string.privacy_setting_failed)
+        } finally {
+            readPreferences()
         }
     }
 
-    @Composable private fun ProtectionScreen() {
-        val listState = rememberLazyListState()
-        LazyColumn(Modifier.fillMaxSize(), state = listState, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item("intro") {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.privacy_shield_subtitle), style = MaterialTheme.typography.headlineSmall)
-                    Text(stringResource(R.string.privacy_permission_boundary), style = MaterialTheme.typography.bodyMedium)
-                    if (loading || actionRunning) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(stringResource(if (actionRunning) R.string.privacy_working else R.string.privacy_loading))
-                    }
-                    failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    PrivacyAction(R.string.privacy_refresh, !actionRunning) { refresh() }
+    private fun setLockHail(enabled: Boolean) {
+        if (enabled && !DeviceUnlock.available(requireContext())) {
+            HUI.showToast(R.string.unlock_unavailable)
+            return
+        }
+        changePreference { context ->
+            if (enabled) {
+                HShortcuts.removeAllDynamicShortcuts()
+                HShortcuts.addDynamicShortcutAction(HailData.dynamicShortcutAction)
+            }
+            PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putBoolean(HailData.BIOMETRIC_LOGIN, enabled).apply()
+        }
+    }
+
+    @Composable private fun PrivacyScreen() {
+        val current = preferences
+        val firewallSupported = Build.VERSION.SDK_INT >= 33
+        val foregroundSupported = Build.VERSION.SDK_INT >= 30
+        var editDelay by rememberSaveable { mutableStateOf(false) }
+        if (editDelay) RefreezeDelayDialog(current.automation.delaySeconds,
+            dismiss = { editDelay = false },
+            save = { seconds ->
+                changePreference { PrivacyRuntime.setRefreezeDelay(it, seconds) }
+                editDelay = false
+            })
+
+        LazyColumn(Modifier.fillMaxSize()) {
+            preferenceCategory(key = "access", title = { Text(stringResource(R.string.privacy_access_title)) })
+            privacySwitch(R.string.privacy_lock_hail, R.string.privacy_lock_hail_summary, current.lockHail,
+                change = ::setLockHail)
+            privacySwitch(R.string.privacy_require_device_unlock, R.string.privacy_require_device_unlock_summary,
+                current.requireDeviceUnlock) { enabled ->
+                changePreference { HailPrivacySettings.setRequireDeviceUnlock(it, enabled) }
+            }
+            privacySwitch(R.string.privacy_hide_recents, R.string.privacy_hide_recents_summary, current.hideFromRecents) { enabled ->
+                changePreference { HailPrivacySettings.setHideFromRecents(it, enabled) }
+            }
+            privacySwitch(R.string.privacy_recent_shortcuts,
+                if (current.lockHail) R.string.privacy_recent_shortcuts_locked else R.string.privacy_recent_shortcuts_summary,
+                current.recentShortcuts, enabled = !current.lockHail) { enabled ->
+                changePreference {
+                    PreferenceManager.getDefaultSharedPreferences(it).edit()
+                        .putBoolean(HailData.RECENT_SHORTCUTS, enabled).apply()
+                    if (!enabled) HailApp.app.clearRecentShortcuts()
                 }
             }
-            item("verification") { VerificationCard() }
-            item("launch") { LaunchCard() }
-            item("background") { BackgroundCard() }
-            item("lockdown") { LockdownCard() }
-            item("private_dns") { PrivateDnsCard() }
-            item("restoration") { RestorationCard() }
-            item("toast") { ToastCard() }
-            item("diagnostics") {
-                PrivacyCard(R.string.privacy_diagnostics_title, R.string.privacy_diagnostics_summary) {
-                    PrivacySwitch(R.string.privacy_diagnostics_enabled, redactDiagnostics, !actionRunning) { enabled ->
-                        runAction { DiagnosticPrivacy.setEnabled(it, enabled) }
-                    }
-                }
+
+            item("access_divider") { HorizontalDivider() }
+            preferenceCategory(key = "automatic_protection", title = { Text(stringResource(R.string.privacy_automation_title)) })
+            privacySwitch(R.string.privacy_guard_enabled,
+                if (firewallSupported) R.string.privacy_guard_summary else R.string.privacy_firewall_requirement,
+                current.launchGuard, enabled = firewallSupported) { enabled ->
+                changePreference { PrivacyEnforcementCoordinator.setLaunchGuardEnabled(it, enabled) }
             }
-            item("profiles") { ProfileCard() }
-            item("limits") {
-                PrivacyCard(R.string.privacy_limits_title, R.string.privacy_limits_summary) {
-                    Text(stringResource(R.string.privacy_data_minimization), style = MaterialTheme.typography.bodySmall)
-                    PrivacyAction(R.string.privacy_open_system_privacy) { openSettings(PrivacySettingsDestination.SYSTEM_PRIVACY) }
-                }
+            privacySwitch(R.string.privacy_guard_strict, R.string.privacy_guard_strict_summary,
+                current.strictLaunch, enabled = firewallSupported && current.launchGuard) { enabled ->
+                changePreference { PrivacyEnforcementCoordinator.setStrictLaunch(it, enabled) }
             }
-            item("bottom_space") { Column(Modifier.padding(bottom = 16.dp)) {} }
-        }
-    }
-    @Composable private fun VerificationCard() = PrivacyCard(R.string.privacy_status_title, R.string.privacy_status_summary) {
-        val state = protection
-        if (Build.VERSION.SDK_INT < 33) Text(stringResource(R.string.privacy_firewall_unavailable))
-        else if (state != null) {
-            Text(stringResource(when (state.status) {
-                ProtectionStatus.UNVERIFIED -> R.string.privacy_status_unverified
-                ProtectionStatus.VERIFIED -> R.string.privacy_status_verified
-                ProtectionStatus.PARTIAL -> R.string.privacy_status_partial
-                ProtectionStatus.UNAVAILABLE -> R.string.privacy_status_unavailable
-                ProtectionStatus.INACTIVE -> R.string.privacy_status_inactive
-            }), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.privacy_status_counts, state.requestedCount, state.verifiedCount, state.failedCount, state.pendingCount))
-            if (state.detail.isNotBlank()) Text(state.detail, style = MaterialTheme.typography.bodySmall)
-            val checked = state.checkedAtElapsedRealtime
-            Text(if (checked != null) stringResource(R.string.privacy_checked_ago,
-                ((SystemClock.elapsedRealtime() - checked).coerceAtLeast(0) / 1000))
-            else stringResource(R.string.privacy_no_evidence), style = MaterialTheme.typography.bodySmall)
-            PrivacyAction(R.string.privacy_verify_now, !actionRunning) { runAction { PrivacyEnforcementCoordinator.verifyNow(it) } }
-            PrivacyAction(R.string.privacy_manage_firewall) { findNavController().navigate(R.id.nav_firewall) }
-        } else Text(stringResource(R.string.privacy_no_evidence))
-    }
-    @Composable private fun LaunchCard() = PrivacyCard(R.string.privacy_launch_title, R.string.privacy_launch_summary) {
-        if (Build.VERSION.SDK_INT < 33) Text(stringResource(R.string.privacy_firewall_unavailable))
-        else protection?.let { state ->
-            PrivacySwitch(R.string.privacy_guard_enabled, state.launchGuardEnabled, !actionRunning) { enabled ->
-                // Admit preference-only changes immediately. The setter invalidates evidence;
-                // refresh the memory snapshot without waiting for cancellable background work.
-                val context = requireContext().applicationContext
-                PrivacyEnforcementCoordinator.setLaunchGuardEnabled(context, enabled)
-                protection = PrivacyEnforcementCoordinator.snapshot(context)
-                refresh()
+            privacySwitch(R.string.privacy_refreeze_enabled,
+                if (foregroundSupported) R.string.privacy_refreeze_summary else R.string.privacy_foreground_requirement,
+                current.automation.refreezeOnLeave, enabled = foregroundSupported) { enabled ->
+                changePreference { PrivacyRuntime.setRefreezeOnLeave(it, enabled) }
             }
-            PrivacySwitch(R.string.privacy_guard_strict, state.strictLaunch, !actionRunning && state.launchGuardEnabled) { enabled ->
-                val context = requireContext().applicationContext
-                PrivacyEnforcementCoordinator.setStrictLaunch(context, enabled)
-                protection = PrivacyEnforcementCoordinator.snapshot(context)
-                refresh()
+            preference(key = "refreeze_delay", title = { Text(stringResource(R.string.privacy_refreeze_delay)) },
+                summary = { Text(pluralStringResource(R.plurals.privacy_refreeze_delay_value,
+                    current.automation.delaySeconds, current.automation.delaySeconds)) },
+                enabled = foregroundSupported && current.automation.refreezeOnLeave,
+                onClick = { editDelay = true })
+            privacySwitch(R.string.privacy_lockdown_screen_off,
+                if (firewallSupported) R.string.privacy_lockdown_screen_off_summary else R.string.privacy_firewall_requirement,
+                current.automation.lockdownOnScreenOff,
+                enabled = firewallSupported || current.automation.lockdownOnScreenOff) { enabled ->
+                changePreference { PrivacyRuntime.setLockdownOnScreenOff(it, enabled) }
+            }
+            privacySwitch(R.string.privacy_restore_enabled,
+                when {
+                    !firewallSupported -> R.string.privacy_firewall_requirement
+                    !current.restorationSupported -> R.string.privacy_restore_requirement
+                    else -> R.string.privacy_restore_summary
+                }, current.restoreFirewall, enabled = current.restorationSupported) { enabled ->
+                changePreference { check(FirewallPrivacy.setAutomaticRestorationEnabled(it, enabled)) }
+            }
+
+            item("protection_divider") { HorizontalDivider() }
+            preferenceCategory(key = "notifications", title = { Text(stringResource(R.string.privacy_notifications_title)) })
+            privacySwitch(R.string.privacy_firewall_launch_toast,
+                if (firewallSupported) R.string.privacy_firewall_launch_toast_summary else R.string.privacy_firewall_requirement,
+                current.launchToast, enabled = firewallSupported) { enabled ->
+                changePreference { FirewallPrivacy.setLaunchToastEnabled(it, enabled) }
+            }
+            privacySwitch(R.string.privacy_hide_notification_details,
+                if (foregroundSupported) R.string.privacy_hide_notification_details_summary else R.string.privacy_notifications_requirement,
+                current.hideNotificationDetails, enabled = foregroundSupported) { enabled ->
+                changePreference { FirewallNotificationPrivacy.setHideAppDetails(it, enabled) }
+            }
+
+            item("notifications_divider") { HorizontalDivider() }
+            preferenceCategory(key = "diagnostics", title = { Text(stringResource(R.string.privacy_diagnostics_title)) })
+            privacySwitch(R.string.privacy_record_diagnostics, R.string.privacy_record_diagnostics_summary,
+                current.recordDiagnostics) { enabled -> changePreference { DecisionLog.setEnabled(enabled) } }
+            privacySwitch(R.string.privacy_diagnostics_enabled, R.string.privacy_diagnostics_summary,
+                current.redactDiagnostics) { enabled ->
+                changePreference { DiagnosticPrivacy.setEnabled(it, enabled) }
             }
         }
-        Text(stringResource(R.string.privacy_launch_limits), style = MaterialTheme.typography.bodySmall)
     }
-    @Composable private fun BackgroundCard() = PrivacyCard(R.string.privacy_background, R.string.privacy_background_summary) {
-        Text(stringResource(R.string.privacy_background_state, HailData.checkedList.size,
-            stringResource(if (HailData.autoFreezeAfterLock) R.string.privacy_on else R.string.privacy_off)))
-        automationSettings?.let { settings ->
-            PrivacySwitch(R.string.privacy_refreeze_enabled, settings.refreezeOnLeave, !actionRunning) { enabled ->
-                runAction { PrivacyRuntime.setRefreezeOnLeave(it, enabled) }
-            }
-            var delay by rememberSaveable(settings.delaySeconds) { mutableStateOf(settings.delaySeconds.toString()) }
-            var invalidDelay by rememberSaveable { mutableStateOf(false) }
-            OutlinedTextField(delay, onValueChange = { delay = it.take(3); invalidDelay = false },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text(stringResource(R.string.privacy_refreeze_delay)) }, enabled = !actionRunning, isError = invalidDelay)
-            if (invalidDelay) Text(stringResource(R.string.privacy_refreeze_delay_invalid), color = MaterialTheme.colorScheme.error)
-            PrivacyAction(R.string.privacy_save, !actionRunning) {
-                val seconds = delay.toIntOrNull()
-                if (seconds == null || seconds !in 1..300) invalidDelay = true
-                else runAction { PrivacyRuntime.setRefreezeDelay(it, seconds) }
-            }
-            if (settings.refreezeOnLeave) Text(stringResource(if (automation?.refreezeObserverActive == true)
-                R.string.privacy_observer_active else R.string.privacy_observer_unavailable), style = MaterialTheme.typography.bodySmall)
-        }
-        PrivacyAction(R.string.privacy_manage_frozen) { findNavController().navigate(R.id.nav_home) }
-        PrivacyAction(R.string.privacy_freeze_settings) { findNavController().navigate(R.id.nav_settings) }
-    }
-    @Composable private fun LockdownCard() = PrivacyCard(R.string.privacy_lockdown, R.string.privacy_lockdown_summary) {
-        automation?.let { state ->
-            Text(stringResource(R.string.privacy_lockdown_state, state.lockdownApplied, state.pending))
-            state.message?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            PrivacyAction(if (state.lockdownRequested) R.string.privacy_lockdown_release else R.string.privacy_lockdown_enable,
-                !state.busy && !actionRunning) {
-                if (state.lockdownRequested) PrivacyRuntime.requestReleaseLockdown(requireContext().applicationContext)
-                else PrivacyRuntime.requestActivateLockdown(requireContext().applicationContext)
-            }
-        }
-        automationSettings?.let { settings ->
-            PrivacySwitch(R.string.privacy_lockdown_screen_off, settings.lockdownOnScreenOff, !actionRunning) { enabled ->
-                runAction { PrivacyRuntime.setLockdownOnScreenOff(it, enabled) }
-            }
-        }
-        PrivacyAction(R.string.privacy_lockdown_widget) { PrivacyLockdownWidget.requestPin(requireContext()) }
-        Text(stringResource(R.string.privacy_lockdown_note), style = MaterialTheme.typography.bodySmall)
-    }
-    @Composable private fun RestorationCard() = PrivacyCard(R.string.privacy_restoration, R.string.privacy_restoration_summary) {
-        firewall?.let { state ->
-            if (state.supported) {
-                if (state.automaticRestorationSupported) PrivacySwitch(R.string.privacy_restore_enabled,
-                    state.automaticRestorationEnabled, !actionRunning) { enabled ->
-                    runAction { context -> check(FirewallPrivacy.setAutomaticRestorationEnabled(context, enabled)) {
-                        context.getString(R.string.privacy_restore_unavailable) } }
-                } else Text(stringResource(R.string.privacy_restore_unavailable))
-                Text(stringResource(R.string.privacy_restore_pending, state.pendingRestorations))
-                PrivacyAction(R.string.privacy_restore_now, !actionRunning) {
-                    HailApp.app.recheckSavedProtection()
-                    refresh()
-                }
-            } else Text(stringResource(R.string.privacy_firewall_unavailable))
-        }
-        Text(stringResource(R.string.privacy_restore_permissions), style = MaterialTheme.typography.bodySmall)
-    }
-    @Composable private fun ToastCard() = PrivacyCard(R.string.privacy_firewall_launch_toast, R.string.privacy_firewall_launch_toast_summary) {
-        firewall?.takeIf { it.supported }?.let { state ->
-            PrivacySwitch(R.string.privacy_firewall_launch_toast, state.launchToastEnabled, !actionRunning) { enabled ->
-                runAction { FirewallPrivacy.setLaunchToastEnabled(it, enabled) }
-            }
-            Text(stringResource(when (state.toastCoverage) {
-                FirewallToastCoverage.DISABLED -> R.string.privacy_toast_disabled
-                FirewallToastCoverage.HAIL_LAUNCHES_ONLY -> R.string.privacy_toast_hail_only
-                FirewallToastCoverage.OBSERVED_LAUNCHES -> R.string.privacy_toast_observed
-            }), style = MaterialTheme.typography.bodySmall)
-        }
-    }
-    @Composable private fun PrivateDnsCard() = PrivacyCard(R.string.privacy_private_dns_title,
-        R.string.privacy_private_dns_summary) {
-        Text(stringResource(R.string.privacy_private_dns_managed), style = MaterialTheme.typography.titleMedium)
-        if (Build.VERSION.SDK_INT >= 28) {
-            Text(stringResource(R.string.privacy_private_dns_instructions), style = MaterialTheme.typography.bodySmall)
-            PrivacyAction(R.string.privacy_open_network_settings) { openSettings(PrivacySettingsDestination.PRIVATE_DNS) }
-        } else Text(stringResource(R.string.privacy_private_dns_older))
-        Text(stringResource(R.string.privacy_dns_filtering_scope), style = MaterialTheme.typography.bodySmall)
-    }
-    @Composable private fun ProfileCard() = PrivacyCard(R.string.privacy_isolation,
-        if (Build.VERSION.SDK_INT >= 35) R.string.privacy_private_space_summary else R.string.privacy_private_space_older) {
-        val profile = profiles
-        if (profile?.accessibleProfileCount == null) Text(stringResource(R.string.privacy_profiles_unavailable))
-        else Text(stringResource(R.string.privacy_profile_count, profile.accessibleProfileCount,
-            stringResource(when (profile.currentProfileManaged) {
-                true -> R.string.privacy_profile_managed
-                false -> R.string.privacy_profile_personal
-                null -> R.string.privacy_profile_unknown
-            })))
-        Text(stringResource(R.string.privacy_profile_visibility), style = MaterialTheme.typography.bodySmall)
-        if (Build.VERSION.SDK_INT >= 35) PrivacyAction(R.string.privacy_open_private_space) { openSettings(PrivacySettingsDestination.PRIVATE_SPACE) }
-        Text(stringResource(R.string.privacy_work_profile_summary))
-        PrivacyAction(R.string.privacy_open_work_profile) { openSettings(PrivacySettingsDestination.WORK_PROFILE) }
-    }
-    private data class DashboardRead(val protection: ProtectionSnapshot, val firewall: FirewallPrivacySnapshot,
-        val automation: PrivacyAutomationSettings, val profiles: AndroidProfileSnapshot, val redactDiagnostics: Boolean)
+
+    private data class PrivacyPreferences(
+        val lockHail: Boolean = false,
+        val requireDeviceUnlock: Boolean = false,
+        val hideFromRecents: Boolean = false,
+        val recentShortcuts: Boolean = false,
+        val launchGuard: Boolean = true,
+        val strictLaunch: Boolean = true,
+        val automation: PrivacyAutomationSettings = PrivacyAutomationSettings(),
+        val restoreFirewall: Boolean = false,
+        val restorationSupported: Boolean = false,
+        val launchToast: Boolean = true,
+        val hideNotificationDetails: Boolean = false,
+        val recordDiagnostics: Boolean = false,
+        val redactDiagnostics: Boolean = false
+    )
 }
 
-@Composable internal fun PrivacyCard(title: Int, body: Int, content: @Composable ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(body), style = MaterialTheme.typography.bodyMedium)
-            content()
-        }
+private fun LazyListScope.privacySwitch(@StringRes title: Int, @StringRes summary: Int,
+                                      checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+    item(key = title, contentType = "SwitchPreference") {
+        SwitchPreference(value = checked, onValueChange = change, enabled = enabled,
+            title = { Text(stringResource(title)) }, summary = { Text(stringResource(summary)) })
     }
 }
-@Composable internal fun PrivacyAction(label: Int, enabled: Boolean = true, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled) { Text(stringResource(label)) }
-}
-@Composable internal fun PrivacySwitch(label: Int, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-        .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change)
-        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(label), Modifier.weight(1f))
-        Switch(checked, onCheckedChange = null, enabled = enabled)
-    }
+
+@Composable private fun RefreezeDelayDialog(seconds: Int, dismiss: () -> Unit, save: (Int) -> Unit) {
+    var text by rememberSaveable { mutableStateOf(seconds.toString()) }
+    val delay = text.toIntOrNull()
+    val valid = delay != null && delay in 1..300
+    AlertDialog(onDismissRequest = dismiss,
+        title = { Text(stringResource(R.string.privacy_refreeze_delay)) },
+        text = {
+            OutlinedTextField(value = text, onValueChange = { text = it.filter(Char::isDigit).take(3) },
+                label = { Text(stringResource(R.string.privacy_refreeze_delay_input)) },
+                supportingText = { Text(stringResource(R.string.privacy_refreeze_delay_invalid)) },
+                isError = text.isNotEmpty() && !valid, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (valid) save(requireNotNull(delay)) }))
+        },
+        confirmButton = {
+            TextButton(onClick = { if (valid) save(requireNotNull(delay)) }, enabled = valid) {
+                Text(stringResource(R.string.privacy_save))
+            }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(android.R.string.cancel)) } })
 }
