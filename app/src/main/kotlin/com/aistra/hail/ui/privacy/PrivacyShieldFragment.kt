@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Card
@@ -30,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -180,21 +182,28 @@ class PrivacyShieldFragment : MainFragment() {
         var auditor by rememberSaveable { mutableStateOf(false) }
         var filter by rememberSaveable { mutableStateOf("findings") }
         var query by rememberSaveable { mutableStateOf("") }
+        val listState = rememberLazyListState()
+        val screenScope = rememberCoroutineScope()
         val snapshot = audit
         fun showAudit(capability: PrivacyCapability? = null) {
             filter = capability?.name ?: "findings"
             query = ""
             auditor = true
+            screenScope.launch { listState.scrollToItem(0) }
         }
-        BackHandler(enabled = auditor) { auditor = false }
+        fun showOverview() {
+            auditor = false
+            screenScope.launch { listState.scrollToItem(0) }
+        }
+        BackHandler(enabled = auditor) { showOverview() }
 
-        LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(modifier = Modifier.fillMaxSize(), state = listState, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item(key = "intro") {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.privacy_shield_subtitle), style = MaterialTheme.typography.headlineSmall)
                     Text(stringResource(R.string.privacy_permission_boundary), style = MaterialTheme.typography.bodyMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { auditor = false }) { Text(stringResource(R.string.privacy_overview)) }
+                        TextButton(onClick = { showOverview() }) { Text(stringResource(R.string.privacy_overview)) }
                         TextButton(onClick = { showAudit() }) { Text(stringResource(R.string.privacy_auditor)) }
                     }
                     if (snapshot != null) {

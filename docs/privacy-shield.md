@@ -22,7 +22,7 @@ It does not present a single green shield as proof of complete privacy.
 | Private profile integration | Show only accessible profile metadata; provide Android 15+ Private Space setup guidance and work-profile settings handoff. | No HOME role, hidden-profile permission, profile enrollment, app relocation, or copying of private app data. Install Hail in the relevant profile for its existing supported controls. |
 | Automatic privacy restoration | Expose existing backend reboot/reconnection preferences and retry Hail-owned firewall recovery. Preserve manual versus freeze-owned policy and explicit Off. | Permission/app-op/settings grants are never recorded or restored. Unavailable backends remain visibly unavailable. |
 | Android telemetry controls | Resolve official system privacy/security settings with safe fallback and vendor-neutral guidance. | No universal telemetry-disable claim or hidden settings writes. |
-| Firewall launch toast | Show exactly `Firewall enabled` for a newly foreground app after fresh network-block readback and a foreground recheck. | Skip unverified/stale/configured-only rules; reuse foreground callbacks without a new periodic privacy scanner. |
+| Firewall launch toast | Show exactly `Firewall enabled` after fresh network-block readback and a foreground recheck, or briefly valid evidence of a successful Hail launch when task inspection is unavailable. | Skip unverified/stale/configured-only rules; reuse foreground callbacks without a new periodic privacy scanner. |
 
 Performance protection is shared across these features: a cancellable, serialized,
 in-memory audit cache; package-change invalidation while the tab is visible; lazy UI rows;
