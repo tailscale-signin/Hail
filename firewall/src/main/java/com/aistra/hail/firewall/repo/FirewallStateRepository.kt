@@ -22,7 +22,6 @@ data class FirewallState(
     val showSystemApps: Boolean = false,
     val activeProfileId: String? = null,
     val mobileOnlyApps: Set<String> = emptySet(),
-    val wifiOnlyApps: Set<String> = emptySet(),
     val foregroundProtectionError: String = "",
     val manualIntent: Boolean = enabled,
     val requestedPackages: Set<String> = emptySet(),
@@ -49,7 +48,6 @@ class FirewallStateRepository(private val context: Context) {
             key == MainActivity.KEY_SHOW_SYSTEM_APPS ||
             key == MainActivity.KEY_ACTIVE_PROFILE_ID ||
             key == MainActivity.KEY_MOBILE_ONLY_APPS ||
-            key == MainActivity.KEY_WIFI_ONLY_APPS ||
             key == MainActivity.KEY_WORKING_MODE ||
             key == ForegroundDetectionService.KEY_PROTECTION_ERROR ||
             key in setOf(ManualFirewallState.KEY_INTENT, ManualFirewallState.KEY_REQUESTED,
@@ -80,7 +78,6 @@ class FirewallStateRepository(private val context: Context) {
             showSystemApps = prefs.getBoolean(MainActivity.KEY_SHOW_SYSTEM_APPS, false),
             activeProfileId = prefs.getString(MainActivity.KEY_ACTIVE_PROFILE_ID, null),
             mobileOnlyApps = PerUidFirewall.mobileOnlyKeys(context),
-            wifiOnlyApps = PerUidFirewall.wifiOnlyKeys(context),
             foregroundProtectionError = prefs.getString(ForegroundDetectionService.KEY_PROTECTION_ERROR, "") ?: "",
             manualIntent = ManualFirewallState.intent(prefs),
             requestedPackages = ManualFirewallState.requestedKeys(prefs),

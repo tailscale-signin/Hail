@@ -7,17 +7,17 @@ import org.json.JSONObject
 object FirewallBackupPolicy {
     private val mainTypes = buildMap<String, String> {
         fun fields(type: String, vararg keys: String) = keys.forEach { put(it, type) }
-        fields("boolean", "skip_enable_confirm", "skip_error_dialog", "skip_android11_info", "skip_vpn_info",
+        fields("boolean", "skip_enable_confirm", "skip_error_dialog", "skip_android11_info",
             "keep_error_apps_selected", "show_system_apps", "show_other_profiles", "show_app_info_button",
             "move_selected_top", "hide_unblockable_apps", "hide_no_internet_apps", "use_dynamic_color",
             "use_amoled_black", "use_monochrome", "auto_enable_on_shizuku_start", "apply_root_rules_after_reboot",
             "app_monitor_enabled", "auto_firewall_new_apps", "show_firewall_status_notification",
             "auto_enable_on_profile_activate", "tile_collapse_shade", "remember_disabled_apps", "auto_check_updates",
             "show_whitelist_prompt", "has_asked_notif", "floating_button_enabled", "floating_button_edge_snap",
-            "floating_button_disable_dim", "privacy_firewall_launch_toast", "privacy_restore_vpn_after_boot")
+            "floating_button_disable_dim", "privacy_firewall_launch_toast", "privacy_launch_guard", "privacy_strict_launch")
         fields("string", "selected_font", "firewall_mode", "working_mode", "sort_order", "app_modes_json",
             "profiles_json", "active_profile_id", "last_seen_changelog", "skipped_update", "appearance_locale")
-        fields("string_set", "selected_apps", "vpn_parked_apps", "favorite_apps", "mobile_only_apps", "wifi_only_apps")
+        fields("string_set", "selected_apps", "favorite_apps", "mobile_only_apps")
         fields("int", "selected_count", "night_mode", "screen_lock_delay_seconds", "floating_button_idle_opacity",
             "floating_button_size", "floating_button_fade_delay")
     }
@@ -49,6 +49,7 @@ object FirewallBackupPolicy {
             else -> false
         }
         require(valid) { "Invalid value for Firewall setting: $key" }
+        if (store == "HailFirewallPrefs" && key == "working_mode" && value !in setOf("SHIZUKU", "ROOT", "LADB")) return false
         return true
     }
 }

@@ -3,7 +3,6 @@ package com.aistra.hail.firewall.privacy
 import android.app.KeyguardManager
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -23,7 +22,6 @@ import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.utils.MultiUserApps
-import com.aistra.hail.firewall.vpn.FirewallVpnService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +52,6 @@ data class FirewallPrivacySnapshot(
 /** Privacy UI bridge. No permission, app-op or secure-setting mutation is exposed here. */
 object FirewallPrivacy {
     const val KEY_LAUNCH_TOAST = "privacy_firewall_launch_toast"
-    internal const val KEY_RESTORE_VPN = "privacy_restore_vpn_after_boot"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val launches = FirewallLaunchPolicy()
     private data class Observation(val context: Context, val ticket: FirewallLaunchPolicy.Ticket,
@@ -84,7 +81,7 @@ object FirewallPrivacy {
 
     fun snapshot(context: Context): FirewallPrivacySnapshot {
         val enabled = launchToastEnabled(context)
-        val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         if (!supported) return FirewallPrivacySnapshot(false, enabled, FirewallToastCoverage.DISABLED)
         val prefs = prefs(context)
         val verified = FreezeFirewall.activeKeys(context)
@@ -115,7 +112,6 @@ object FirewallPrivacy {
         val key = when (WorkingMode.of(context)) {
             WorkingMode.SHIZUKU -> MainActivity.KEY_AUTO_ENABLE_ON_SHIZUKU_START
             WorkingMode.ROOT -> MainActivity.KEY_APPLY_ROOT_RULES_AFTER_REBOOT
-            WorkingMode.VPN -> KEY_RESTORE_VPN
             WorkingMode.LADB -> return false
         }
         prefs(context).edit().putBoolean(key, enabled).apply()
@@ -125,6 +121,7 @@ object FirewallPrivacy {
     /** Retry already authorized debt only; this cannot enable a stopped firewall or add targets. */
     fun requestRestoration(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        PrivacyEnforcementCoordinator.requestRecovery(context)
         val app = context.applicationContext
         scope.launch {
             try { FirewallUtils.reconcileResult(app, prefs(app)) }
@@ -167,17 +164,14 @@ object FirewallPrivacy {
             context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
     private fun scopeIsEffective(context: Context, key: String): Boolean {
-        // VPN membership already reflects its transport-based scope. UID rules use metering.
-        if (WorkingMode.of(context) == WorkingMode.VPN) return FirewallVpnService.isCurrentlyBlocking(key)
+        if (key in PrivacyEnforcementCoordinator.lockdownKeys(context)) return true
         val meteredOnly = FirewallTargets.isMobileOnly(PerUidFirewall.mobileOnlyKeys(context), key,
             MultiUserApps.isEnabled(context))
-        val wifiOnly = key in PerUidFirewall.wifiOnlyKeys(context)
-        if (!meteredOnly && !wifiOnly) return true
+        if (!meteredOnly) return true
         val network = context.getSystemService(ConnectivityManager::class.java) ?: return false
         val current = network.activeNetwork ?: return false
-        val capabilities = network.getNetworkCapabilities(current) ?: return false
-        return if (meteredOnly) network.isActiveNetworkMetered
-            else capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        if (network.getNetworkCapabilities(current) == null) return false
+        return network.isActiveNetworkMetered
     }
 
     private suspend fun showIfProtected(observation: Observation) {
@@ -186,8 +180,7 @@ object FirewallPrivacy {
         val verified = FirewallUtils.stateLock.withLock {
             val candidate = ticket.key in FreezeFirewall.activeKeys(context)
             if (!candidate || !launches.isCurrent(ticket) || !scopeIsEffective(context, ticket.key)) return@withLock false
-            if (WorkingMode.of(context) == WorkingMode.VPN) FirewallVpnService.isCurrentlyBlocking(ticket.key)
-            else PerUidFirewall.verifyOwnedRules(context, listOf(ticket.key)).singleOrNull()?.success == true
+            PrivacyEnforcementCoordinator.verifyExistingBlock(context, ticket.key)
         }
         if (!verified || !launches.isCurrent(ticket)) return
         // A task callback can arrive after the user already switched away. Read once, never poll.
@@ -195,7 +188,7 @@ object FirewallPrivacy {
         withContext(Dispatchers.Main.immediate) {
             val now = SystemClock.elapsedRealtime()
             // A successful user-requested Hail launch is usable when the backend cannot
-            // inspect tasks (for example VPN alone). Its evidence expires quickly and any
+            // inspect tasks. Its evidence expires quickly and any
             // observed switch away invalidates the ticket. External events require readback.
             val matching = foreground == ticket.key || (foreground == null &&
                 observation.trustedLaunchUntil >= 0 && now <= observation.trustedLaunchUntil)

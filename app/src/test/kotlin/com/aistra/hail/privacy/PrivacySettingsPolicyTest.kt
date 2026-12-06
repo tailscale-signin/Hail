@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PrivacySettingsPolicyTest {
+    @Test fun privateDnsUsesPublicNetworkSettingsWithVersionAndSystemFallbacks() {
+        assertTrue(PrivacySettingsPolicy.actions(PrivacySettingsDestination.PRIVATE_DNS, 27, false).isEmpty())
+        assertEquals(listOf("android.settings.WIRELESS_SETTINGS", "android.settings.SETTINGS"),
+            PrivacySettingsPolicy.actions(PrivacySettingsDestination.PRIVATE_DNS, 28, false))
+    }
+
     @Test fun workProfileReviewUsesPublicAccountSettingsWithoutHiddenUserManagement() {
         assertEquals(listOf("android.settings.SYNC_SETTINGS", "android.settings.SETTINGS"),
             PrivacySettingsPolicy.actions(PrivacySettingsDestination.WORK_PROFILE, 23, false))

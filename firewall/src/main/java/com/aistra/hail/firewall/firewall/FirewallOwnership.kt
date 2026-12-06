@@ -22,6 +22,24 @@ internal object FirewallOwnership {
         else -> null
     }
 
+    /**
+     * A separately admitted recovery may reassert a settled deny that was reset to
+     * its original default. This does not authorize ordinary enable/toggle writes,
+     * new ownership, foreground leases, or interrupted transactions.
+     */
+    fun ownedDenyRepairError(record: Record?, key: String, uid: Int, expectedUid: Int,
+        observed: Int, desired: Int): String? = when {
+        uid < 0 || expectedUid != uid ->
+            "Installation identity changed; owned deny recovery was refused [UID_UNRESOLVED]"
+        record == null || record.keys.isEmpty() || key !in record.keys ->
+            "No matching app ownership for deny recovery [UID_RULE_CONFLICT]"
+        record.baseline != 0 || record.last != 2 || record.pending != null || record.leased ->
+            "Deny recovery requires settled nonleased ownership [UID_RULE_CONFLICT]"
+        observed != 0 || desired != 2 ->
+            "Deny recovery only restores an owned default-to-deny rule [UID_RULE_CONFLICT]"
+        else -> null
+    }
+
     /** A UID is indivisible. A deny must never be lost because an alias was later in a batch. */
     fun mergedRule(rules: Collection<Int>): Int = if (2 in rules) 2 else 0
 

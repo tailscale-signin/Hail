@@ -21,7 +21,7 @@ import com.aistra.hail.firewall.utils.FirewallControlRequests
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FirewallReconciler
 import com.aistra.hail.firewall.utils.ManualFirewallState
-import com.aistra.hail.firewall.vpn.FirewallVpnService
+import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
@@ -40,8 +40,10 @@ object FirewallRuntime {
 
     @Synchronized fun initialize(app: Application) {
         if (initialized || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        initialized = true
         val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+        WorkingMode.migrateRemovedBackend(prefs)
+        initialized = true
+        PrivacyEnforcementCoordinator.initialize(app)
         // Resolve reboot policy before any automatic callback sees a saved control. On a process
         // restart in the same boot, replay the explicit request rather than inverting a tile again.
         runCatching {
@@ -57,20 +59,13 @@ object FirewallRuntime {
         if (!prefs.contains(MainActivity.KEY_AUTO_CHECK_UPDATES)) {
             prefs.edit().putBoolean(MainActivity.KEY_AUTO_CHECK_UPDATES, false).apply()
         }
-        val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
-        val sameBoot = boot >= 0 && prefs.getInt(ManualFirewallState.KEY_BOOT, -2) == boot
-        if (WorkingMode.of(app) == WorkingMode.VPN &&
-            (sameBoot || ManualFirewallState.autoStartAllowed(app, prefs)) && ManualFirewallState.intent(prefs) &&
-            FirewallUtils.loadFirewallEnabled(prefs)) {
-            runCatching { FirewallVpnService.apply(app) {} }
-                .onFailure { Log.w("HailFirewall", "Could not resume the VPN firewall", it) }
-        }
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) { startedActivities++ }
             override fun onActivityStopped(activity: Activity) { startedActivities = (startedActivities - 1).coerceAtLeast(0) }
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
             override fun onActivityResumed(activity: Activity) {
                 FirewallReconciler.request(app)
+                PrivacyEnforcementCoordinator.requestRecovery(app)
                 FirewallPrivacy.onForegroundTask(app, AppKey.of(app.applicationInfo.uid / AppIds.PER_USER_RANGE, app.packageName))
                 ForegroundDetectionService.sync(app)
             }
@@ -85,7 +80,11 @@ object FirewallRuntime {
                     Intent.ACTION_PACKAGE_CHANGED -> intent.getStringArrayExtra(Intent.EXTRA_CHANGED_COMPONENT_NAME_LIST)?.contains(pkg) == true
                     else -> !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
                 }
-                if (returned) FirewallUtils.reapply(context, prefs, pkg)
+                if (returned) {
+                    PrivacyEnforcementCoordinator.invalidate()
+                    FirewallUtils.reapply(context, prefs, pkg)
+                    PrivacyEnforcementCoordinator.requestRecovery(context)
+                }
             }
         }, IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
             addAction(Intent.ACTION_PACKAGE_CHANGED)

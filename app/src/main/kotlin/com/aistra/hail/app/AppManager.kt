@@ -120,7 +120,9 @@ object AppManager {
                              mode: String = HailData.workingMode, source: String = "app_manager",
                              trace: DecisionTrace? = DecisionLog.change(source, frozen, mode),
                              admissionCheck: (() -> Boolean)? = null,
-                             installedOnly: Boolean = false): FreezeResult {
+                             installedOnly: Boolean = false,
+                             refreshAdmission: (suspend () -> Boolean)? = null,
+                             beforeApply: ((batch: Set<String>, newlyChanged: Set<String>) -> Unit)? = null): FreezeResult {
         trace?.event("queued", null, "packages" to packages.size, "freeze" to frozen)
         if (packages.isEmpty()) {
             trace?.skipped(null, "No target packages")
@@ -133,10 +135,11 @@ object AppManager {
             val result = mutations.withLock(PriorityMutationGate.priority(source, frozen, packages.size), packages.toSet()) {
                 trace?.event("mutation_started", null, "packages" to packages.size)
                 withContext(Dispatchers.IO) {
-                    if (admissionCheck?.invoke() == false) {
+                    if (refreshAdmission?.invoke() == false || admissionCheck?.invoke() == false) {
                         trace?.skipped(null, "Automatic freeze trigger expired while queued")
                         return@withContext FreezeResult(emptySet(), emptySet(), emptySet(), emptySet())
                     }
+                    com.aistra.hail.privacy.PrivacyRuntime.onFreezeRequest(app, packages.toSet(), source)
                     val mutationJob = currentCoroutineContext().job
                     val infoByPackage = mutableMapOf<String, ApplicationInfo>()
                     val lookup = PackageLookup(mode, trace) { !mutationJob.isActive }
@@ -201,6 +204,12 @@ object AppManager {
                             if (admissionCheck?.invoke() == false) {
                                 trace?.skipped(null, "Automatic freeze trigger expired before batch write")
                                 return@batch emptySet()
+                            }
+                            // Journal under the mutation gate before Android changes; existing
+                            // freezes never become this operation's property to undo later.
+                            if (beforeApply != null) {
+                                val writing = batch.toSet()
+                                beforeApply(writing, if (frozen) writing - previouslyFrozen else writing)
                             }
                             touched += batch
                             val succeeded = when (mode) {
@@ -463,11 +472,17 @@ object AppManager {
             trace?.skipped(pkg, "Installed package has no launcher activity; no launch changes requested")
             return null
         }
+        com.aistra.hail.privacy.ProtectedLaunchGuard.verify(pkg)
         beforeUnfreeze()
         var thawed = false
         // Launching is the Android operation that clears a force-stop.
         if (mode.endsWith(HailData.STOP)) {
             trace?.event("launch_policy", pkg, "reason" to "Android clears force-stop when the app starts")
+            mutations.withLock(PriorityMutationGate.priority("launch", false, 1), setOf(pkg)) {
+                withContext(Dispatchers.IO) {
+                    com.aistra.hail.privacy.PrivacyRuntime.onFreezeRequest(app, setOf(pkg), "launch")
+                }
+            }
         } else {
             trace?.event("launch_policy", pkg, "reason" to "Unfreeze before looking for a launcher activity")
             val result = try {
@@ -483,7 +498,7 @@ object AppManager {
             thawed = pkg in result.changed
             if (thawed) onUnfrozen(1)
         }
-        return withContext(Dispatchers.IO) {
+        val launchIntent = withContext(Dispatchers.IO) {
             var intent = app.packageManager.getLaunchIntentForPackage(pkg)
             trace?.event("launcher_lookup", pkg, "found" to (intent != null))
             if (intent == null && (thawed || mode == HailData.MODE_ISLAND_HIDE)) {
@@ -497,6 +512,8 @@ object AppManager {
             trace?.event("launch_ready", pkg, "launcherAvailable" to (intent != null))
             intent ?: throw ActivityNotFoundException(app.getString(R.string.activity_not_found))
         }
+        com.aistra.hail.privacy.ProtectedLaunchGuard.verify(pkg, notifyFailure = true)
+        return launchIntent
     }
 
     private fun setAppFrozen(packageName: String, frozen: Boolean, mode: String, trace: DecisionTrace?): Boolean {

@@ -16,7 +16,6 @@
                         <RadioButton android:id="@+id/hail_fw_radioShizukuMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/hail_fw_shared_shizuku_mode" />
                         <RadioButton android:id="@+id/hail_fw_radioLadbMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/hail_fw_working_mode_ladb" />
                         <RadioButton android:id="@+id/hail_fw_radioRootMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/hail_fw_working_mode_root" />
-                        <RadioButton android:id="@+id/hail_fw_radioVpnMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/hail_fw_working_mode_vpn" />
                     </RadioGroup>
                     <TextView android:id="@+id/hail_fw_sharedShizukuStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:textAppearance="@style/TextAppearance.Material3.BodyMedium" android:textColor="?android:attr/textColorSecondary" android:visibility="gone" />
                     <com.google.android.material.button.MaterialButton android:id="@+id/hail_fw_sharedShizukuConnect" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/hail_fw_connect_hail_shizuku" android:visibility="gone" />

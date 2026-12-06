@@ -8,8 +8,14 @@ import com.aistra.hail.work.HWork
 class ScreenOffReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            Intent.ACTION_SCREEN_OFF -> HWork.setAutoFreeze(true)
-            Intent.ACTION_SCREEN_ON -> HWork.cancelScreenOffAutoFreeze()
+            Intent.ACTION_SCREEN_OFF -> {
+                HWork.setAutoFreeze(true)
+                com.aistra.hail.privacy.PrivacyRuntime.onScreenChanged(context, true)
+            }
+            Intent.ACTION_SCREEN_ON -> {
+                HWork.cancelScreenOffAutoFreeze()
+                com.aistra.hail.privacy.PrivacyRuntime.onScreenChanged(context, false)
+            }
         }
     }
 }

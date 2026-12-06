@@ -13,11 +13,10 @@ data class AppInfo(
     val appFirewallMode: Int = 0,
     val userId: Int = 0,
     val uid: Int = -1,
-    val hasInternet: Boolean = true,
-    val vpnLocked: Boolean = false
+    val hasInternet: Boolean = true
 ) {
 
-    val isSelectable: Boolean get() = hasInternet && AppIds.isBlockable(uid) && !vpnLocked
+    val isSelectable: Boolean get() = hasInternet && AppIds.isBlockable(uid)
 
     fun isSelectableIn(whitelist: Boolean): Boolean =
         isSelectable && (!whitelist || AppIds.isImplicitlyBlockable(uid))

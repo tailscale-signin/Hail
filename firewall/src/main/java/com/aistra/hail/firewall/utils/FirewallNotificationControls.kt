@@ -15,6 +15,14 @@ internal object FirewallNotificationControls {
 
     fun add(context: Context, prefs: SharedPreferences, builder: NotificationCompat.Builder): NotificationCompat.Builder {
         val enable = !ManualFirewallState.intent(prefs)
+        return addAction(context, builder, enable)
+    }
+
+    /** Available before policy/journal reads; an old stop button can never turn the firewall on. */
+    fun addExplicitStop(context: Context, builder: NotificationCompat.Builder): NotificationCompat.Builder =
+        addAction(context, builder, enable = false)
+
+    private fun addAction(context: Context, builder: NotificationCompat.Builder, enable: Boolean): NotificationCompat.Builder {
         val intent = Intent(context, FirewallToggleReceiver::class.java).setAction(
             if (enable) FirewallToggleReceiver.ACTION_ENABLE else FirewallToggleReceiver.ACTION_DISABLE)
         val pending = PendingIntent.getBroadcast(context, 0, intent,

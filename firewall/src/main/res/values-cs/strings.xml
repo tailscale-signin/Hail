@@ -6,7 +6,7 @@
     <string name="hail_fw_settings_category_firewall_title">Chování firewallu</string>
     <string name="hail_fw_settings_category_firewall_desc">Režimy, potvrzení, zpracování chyb</string>
     <string name="hail_fw_settings_category_backend_title">Backend a pracovní režim</string>
-    <string name="hail_fw_settings_category_backend_desc">Shizuku, bezdrátové ladění, Root, VPN</string>
+    <string name="hail_fw_settings_category_backend_desc">Shizuku, bezdrátové ladění, Root</string>
     <string name="hail_fw_settings_category_notifications_title">Oznámení a plovoucí tlačítko</string>
     <string name="hail_fw_settings_category_notifications_desc">Sledování, upozornění, plovoucí tlačítko</string>
     <string name="hail_fw_github_url">https://github.com/ahmetcanarslan/shizuwall</string>
@@ -415,8 +415,6 @@
     <string name="hail_fw_app_info_internet_yes">Má oprávnění k internetu</string>
     <string name="hail_fw_app_info_internet_no">Bez oprávnění k internetu</string>
     <string name="hail_fw_app_info_mobile_only">Blokovat pouze mobilní data</string>
-    <string name="hail_fw_app_info_wifi_only">Blokovat pouze na Wi‑Fi</string>
-    <string name="hail_fw_app_info_wifi_only_summary">Dostupné jen v režimu VPN. Ostatní režimy nemohou blokovat samotnou Wi‑Fi.</string>
     <string name="hail_fw_app_info_block_all">Blokovat všechny sítě</string>
     <string name="hail_fw_app_info_block_all_summary">Blokuje se Wi‑Fi i mobilní data.</string>
     <string name="hail_fw_app_info_mobile_only_summary">Wi‑Fi zůstává povolená, i když je tato aplikace blokovaná. Blokují se jen měřené sítě: mobilní data a Wi‑Fi označené jako měřené, například hotspoty.</string>
@@ -470,11 +468,6 @@
     <string name="hail_fw_backend_banner_message_shizuku">Hail Firewall potřebuje spuštěné Shizuku s uděleným oprávněním, než bude moci blokovat aplikace.</string>
     <string name="hail_fw_backend_banner_message_ladb">Hail Firewall potřebuje před blokováním aplikací spuštěnou pomocnou službu. Spusťte ji spárováním přes bezdrátové ladění.</string>
     <string name="hail_fw_backend_banner_message_root">Hail Firewall potřebuje root přístup, než bude moci blokovat aplikace.</string>
-    <string name="hail_fw_working_mode_vpn">VPN</string>
-    <string name="hail_fw_vpn_permission_required">Hail Firewall potřebuje oprávnění VPN, než bude moci blokovat aplikace. Pokud je jiná VPN nastavena jako trvalá, nejprve to vypněte.</string>
-    <string name="hail_fw_vpn_mode_info">Režim VPN blokuje pouze aplikace hlavního uživatele. Režim zamknutí obrazovky, Inteligentní popředí, Focus Tracker a Hybridní režim nejsou k dispozici. Vybrané aplikace z jiných profilů se odznačí a po přepnutí na jiný pracovní režim se znovu vyberou.</string>
-    <string name="hail_fw_vpn_other_profiles_unsupported">Aplikace v jiných profilech nelze v režimu VPN blokovat.</string>
-    <string name="hail_fw_vpn_mode_unavailable">V režimu VPN nedostupné</string>
     <string name="hail_fw_backend_banner_action">Nastavit</string>
     <string name="hail_fw_app_unsupported_system_uid">Tato aplikace běží pod systémovým UID (pod 10000). Android vyjímá systémová UID z pravidel firewallu pro jednotlivé aplikace, proto ji nelze blokovat.</string>
     <string name="hail_fw_settings_category_security_title">Zabezpečení</string>
@@ -507,7 +500,6 @@
     <string name="hail_fw_contact_developer_description">Odeslat zpětnou vazbu nebo nahlásit problém</string>
     <string name="hail_fw_contact_developer_no_app">Nebyla nalezena žádná e-mailová aplikace</string>
     <string name="hail_fw_changelog_title">Novinky ve verzi %1$s</string>
-    <string name="hail_fw_changelog_message">• Nový režim VPN: blokování aplikací bez Shizuku, rootu nebo ADB\n• Blokování pouze Wi-Fi (režim VPN)\n• Vestavěný klient ADB pro bezdrátové ladění, menší APK\n• Řazení podle režimu blokování v hybridním režimu\n• Přepracovaná obrazovka bezdrátového ladění\n• Kompaktnější rozvržení nastavení\n• Podpora prediktivního gesta zpět\n• Kratší úvodní průvodce\n• Přepnutí do režimu VPN nebo z něj je při zapnutém firewallu uzamčeno\n• Opravena ztráta pozice posouvání při hledání</string>
     <string name="hail_fw_whats_new">Novinky</string>
     <string name="hail_fw_whats_new_description">Zobrazit změny v této verzi</string>
     <string name="hail_fw_dismiss">Zavřít</string>

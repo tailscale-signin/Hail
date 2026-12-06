@@ -36,7 +36,10 @@ class BackupContent(
             HailData.FILTER_UNFROZEN_APPS, HailData.GRAYSCALE_ICON, HailData.COMPACT_ICON,
             HailData.SYNTHESIZE_ADAPTIVE_ICONS, HailData.FUZZY_SEARCH, HailData.NINE_KEY_SEARCH,
             HailData.AUTO_FREEZE_AFTER_LOCK, HailData.SKIP_FOREGROUND_APP,
-            HailData.SKIP_NOTIFYING_APP, HailData.SKIP_WHILE_CHARGING
+            HailData.SKIP_NOTIFYING_APP, HailData.SKIP_WHILE_CHARGING,
+            com.aistra.hail.privacy.PrivacyAutomationPolicy.REFREEZE_ON_LEAVE,
+            com.aistra.hail.privacy.PrivacyAutomationPolicy.LOCKDOWN_ON_SCREEN_OFF,
+            "privacy_redact_diagnostics"
         )
         private val choices get() = mapOf(
             HailData.APP_THEME to HailData.APP_THEME_VALUES,
@@ -46,7 +49,8 @@ class BackupContent(
             HailData.DYNAMIC_SHORTCUT_ACTION to HailData.DYNAMIC_SHORTCUT_ACTIONS
         )
         val settingKeys get() = booleans + choices.keys + setOf(
-            HailData.ICON_PACK, HailData.HOME_FONT_SIZE, HailData.AUTO_FREEZE_DELAY
+            HailData.ICON_PACK, HailData.HOME_FONT_SIZE, HailData.AUTO_FREEZE_DELAY,
+            com.aistra.hail.privacy.PrivacyAutomationPolicy.REFREEZE_DELAY
         )
 
         fun portableSettings(values: Map<String, *>): Map<String, Any> {
@@ -55,6 +59,8 @@ class BackupContent(
             for ((key, value) in values) {
                 when {
                     key in booleans -> result[key] = value as Boolean
+                    key == com.aistra.hail.privacy.PrivacyAutomationPolicy.REFREEZE_DELAY ->
+                        result[key] = com.aistra.hail.privacy.PrivacyAutomationPolicy.validatedDelay(value)
                     key in enums -> result[key] = (value as String).also { require(it in enums.getValue(key)) }
                     key == HailData.ICON_PACK -> result[key] = (value as String).also { require(packageId.matches(it)) }
                     key == HailData.HOME_FONT_SIZE || key == HailData.AUTO_FREEZE_DELAY -> {

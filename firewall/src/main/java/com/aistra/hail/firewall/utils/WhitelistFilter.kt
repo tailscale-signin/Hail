@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import com.aistra.hail.firewall.WorkingMode
 
 object WhitelistFilter {
 
@@ -49,7 +48,7 @@ object WhitelistFilter {
         }
 
         val perProfileSelection = MultiUserApps.isEnabled(context)
-        val secondary = if (WorkingMode.of(context) == WorkingMode.VPN) emptyList() else MultiUserApps.cachedSnapshot(context).apps
+        val secondary = MultiUserApps.cachedSnapshot(context).apps
         for (app in secondary) {
             if (!AppIds.isImplicitlyBlockable(app.uid)) continue
             if (isSelected(selectedPkgs, app, perProfileSelection)) toAllow.add(app.key)

@@ -16,6 +16,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.aistra.hail.app.AppManager
+import com.aistra.hail.app.FreezeActionException
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.FirewallMode
@@ -24,11 +25,13 @@ import com.aistra.hail.firewall.firewall.ForegroundTaskProbe
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.privacy.FirewallPrivacy
+import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
 import com.aistra.hail.firewall.services.ForegroundDetectionService
 import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.ui.MainActivity as FirewallSettings
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FreezeFirewall
+import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.ui.api.InternalActionActivity
 import com.aistra.hail.ui.captureResultToastTextElements
 import com.aistra.hail.ui.main.MainActivity
@@ -53,6 +56,7 @@ class FirewallPrivacyLaunchTest {
     private val hailPrefs = PreferenceManager.getDefaultSharedPreferences(context)
     private val network = "com.aistra.hail.testfixture.network"
     private val launcher = "com.aistra.hail.testfixture.one"
+    private val control = "com.aistra.hail.testfixture.networkcontrol"
 
     // Android S+ SystemUIToast adds the app icon's contentDescription to the
     // accessibility event; R has no app icon. Keep the label separate from the
@@ -111,7 +115,15 @@ class FirewallPrivacyLaunchTest {
     @Test fun optOutAndStaleKernelRulesSuppressProtectionToasts() = runBlocking {
         fixtureSession {
             enable(network)
-            FirewallPrivacy.setLaunchToastEnabled(context, false)
+            // Deliver every admission/cancellation on the service's main-thread
+            // control path, before Android can deliver another start callback.
+            instrumentation.runOnMainSync {
+                repeat(6) {
+                    FirewallPrivacy.setLaunchToastEnabled(context, true)
+                    FirewallPrivacy.setLaunchToastEnabled(context, false)
+                }
+            }
+            assertFalse("The rapid toggle burst finishes opted out", FirewallPrivacy.launchToastEnabled(context))
             await("Opting out stops the toast-only observer") { !ForegroundTaskWatcher.isActive }
             val disabled = captureResultToastTextElements(instrumentation, context.packageName) { launchNetwork() }
             assertTrue("Opted-out notifications stay silent", disabled.isEmpty())
@@ -135,6 +147,204 @@ class FirewallPrivacyLaunchTest {
         }
     }
 
+    @Test fun staleManualDenyIsRepairedBeforeShortcutTrafficCanEscape() = runBlocking {
+        fixtureSession {
+            launchHostTraffic(control)
+            launchHostTraffic(network)
+            val baseline = acknowledgements(network)
+            val controlBaseline = acknowledgements(control)
+            await("Both fixtures exchange actual host TCP traffic") {
+                acknowledgements(network) >= baseline + 3 && acknowledgements(control) >= controlBaseline + 3
+            }
+            openHail()
+            enable(network)
+            val frozen = AppManager.changeFrozen(listOf(network), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+            assertTrue(frozen.toString(), frozen.reachedTarget(network, true))
+            await("Freezing stops the target worker before the fault is injected") {
+                shell("pidof $network $network:worker").isEmpty()
+            }
+            shell("cmd connectivity set-package-networking-enabled true $network")
+            assertEquals("Inject an externally lost deny while the app is frozen", 0,
+                PerUidFirewall.readRule(context, uid(network), 9))
+            assertTrue("The request still authorizes restoring this exact app", ManualFirewallState.intent(prefs))
+            assertTrue(network in ManualFirewallState.requestedKeys(prefs))
+            val beforeLaunch = acknowledgements(network)
+            val beforeHeartbeat = counter(network, "firewall-heartbeat.txt")
+            val beforeControl = acknowledgements(control)
+            launchThroughHail(network)
+            await("The thawed worker is actually executing") {
+                counter(network, "firewall-heartbeat.txt") > beforeHeartbeat
+            }
+            delay(1_800)
+            assertTrue(pm.getApplicationInfo(network, 0).enabled)
+            assertEquals("Manual denial is repaired by the actual shortcut launch path", 2,
+                PerUidFirewall.readRule(context, uid(network), 9))
+            assertEquals("No host packet was acknowledged across thaw and protected launch", beforeLaunch,
+                acknowledgements(network))
+            assertTrue("An unrelated live app continues exchanging traffic", acknowledgements(control) > beforeControl)
+        }
+    }
+
+    @Test fun unavailableBackendStopsStrictLaunchBeforeUnfreezing() = runBlocking {
+        fixtureSession {
+            enable(launcher)
+            val frozen = AppManager.changeFrozen(listOf(launcher), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+            assertTrue(frozen.toString(), frozen.reachedTarget(launcher, true))
+            PrivacyEnforcementCoordinator.setLaunchGuardEnabled(context, true)
+            PrivacyEnforcementCoordinator.setStrictLaunch(context, true)
+            shell("cmd connectivity set-package-networking-enabled true $launcher")
+            assertEquals(0, PerUidFirewall.readRule(context, uid(launcher), 9))
+            // The package backend remains authorized Shizuku; the fixture has no LADB daemon.
+            prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.LADB.name).commit()
+            try {
+                assertFalse("The selected firewall backend is actually unavailable", FirewallUtils.checkBackendReady(context, false))
+                var beforeUnfreezeCalled = false
+                val result = runCatching {
+                    AppManager.prepareLaunch(launcher, mode = HailData.MODE_SHIZUKU_DISABLE, trace = null,
+                        beforeUnfreeze = { beforeUnfreezeCalled = true })
+                }
+                assertTrue("Strict launch must report the guard failure", result.exceptionOrNull() is FreezeActionException)
+                assertNull("No launch Intent may escape the guard", result.getOrNull())
+                assertFalse("The guard runs before any thaw callback", beforeUnfreezeCalled)
+                assertFalse("The app must stay frozen after failed protection", pm.getApplicationInfo(launcher, 0).enabled)
+            } finally {
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
+            }
+        }
+    }
+
+    @Test fun lockdownAndManualFirewallRetainIndependentOwnership() = runBlocking {
+        fixtureSession {
+            enable(launcher)
+            val first = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(launcher))
+            assertTrue(first.toString(), first.failed.isEmpty() && launcher in first.verified)
+            val released = PrivacyEnforcementCoordinator.releaseLockdown(context, setOf(launcher))
+            assertTrue(released.toString(), released.failed.isEmpty())
+            assertTrue("Ending lockdown preserves independent manual intent", ManualFirewallState.intent(prefs))
+            assertEquals("Ending lockdown preserves the manual deny", 2, PerUidFirewall.readRule(context, uid(launcher), 9))
+            val second = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(launcher))
+            assertTrue(second.toString(), second.failed.isEmpty() && launcher in second.verified)
+            val off = FirewallUtils.toggleResult(context, prefs, false)
+            assertTrue(off.diagnosticSummary(), off.success && off.errors.isEmpty())
+            assertFalse("Manual Off is recorded immediately", ManualFirewallState.intent(prefs))
+            assertTrue(launcher in PrivacyEnforcementCoordinator.lockdownKeys(context))
+            assertEquals("Manual Off cannot tear down the separate lockdown deny", 2,
+                PerUidFirewall.readRule(context, uid(launcher), 9))
+            assertEquals(true, PerUidFirewall.chainEnabled(context))
+            val finished = PrivacyEnforcementCoordinator.releaseLockdown(context, setOf(launcher))
+            assertTrue(finished.toString(), finished.failed.isEmpty())
+            assertTrue(PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty())
+            assertEquals("The final owner releases its own deny", 0, PerUidFirewall.readRule(context, uid(launcher), 9))
+            assertFalse("Release does not resurrect manual intent", ManualFirewallState.intent(prefs))
+        }
+    }
+
+    @Test fun unrelatedThawCannotClearLockdownAfterEvidenceInvalidation() = runBlocking {
+        fixtureSession {
+            val locked = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(launcher))
+            assertTrue(locked.toString(), locked.failed.isEmpty() && launcher in locked.verified)
+            val frozen = AppManager.changeFrozen(listOf(network), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+            assertTrue(frozen.toString(), frozen.reachedTarget(network, true))
+            assertTrue("The unrelated app owns an automatic freeze rule", network in FreezeFirewall.owners(context))
+            PrivacyEnforcementCoordinator.invalidate()
+            val thawed = AppManager.changeFrozen(listOf(network), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+            assertTrue(thawed.toString(), thawed.reachedTarget(network))
+            assertFalse(network in FreezeFirewall.owners(context))
+            assertTrue("Durable lockdown ownership remains even when its receipt was invalidated",
+                launcher in PrivacyEnforcementCoordinator.lockdownKeys(context))
+            assertEquals("The last unrelated thaw cannot release lockdown's kernel rule", 2,
+                PerUidFirewall.readRule(context, uid(launcher), 9))
+            assertEquals(true, PerUidFirewall.chainEnabled(context))
+        }
+    }
+
+    @Test fun releasingLockdownPreservesMeteredOnlyManualRule() = runBlocking {
+        fixtureSession {
+            assertTrue("The standard Android device gate must support metered UID rules", PerUidFirewall.supportsMobileOnly(context))
+            prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(launcher))
+                .putStringSet(FirewallSettings.KEY_MOBILE_ONLY_APPS, setOf(launcher)).commit()
+            val manual = FirewallUtils.toggleResult(context, prefs, true)
+            assertTrue(manual.diagnosticSummary(), manual.success && manual.errors.isEmpty())
+            assertEquals(2, PerUidFirewall.readRule(context, uid(launcher), 12))
+            assertEquals(0, PerUidFirewall.readRule(context, uid(launcher), 9))
+            val locked = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(launcher))
+            assertTrue(locked.toString(), locked.failed.isEmpty() && launcher in locked.verified)
+            assertEquals("Lockdown adds all-network protection", 2, PerUidFirewall.readRule(context, uid(launcher), 9))
+            assertEquals("Acquisition retains the independent metered deny", 2, PerUidFirewall.readRule(context, uid(launcher), 12))
+            val released = PrivacyEnforcementCoordinator.releaseLockdown(context, setOf(launcher))
+            assertTrue(released.toString(), released.failed.isEmpty())
+            assertEquals("Only lockdown's all-network rule is released", 0, PerUidFirewall.readRule(context, uid(launcher), 9))
+            assertEquals("The independently requested metered rule remains", 2, PerUidFirewall.readRule(context, uid(launcher), 12))
+            assertTrue(ManualFirewallState.intent(prefs))
+            assertTrue(launcher in ManualFirewallState.requestedKeys(prefs))
+            assertTrue(launcher in PerUidFirewall.mobileOnlyKeys(context))
+        }
+    }
+
+    @Test fun originalUidFenceRejectsDenyVerificationAndReleaseWithoutChangingTraffic() = runBlocking {
+        fixtureSession {
+            launchHostTraffic(control)
+            launchHostTraffic(network)
+            val initial = acknowledgements(network)
+            val initialControl = acknowledgements(control)
+            await("Both fixtures exchange actual host traffic before the identity fault") {
+                acknowledgements(network) >= initial + 3 && acknowledgements(control) >= initialControl + 3
+            }
+            val originalUid = uid(network)
+            val correctIdentity = mapOf(network to originalUid)
+            val wrongIdentity = mapOf(network to uid(control))
+            assertNotEquals("Fixtures must have distinct installation identities", originalUid, uid(control))
+            assertTrue("The test obtains the shared chain through the typed ownership API",
+                PerUidFirewall.setChainEnabled(context, true))
+            val refusedDeny = PerUidFirewall.setAlwaysRules(context,
+                listOf(network to PerUidFirewall.RULE_DENY), expectedUids = wrongIdentity).single()
+            assertFalse("A changed UID cannot acquire a deny", refusedDeny.success)
+            assertEquals("The rejected deny leaves the actual UID unchanged", 0,
+                PerUidFirewall.readRule(context, originalUid, 9))
+            val stillAllowed = acknowledgements(network)
+            await("The rejected deny leaves actual target traffic accessible") {
+                acknowledgements(network) >= stillAllowed + 3
+            }
+            val appliedDeny = PerUidFirewall.setAlwaysRules(context,
+                listOf(network to PerUidFirewall.RULE_DENY), expectedUids = correctIdentity).single()
+            assertTrue(appliedDeny.error, appliedDeny.success)
+            assertTrue("Readback verifies the recorded installation identity",
+                PerUidFirewall.verifyAlwaysRules(context, listOf(network), expectedUids = correctIdentity).single().success)
+            assertFalse("Readback cannot verify protection for the wrong installation identity",
+                PerUidFirewall.verifyAlwaysRules(context, listOf(network), expectedUids = wrongIdentity).single().success)
+            // Allow an already completed host response to settle before measuring denial.
+            delay(1_300)
+            val blockedAcks = acknowledgements(network)
+            val runningHeartbeat = counter(network, "firewall-heartbeat.txt")
+            val liveControl = acknowledgements(control)
+            val refusedRelease = PerUidFirewall.setAlwaysRules(context,
+                listOf(network to PerUidFirewall.RULE_DEFAULT), expectedUids = wrongIdentity).single()
+            assertFalse("A changed UID cannot release a deny", refusedRelease.success)
+            assertEquals("The rejected release preserves the live all-network deny", 2,
+                PerUidFirewall.readRule(context, originalUid, 9))
+            await("The protected target remains running and attempts more traffic") {
+                counter(network, "firewall-heartbeat.txt") >= runningHeartbeat + 2
+            }
+            assertEquals("The rejected release does not leak acknowledged host traffic", blockedAcks,
+                acknowledgements(network))
+            assertTrue("The unrelated control remains connected", acknowledgements(control) > liveControl)
+            val released = PerUidFirewall.setAlwaysRules(context,
+                listOf(network to PerUidFirewall.RULE_DEFAULT), expectedUids = correctIdentity).single()
+            assertTrue(released.error, released.success)
+            await("The correctly identified owner can release and restore real traffic") {
+                acknowledgements(network) >= blockedAcks + 3
+            }
+        }
+    }
+
+    private fun launchHostTraffic(pkg: String) {
+        context.startActivity(Intent().setComponent(ComponentName(pkg,
+            "com.aistra.hail.testfixture.network.FirewallProbeActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        assertTrue(device.wait(Until.hasObject(By.pkg(pkg)), 10_000))
+    }
+    private fun acknowledgements(pkg: String) = counter(pkg, "firewall-acks.txt")
+    private fun counter(pkg: String, name: String) = shell("run-as $pkg cat files/$name").toLongOrNull() ?: 0
+
     private suspend fun enable(pkg: String) {
         prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(pkg)).commit()
         val result = FirewallUtils.toggleResult(context, prefs, true)
@@ -148,13 +358,13 @@ class FirewallPrivacyLaunchTest {
         assertTrue("The external fixture is visible", device.wait(Until.hasObject(By.pkg(network)), 10_000))
     }
 
-    private fun launchThroughHail() {
+    private fun launchThroughHail(pkg: String = launcher) {
         context.startActivity(Intent(context, InternalActionActivity::class.java)
             .setAction(HailApi.ACTION_LAUNCH)
-            .putExtra(HailData.KEY_PACKAGE, launcher)
+            .putExtra(HailData.KEY_PACKAGE, pkg)
             .putExtra(HailApi.EXTRA_ORIGIN, HailApi.SHORTCUT)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        assertTrue("Hail's real shortcut opens the fixture", device.wait(Until.hasObject(By.pkg(launcher)), 12_000))
+        assertTrue("Hail's real shortcut opens the fixture", device.wait(Until.hasObject(By.pkg(pkg)), 12_000))
     }
 
     private fun openHail() {
@@ -169,7 +379,7 @@ class FirewallPrivacyLaunchTest {
             shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
         val original = prefs.all.toMap()
         val originalHail = hailPrefs.all.toMap()
-        val enabled = listOf(network, launcher).associateWith(pm::getApplicationEnabledSetting)
+        val enabled = listOf(network, launcher, control).associateWith(pm::getApplicationEnabledSetting)
         var originalChain: Boolean? = null
         var fixtureStarted = false
         hailPrefs.edit().putString(HailData.WORKING_MODE, HailData.MODE_SHIZUKU_DISABLE)
@@ -203,13 +413,19 @@ class FirewallPrivacyLaunchTest {
             } finally {
                 try {
                     if (fixtureStarted) {
+                        prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
+                        PrivacyEnforcementCoordinator.releaseLockdown(context,
+                            PrivacyEnforcementCoordinator.trackedLockdownKeys(context))
                         FirewallPrivacy.setLaunchToastEnabled(context, false)
                         for (pkg in enabled.keys) {
                             AppManager.changeFrozen(listOf(pkg), false, mode = HailData.MODE_SHIZUKU_DISABLE)
                             FreezeFirewall.disableExplicitly(context, pkg)
                         }
-                        context.stopService(Intent(context, ForegroundDetectionService::class.java))
+                        ForegroundDetectionService.stop(context)
                         FirewallOperations.toggle(context, false).await()
+                        await("The observer retires through its own foreground lifecycle") {
+                            !ForegroundTaskWatcher.isActive
+                        }
                         await("Fixture controls finish before cleanup", 30_000) {
                             !FirewallOperations.state.value.busy && !FirewallOperations.hasPendingControls(context)
                         }

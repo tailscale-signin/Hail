@@ -73,7 +73,7 @@ object ForegroundTaskWatcher {
             }
             try {
                 val started = when (working) {
-                    WorkingMode.SHIZUKU, WorkingMode.VPN -> startShizuku(context, owner, expectedGeneration, observeOnly, onTask)
+                    WorkingMode.SHIZUKU -> startShizuku(context, owner, expectedGeneration, observeOnly, onTask)
                     WorkingMode.LADB -> startDaemon(context, owner, expectedGeneration, observeOnly, onTask)
                     WorkingMode.ROOT -> {
                         val dex = PerUidFirewall.extractHelperDex(context).absolutePath
@@ -123,7 +123,7 @@ object ForegroundTaskWatcher {
 
     private fun closeResourcesLocked() {
         when (mode) {
-            WorkingMode.SHIZUKU, WorkingMode.VPN -> runCatching { shizukuService?.stopForegroundWatch() }
+            WorkingMode.SHIZUKU -> runCatching { shizukuService?.stopForegroundWatch() }
             WorkingMode.LADB -> {
                 runCatching { socket?.close() }
                 socket = null
@@ -142,7 +142,7 @@ object ForegroundTaskWatcher {
 
     fun invalidateShizuku() {
         val notify = synchronized(lifecycleLock) {
-            if (mode != WorkingMode.SHIZUKU && mode != WorkingMode.VPN) null
+            if (mode != WorkingMode.SHIZUKU) null
             else {
                 val consumer = taskConsumer
                 health.stop()

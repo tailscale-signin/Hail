@@ -11,6 +11,7 @@ fixture_dir="$(mktemp -d)"
 finish_device_suite() {
     local status=$?
     trap - EXIT
+    if declare -F stop_runner_events >/dev/null; then stop_runner_events; fi
     if [[ -n ${report:-} ]]; then
         timeout 10s adb pull /sdcard/Android/data/com.aistra.hail.debug/files/verification-privacy \
             "$report/privacy-ui-evidence" >/dev/null 2>&1 || true
@@ -82,6 +83,7 @@ classes=com.aistra.hail.app.DeviceFreezeTest,com.aistra.hail.ui.settings.BackupS
 classes+=,com.aistra.hail.ui.apps.RowPayloadTest,com.aistra.hail.utils.IconPackDecodingTest,com.aistra.hail.ui.firewall.FirewallTileEntryTest
 classes+=,com.aistra.hail.privacy.PrivacyPermissionBoundaryTest,com.aistra.hail.privacy.PrivacyShieldIntegrationTest
 classes+=,com.aistra.hail.privacy.FirewallPrivacyLaunchTest
+classes+=,com.aistra.hail.ui.firewall.WorkingModeMigrationTest
 # Have the complete APK on the device before instrumentation starts. Keep Android's startup diagnostics on failure.
 capture_runner_state() {
     local prefix="$1"
@@ -197,8 +199,24 @@ run_release_suite() {
         return 1
     fi
 }
+stop_runner_events() {
+    if [[ -n ${runner_events_pid:-} ]]; then
+        kill "$runner_events_pid" 2>/dev/null || true
+        wait "$runner_events_pid" 2>/dev/null || true
+        unset runner_events_pid
+    fi
+}
 run_device_suite() {
-    timeout 10m adb shell am instrument -w -r -e class "$classes" -e hailCiFixtures true \
+    local started_at=$SECONDS
+    runner_attempt=$((${runner_attempt:-0} + 1))
+    # Keep every test's timestamps; the failure logcat tail only covers the last few cases.
+    adb logcat -v epoch -T 1 TestRunner:I '*:S' \
+        > "$report/runner-events-attempt-$runner_attempt.log" \
+        2> "$report/runner-events-attempt-$runner_attempt.stderr" &
+    runner_events_pid=$!
+    # The expanded 105-case run reached case 102 at ~599s; its previous duration was 9s.
+    # Bound the aggregate suite with 20% headroom; individual waits and startup stay unchanged.
+    timeout 12m adb shell am instrument -w -r -e class "$classes" -e hailCiFixtures true \
         com.aistra.hail.debug.test/androidx.test.runner.AndroidJUnitRunner > "$report/runner.txt" &
     local pid=$!
     for _ in {1..45}; do
@@ -210,26 +228,37 @@ run_device_suite() {
         adb shell am force-stop com.aistra.hail.debug
         kill "$pid" 2>/dev/null || true
         wait "$pid" || true
+        stop_runner_events
         return 2
     fi
     local rc=0
     wait "$pid" || rc=$?
+    stop_runner_events
+    printf 'Instrumentation attempt %s: exit=%s elapsed=%ss aggregate_limit=720s\n' \
+        "$runner_attempt" "$rc" "$((SECONDS - started_at))" | tee "$report/runner-attempt-$runner_attempt.txt"
     cat "$report/runner.txt"
     return "$rc"
 }
 run_firewall_journal_suite
 rc=0
 run_device_suite || rc=$?
-if [[ $rc == 2 ]]; then
+if [[ $rc == 2 && ! -s "$report/runner.txt" ]]; then
     echo "The device did not start instrumentation; retrying the cold start once."
     rc=0
     run_device_suite || rc=$?
 fi
-if [[ $rc != 0 ]]; then capture_runner_state runner-failure; exit "$rc"; fi
+result_rc=0
+# Write strict missing/failed-case XML even when the runner timed out or crashed.
+python3 .github/scripts/check-device-results.py "$report/runner.txt" || result_rc=$?
+if [[ $rc != 0 ]]; then
+    echo "Instrumentation exited with status $rc; strict result check exited with status $result_rc."
+    capture_runner_state runner-failure
+    exit "$rc"
+fi
 adb logcat -d -s HailTiming:I > "$report/timings.txt"
 adb logcat -d -s Hail:E HailSystemApp:I > "$report/system-app.log"
 adb pull /sdcard/Android/data/com.aistra.hail.debug/files/verification "$report/screenshots" >/dev/null 2>&1 || true
-python3 .github/scripts/check-device-results.py "$report/runner.txt"
+if [[ $result_rc != 0 ]]; then exit "$result_rc"; fi
 bash .github/scripts/test-firewall-engine.sh --ci-log "$report/runner.txt" --report "$report/firewall-engine"
 
 bash .github/scripts/test-shortcut-staging.sh "$report"

@@ -56,13 +56,6 @@ object FirewallTargets {
     fun isMobileOnly(mobileOnly: Set<String>, key: String, perCopy: Boolean): Boolean =
         (if (perCopy) key else AppKey.packageOf(key)) in mobileOnly
 
-    fun vpnTargets(blocked: Set<String>, mobileOnly: Set<String>, wifiOnly: Set<String>, mobile: Boolean, wifi: Boolean): Set<String> =
-        blocked - (if (mobile) emptySet() else mobileOnly) - (if (wifi) emptySet() else wifiOnly)
-
-    /** Restoring a VPN never revives canceled manual intent or changes privileged UID ownership. */
-    fun vpnRestoreTargets(manualRequested: Boolean, enabled: Boolean, active: Set<String>): Set<String> =
-        if (manualRequested && enabled) active.filterTo(mutableSetOf()) { !AppKey.isSecondary(it) } else emptySet()
-
     fun shouldBlockOnToggle(
         mode: FirewallMode,
         isSelected: Boolean,

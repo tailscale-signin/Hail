@@ -978,7 +978,7 @@ class FirewallNetworkTest {
             } finally {
                 if (!device.isScreenOn) device.wakeUp()
                 device.pressMenu()
-                context.stopService(Intent(context, ForegroundDetectionService::class.java))
+                ForegroundDetectionService.stop(context)
                 FirewallOperations.toggle(context, false).await()
                 waitFor("Accepted controls finish before fixture cleanup", 30_000) {
                     !FirewallOperations.state.value.busy && !FirewallOperations.hasPendingControls(context)

@@ -281,13 +281,15 @@ class SettingsActivity : BaseActivity() {
 
     private fun stopResetSensitiveComponents() {
         try { stopService(Intent(this, AppMonitorService::class.java)) } catch (_: Exception) {}
-        try { stopService(Intent(this, ForegroundDetectionService::class.java)) } catch (_: Exception) {}
+        // Firewall cleanup already requested Off; host privacy automation may
+        // still own the shared task observer and its foreground notification.
+        ForegroundDetectionService.sync(this)
         try { stopService(Intent(this, ScreenLockMonitorService::class.java)) } catch (_: Exception) {}
         try { ScreenLockModeWatchdogWorker.sync(this, false) } catch (_: Exception) {}
         try { FloatingButtonService.stop(this) } catch (_: Exception) {}
         // Never cancel Hail's unrelated notifications.
         val ownedChannels = setOf(AppMonitorService.CHANNEL_ID_SILENT, AppMonitorService.CHANNEL_ID_LOUD,
-            FloatingButtonService.CHANNEL_ID, "smart_foreground_channel", "screen_lock_mode_channel")
+            FloatingButtonService.CHANNEL_ID, "screen_lock_mode_channel")
         (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.let { manager ->
             manager.activeNotifications.filter { it.notification.channelId in ownedChannels }
                 .forEach { manager.cancel(it.tag, it.id) }

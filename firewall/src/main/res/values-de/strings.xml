@@ -6,7 +6,7 @@
     <string name="hail_fw_settings_category_firewall_title">Firewall-Verhalten</string>
     <string name="hail_fw_settings_category_firewall_desc">Modi, Bestätigungen, Fehlerbehandlung</string>
     <string name="hail_fw_settings_category_backend_title">Backend &amp; Arbeitsmodus</string>
-    <string name="hail_fw_settings_category_backend_desc">Shizuku, Debugging über WLAN, Root, VPN</string>
+    <string name="hail_fw_settings_category_backend_desc">Shizuku, Debugging über WLAN, Root</string>
     <string name="hail_fw_settings_category_notifications_title">Benachrichtigungen &amp; schwebender Button</string>
     <string name="hail_fw_settings_category_notifications_desc">Überwachung, Warnungen, Overlay-Button</string>
     <string name="hail_fw_github_url">https://github.com/ahmetcanarslan/shizuwall</string>
@@ -413,8 +413,6 @@
     <string name="hail_fw_app_info_internet_yes">Hat Internetberechtigung</string>
     <string name="hail_fw_app_info_internet_no">Keine Internetberechtigung</string>
     <string name="hail_fw_app_info_mobile_only">Nur mobile Daten blockieren</string>
-    <string name="hail_fw_app_info_wifi_only">Nur im WLAN blockieren</string>
-    <string name="hail_fw_app_info_wifi_only_summary">Nur im VPN-Modus verfügbar. Andere Modi können WLAN nicht einzeln blockieren.</string>
     <string name="hail_fw_app_info_block_all">Alle Netzwerke blockieren</string>
     <string name="hail_fw_app_info_block_all_summary">WLAN und mobile Daten werden beide blockiert.</string>
     <string name="hail_fw_app_info_mobile_only_summary">WLAN bleibt erlaubt, während diese App blockiert ist. Nur getaktete Netzwerke werden blockiert: mobile Daten und als getaktet markierte WLANs, z. B. Hotspots.</string>
@@ -468,11 +466,6 @@
     <string name="hail_fw_backend_banner_message_shizuku">Hail Firewall benötigt ein laufendes Shizuku und die erteilte Berechtigung, bevor Apps blockiert werden können.</string>
     <string name="hail_fw_backend_banner_message_ladb">Hail Firewall braucht einen laufenden Hilfsdienst, um Apps zu blockieren. Koppel per Debugging über WLAN, um ihn zu starten.</string>
     <string name="hail_fw_backend_banner_message_root">Hail Firewall benötigt Root-Zugriff, bevor Apps blockiert werden können.</string>
-    <string name="hail_fw_working_mode_vpn">VPN</string>
-    <string name="hail_fw_vpn_permission_required">Hail Firewall benötigt die VPN-Berechtigung, bevor Apps blockiert werden können. Wenn ein anderes VPN als „Durchgehend aktives VPN“ eingerichtet ist, deaktiviere das zuerst.</string>
-    <string name="hail_fw_vpn_mode_info">Der VPN-Modus blockiert nur Apps des Hauptnutzers. Bildschirmsperre-Modus, Smart Vordergrund, Fokus-Tracker und Hybrid-Modus sind nicht verfügbar. Ausgewählte Apps aus anderen Profilen werden abgewählt und beim Wechsel zu einem anderen Arbeitsmodus wieder ausgewählt.</string>
-    <string name="hail_fw_vpn_other_profiles_unsupported">Apps in anderen Profilen können im VPN-Modus nicht blockiert werden.</string>
-    <string name="hail_fw_vpn_mode_unavailable">Im VPN-Modus nicht verfügbar</string>
     <string name="hail_fw_backend_banner_action">Einrichten</string>
     <string name="hail_fw_app_unsupported_system_uid">Diese App läuft unter einer System-UID (unter 10000). Android nimmt System-UIDs von App-Firewall-Regeln aus, daher kann sie nicht blockiert werden.</string>
     <string name="hail_fw_settings_category_security_title">Sicherheit</string>
@@ -505,7 +498,6 @@
     <string name="hail_fw_contact_developer_description">Feedback senden oder Problem melden</string>
     <string name="hail_fw_contact_developer_no_app">Keine E-Mail-App gefunden</string>
     <string name="hail_fw_changelog_title">Neu in %1$s</string>
-    <string name="hail_fw_changelog_message">• Neuer VPN-Modus: Apps ohne Shizuku, Root oder ADB blockieren\n• Nur-WLAN-Sperre (VPN-Modus)\n• Integrierter ADB-Client für kabelloses Debugging, kleinere APK\n• Sortierung nach Sperrmodus im Hybridmodus\n• Neu gestalteter Bildschirm für kabelloses Debugging\n• Kompakteres Einstellungslayout\n• Unterstützung für die vorhersagende Zurück-Geste\n• Kürzere Einführungstour\n• Wechsel zum oder vom VPN-Modus ist bei aktiver Firewall gesperrt\n• Verlust der Scrollposition bei der Suche behoben</string>
     <string name="hail_fw_whats_new">Neuigkeiten</string>
     <string name="hail_fw_whats_new_description">Änderungen in dieser Version ansehen</string>
     <string name="hail_fw_dismiss">Schließen</string>

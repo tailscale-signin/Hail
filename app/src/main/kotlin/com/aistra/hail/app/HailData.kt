@@ -252,6 +252,7 @@ object HailData {
                 when (value) {
                     is String -> putString(key, value)
                     is Boolean -> putBoolean(key, value)
+                    is Int -> putInt(key, value)
                     is Float -> putFloat(key, value)
                 }
             }
@@ -260,6 +261,7 @@ object HailData {
         liveApps.addAll(content.apps)
         liveTags.clear()
         liveTags.addAll(content.tags)
+        com.aistra.hail.privacy.PrivacyRuntime.onSettingsRestored(app)
     }
 
     fun changeAppsSort(sort: String) = sp.edit { putString(SORT_BY, sort) }

@@ -19,7 +19,6 @@ import androidx.core.view.children
 import androidx.core.view.isVisible
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.R
-import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.services.AppMonitorService
 import com.aistra.hail.firewall.utils.AppKey
@@ -52,7 +51,6 @@ class FirewallSettingsActivity : BaseActivity() {
     private var suppressFirewallModeListener = false
 
     private lateinit var radioGroupFirewallMode: RadioGroup
-    private lateinit var vpnModeNotice: TextView
     private lateinit var firewallModeProgress: View
     private val modeRadios = mapOf(
         R.id.hail_fw_radioModeDefault to FirewallMode.DEFAULT,
@@ -107,7 +105,6 @@ class FirewallSettingsActivity : BaseActivity() {
         tvAppVisibilityDisabledWarning = findViewById(R.id.hail_fw_tvAppVisibilityDisabledWarning)
 
         radioGroupFirewallMode = findViewById(R.id.hail_fw_radioGroupFirewallMode)
-        vpnModeNotice = findViewById(R.id.hail_fw_vpnModeNotice)
         firewallModeProgress = findViewById(R.id.hail_fw_firewallModeProgress)
         cardScreenLockDelay = findViewById(R.id.hail_fw_cardScreenLockDelay)
         tvScreenLockDelayValue = findViewById(R.id.hail_fw_tvScreenLockDelayValue)
@@ -259,12 +256,9 @@ class FirewallSettingsActivity : BaseActivity() {
 
     private fun setModeBusy(busy: Boolean) {
         radioGroupFirewallMode.alpha = if (busy) 0.5f else 1f
-        val vpn = WorkingMode.of(this) == WorkingMode.VPN
-        vpnModeNotice.isVisible = vpn
         radioGroupFirewallMode.children.forEach {
-            val locked = vpn && modeRadios[it.id]?.unavailableInVpn() == true
-            it.isEnabled = !busy && !locked
-            it.alpha = if (locked) 0.5f else 1f
+            it.isEnabled = !busy
+            it.alpha = 1f
         }
         firewallModeProgress.isVisible = busy
     }

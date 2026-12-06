@@ -145,7 +145,8 @@ object DecisionLog {
                     packageName?.let { put("package", it) }
                     values.forEach { (key, value) -> put(key, value ?: JSONObject.NULL) }
                 }
-                val bytes = (row.toString() + "\n").toByteArray(Charsets.UTF_8)
+                val output = if (DiagnosticPrivacy.enabled(app)) DiagnosticPrivacy.recorder.redact(row) else row
+                val bytes = (output.toString() + "\n").toByteArray(Charsets.UTF_8)
                 files.append(bytes)
                 eventsWritten++
             } catch (e: Exception) {
@@ -256,10 +257,17 @@ object DecisionLog {
         }
         withContext(Dispatchers.IO) {
             val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot open export document")
-            output.use { stream -> snapshot.forEach { stream.write(it) } }
+            val redactor = if (DiagnosticPrivacy.enabled(app))
+                com.aistra.hail.firewall.privacy.DiagnosticRedactor(UUID.randomUUID().toString()) else null
+            output.use { stream -> snapshot.forEach { segment ->
+                if (redactor == null) stream.write(segment)
+                else segment.toString(Charsets.UTF_8).lineSequence().filter { it.isNotBlank() }.forEach { line ->
+                    stream.write((redactor.redactLine(line) + "\n").toByteArray(Charsets.UTF_8))
+                }
+            } }
         }
     }
 
-    fun suggestedName(): String = "Hail-debug-" +
+    fun suggestedName(): String = if (DiagnosticPrivacy.enabled(app)) "Hail-debug-redacted.jsonl" else "Hail-debug-" +
         SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".jsonl"
 }

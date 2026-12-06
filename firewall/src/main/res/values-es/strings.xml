@@ -6,7 +6,7 @@
     <string name="hail_fw_settings_category_firewall_title">Comportamiento del cortafuegos</string>
     <string name="hail_fw_settings_category_firewall_desc">Modos, confirmaciones, gestión de errores</string>
     <string name="hail_fw_settings_category_backend_title">Backend y modo de trabajo</string>
-    <string name="hail_fw_settings_category_backend_desc">Shizuku, depuración inalámbrica, Root, VPN</string>
+    <string name="hail_fw_settings_category_backend_desc">Shizuku, depuración inalámbrica, Root</string>
     <string name="hail_fw_settings_category_notifications_title">Notificaciones y botón flotante</string>
     <string name="hail_fw_settings_category_notifications_desc">Monitorización, alertas, botón flotante</string>
     <string name="hail_fw_github_url">https://github.com/ahmetcanarslan/shizuwall</string>
@@ -413,8 +413,6 @@
     <string name="hail_fw_app_info_internet_yes">Tiene permiso de internet</string>
     <string name="hail_fw_app_info_internet_no">Sin permiso de internet</string>
     <string name="hail_fw_app_info_mobile_only">Bloquear solo con datos móviles</string>
-    <string name="hail_fw_app_info_wifi_only">Bloquear solo con Wi‑Fi</string>
-    <string name="hail_fw_app_info_wifi_only_summary">Solo disponible en el modo VPN. Los demás modos no pueden bloquear solo el Wi‑Fi.</string>
     <string name="hail_fw_app_info_block_all">Bloquear todas las redes</string>
     <string name="hail_fw_app_info_block_all_summary">Se bloquean tanto el Wi‑Fi como los datos móviles.</string>
     <string name="hail_fw_app_info_mobile_only_summary">El Wi‑Fi sigue permitido mientras esta app está bloqueada. Solo se bloquean las redes de uso medido: datos móviles y Wi‑Fi marcadas como de uso medido, como los puntos de acceso.</string>
@@ -468,11 +466,6 @@
     <string name="hail_fw_backend_banner_message_shizuku">Hail Firewall necesita que Shizuku esté en ejecución y con el permiso concedido antes de poder bloquear aplicaciones.</string>
     <string name="hail_fw_backend_banner_message_ladb">Hail Firewall necesita su servicio auxiliar en ejecución para bloquear apps. Vincula con la depuración inalámbrica para iniciarlo.</string>
     <string name="hail_fw_backend_banner_message_root">Hail Firewall necesita acceso root antes de poder bloquear aplicaciones.</string>
-    <string name="hail_fw_working_mode_vpn">VPN</string>
-    <string name="hail_fw_vpn_permission_required">Hail Firewall necesita el permiso de VPN antes de poder bloquear aplicaciones. Si otra VPN está configurada como «VPN siempre activada», desactívala primero.</string>
-    <string name="hail_fw_vpn_mode_info">El modo VPN solo bloquea las aplicaciones del usuario principal. Modo de bloqueo de pantalla, Primer Plano Inteligente, Rastreador de enfoque y Modo Híbrido no están disponibles. Las aplicaciones seleccionadas de otros perfiles se deseleccionan y se vuelven a seleccionar al cambiar a otro modo de funcionamiento.</string>
-    <string name="hail_fw_vpn_other_profiles_unsupported">Las aplicaciones de otros perfiles no se pueden bloquear en modo VPN.</string>
-    <string name="hail_fw_vpn_mode_unavailable">No disponible en modo VPN</string>
     <string name="hail_fw_backend_banner_action">Configurar</string>
     <string name="hail_fw_app_unsupported_system_uid">Esta app se ejecuta con un UID de sistema (menor que 10000). Android exime a los UID de sistema de las reglas de firewall por app, por lo que no se puede bloquear.</string>
     <string name="hail_fw_settings_category_security_title">Seguridad</string>
@@ -505,7 +498,6 @@
     <string name="hail_fw_contact_developer_description">Enviar comentarios o informar de un problema</string>
     <string name="hail_fw_contact_developer_no_app">No se encontró ninguna aplicación de correo</string>
     <string name="hail_fw_changelog_title">Novedades en %1$s</string>
-    <string name="hail_fw_changelog_message">• Nuevo modo VPN: bloquea apps sin Shizuku, root ni ADB\n• Bloqueo solo de Wi-Fi (modo VPN)\n• Cliente ADB integrado para la depuración inalámbrica, APK más pequeño\n• Ordenar por modo de bloqueo en el modo híbrido\n• Pantalla de depuración inalámbrica rediseñada\n• Diseño de ajustes más compacto\n• Compatibilidad con el gesto atrás predictivo\n• Recorrido de introducción más corto\n• No se puede cambiar a o desde el modo VPN con el cortafuegos activado\n• Corregida la pérdida de la posición de desplazamiento al buscar</string>
     <string name="hail_fw_whats_new">Novedades</string>
     <string name="hail_fw_whats_new_description">Ver los cambios de esta versión</string>
     <string name="hail_fw_dismiss">Descartar</string>

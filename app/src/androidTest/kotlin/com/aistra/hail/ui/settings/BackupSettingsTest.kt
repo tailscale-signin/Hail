@@ -54,6 +54,23 @@ class BackupSettingsTest {
     private fun install(data: BackupContent) = HailData.restoreBackup(data,
         BackupContent.encodeApps(data.apps).toString(), BackupContent.encodeTags(data.tags).toString())
 
+    @Test fun privacyOptionsRoundTripWithoutActiveLockdownOrEvidence() {
+        val keys = com.aistra.hail.privacy.PrivacyAutomationPolicy
+        val saved = mapOf<String, Any>(keys.REFREEZE_ON_LEAVE to true, keys.LOCKDOWN_ON_SCREEN_OFF to false,
+            keys.REFREEZE_DELAY to 23, "privacy_redact_diagnostics" to true)
+        val forged = saved + mapOf("privacy_lockdown_network_v3" to setOf("example.app"),
+            "journal_v1" to "forged ownership", "knownVerifiedBlocks" to 99)
+        val portable = BackupContent.portableSettings(forged)
+        assertEquals(saved, portable)
+        val content = BackupContent(emptyList(), listOf("All" to 0), portable)
+        val output = ByteArrayOutputStream().also(content::writeTo)
+        val restored = BackupContent.readFrom(ByteArrayInputStream(output.toByteArray()))
+        assertEquals(saved, restored.settings)
+        assertFalse(output.toString("UTF-8").contains("forged ownership"))
+        assertTrue(runCatching { BackupContent.portableSettings(mapOf(keys.REFREEZE_DELAY to 0)) }.isFailure)
+        assertTrue(runCatching { BackupContent.portableSettings(mapOf(keys.REFREEZE_DELAY to 1.25)) }.isFailure)
+    }
+
     @Test fun settingsWritesFilePreviewsCancelsAndRestoresMultiTagBackup() {
         val data = BackupContent(listOf(AppInfo("example.offline", true, true, mutableListOf(0,-8))),
             listOf("All" to 0, "Games 🎮" to -8), mapOf(HailData.HOME_FONT_SIZE to 16f))

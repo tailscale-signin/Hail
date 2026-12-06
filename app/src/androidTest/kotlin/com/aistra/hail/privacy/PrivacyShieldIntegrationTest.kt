@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.navigation.fragment.NavHostFragment
 import androidx.core.graphics.ColorUtils
 import androidx.preference.PreferenceManager
@@ -26,11 +27,10 @@ import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import com.aistra.hail.R
 import com.aistra.hail.app.HailData
+import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.ui.privacy.PrivacyShieldFragment
 import com.google.android.material.navigation.NavigationBarView
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -44,7 +44,7 @@ class PrivacyShieldIntegrationTest {
     private val context = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
 
-    @Test fun privacyTabContainsTheLiveAuditorAndPreservesSearchAfterRecreation() = withUnlockedHail {
+    @Test fun privacyTabShowsProtectionControlsWithoutAnAuditor() = withUnlockedHail {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             hostItem(R.id.nav_privacy).click()
             awaitText(R.string.privacy_permission_boundary)
@@ -54,31 +54,96 @@ class PrivacyShieldIntegrationTest {
                 assertTrue(host.childFragmentManager.primaryNavigationFragment is PrivacyShieldFragment)
                 val navigation = requireNotNull(activity.findViewById<NavigationBarView>(R.id.bottom_nav)
                     ?: activity.findViewById<NavigationBarView>(R.id.nav_rail))
-                assertEquals("The real navigation menu must fit the five-item bottom bar", 5, navigation.menu.size())
+                assertEquals("The navigation menu must fit the five-item bottom bar", 5, navigation.menu.size())
                 assertNotNull(navigation.menu.findItem(R.id.nav_privacy))
                 assertNull("About belongs under Settings", navigation.menu.findItem(R.id.nav_about))
                 assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
             }
-            capture(scenario, "overview", listOf(R.string.privacy_shield_subtitle, R.string.privacy_permission_boundary))
+            capture(scenario, "protection", listOf(R.string.privacy_shield_subtitle, R.string.privacy_permission_boundary))
+            if (Build.VERSION.SDK_INT >= 33) {
+                scrollTo(By.text(context.getString(R.string.privacy_verify_now)))
+                scrollTo(By.text(context.getString(R.string.privacy_guard_enabled)))
+            } else {
+                scrollTo(By.text(context.getString(R.string.privacy_firewall_unavailable)))
+                assertFalse(device.hasObject(By.text(context.getString(R.string.privacy_verify_now))))
+            }
+            assertFalse(device.hasObject(By.text("Permission auditor")))
+            for (removed in listOf("PrivacyAuditRepository", "PrivacyAuditSnapshot", "PrivacySnapshotCache")) {
+                try {
+                    Class.forName("com.aistra.hail.privacy.$removed", false, context.classLoader)
+                    fail("Removed permission inventory must not be packaged: $removed")
+                } catch (_: ClassNotFoundException) {
+                    // The app cannot silently retain its old capability inventory.
+                }
+            }
+        }
+    }
 
-            awaitText(R.string.privacy_auditor).click()
-            val search = scrollTo(By.pkg(context.packageName).clazz("android.widget.EditText"))
-            search.text = context.packageName
-            scrollTo(By.text(context.getString(R.string.privacy_hail_self)))
-            scrollTo(By.text(context.getString(R.string.privacy_cap_usage) + " · " +
-                context.getString(R.string.privacy_access_declared)))
-            capture(scenario, "auditor")
+    @Test fun launchProtectionPreferenceSurvivesRecreation() = withUnlockedHail {
+        val original = PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
+        try {
+            PrivacyEnforcementCoordinator.setLaunchGuardEnabled(context, false)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                hostItem(R.id.nav_privacy).click()
+                if (Build.VERSION.SDK_INT < 33) {
+                    scrollTo(By.text(context.getString(R.string.privacy_firewall_unavailable)))
+                    scenario.recreate()
+                    scrollTo(By.text(context.getString(R.string.privacy_firewall_unavailable)))
+                    assertFalse(device.hasObject(By.text(context.getString(R.string.privacy_guard_enabled))))
+                    assertFalse(PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled)
+                    return@use
+                }
+                try {
+                    clickSwitch(R.string.privacy_guard_enabled, checkedBeforeClick = false)
+                    waitFor("The switch writes the real launch guard preference") {
+                        PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
+                    }
+                    scenario.recreate()
+                    waitFor("Privacy destination survives recreation") {
+                        var restored = false
+                        scenario.onActivity { restored = controller(it).currentDestination?.id == R.id.nav_privacy }
+                        restored
+                    }
+                    assertTrue("The real preference survives activity recreation",
+                        PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled)
+                    clickSwitch(R.string.privacy_guard_enabled, checkedBeforeClick = true)
+                    waitFor("The recreated switch controls the real preference") {
+                        !PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
+                    }
+                } catch (failure: Throwable) {
+                    // Preserve the actual failed state; the next test otherwise replaces this screen.
+                    runCatching { capture(scenario, "launch-guard-failure") }
+                    runCatching {
+                        val directory = File(requireNotNull(context.getExternalFilesDir(null)), "verification-privacy")
+                            .apply { mkdirs() }
+                        device.dumpWindowHierarchy(File(directory, "launch-guard-failure.xml"))
+                    }
+                    throw failure
+                }
+            }
+        } finally {
+            PrivacyEnforcementCoordinator.setLaunchGuardEnabled(context, original)
+        }
+    }
 
+    @Test fun privateDnsCardUsesAndroidSettingsWithoutATunnel() = withUnlockedHail {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            hostItem(R.id.nav_privacy).click()
+            scrollTo(By.text(context.getString(R.string.privacy_private_dns_managed)))
+            scrollTo(By.text(context.getString(if (Build.VERSION.SDK_INT >= 28)
+                R.string.privacy_open_network_settings else R.string.privacy_private_dns_older)))
+            scrollTo(By.text(context.getString(R.string.privacy_dns_filtering_scope)))
+            assertFalse(device.hasObject(By.text("Enable encrypted DNS tunnel")))
+            assertFalse(device.hasObject(By.text("Block tracker DNS requests")))
+            try {
+                Class.forName("com.aistra.hail.firewall.privacy.network.NetworkPrivacy", false, context.classLoader)
+                fail("A Hail DNS service must not remain packaged behind the Android settings card")
+            } catch (_: ClassNotFoundException) {
+                // DNS remains an Android-managed setting; there is no hidden Hail tunnel.
+            }
             scenario.recreate()
-            waitFor("Privacy destination survives activity recreation") {
-                var restored = false
-                scenario.onActivity { restored = controller(it).currentDestination?.id == R.id.nav_privacy }
-                restored
-            }
-            scrollTo(By.pkg(context.packageName).clazz("android.widget.EditText"), upwards = true).let {
-                assertEquals("The auditor and its query must be restored", context.packageName, it.text)
-            }
-            scrollTo(By.text(context.getString(R.string.privacy_hail_self)))
+            scrollTo(By.text(context.getString(R.string.privacy_private_dns_managed)), upwards = true)
+            capture(scenario, "android-dns-settings")
         }
     }
 
@@ -101,44 +166,18 @@ class PrivacyShieldIntegrationTest {
         }
     }
 
-    @Test fun liveAuditIncludesHailsOwnCapabilitiesWithoutInferringUsageGrant() = runBlocking {
-        PrivacyAuditRepository(context).use { repository ->
-            val snapshot = withTimeout(20_000) { repository.snapshot(forceRefresh = true) }
-            assertEquals(PrivacyReadState.AVAILABLE, snapshot.inventoryState)
-            assertTrue(requireNotNull(snapshot.installedPackageCount) > 0)
-            val hail = snapshot.apps.single { it.packageName == context.packageName }
-            assertTrue(hail.isHail)
-            assertTrue(hail.label.isNotBlank())
-            assertTrue(hail.capabilities.containsAll(setOf(
-                PrivacyCapability.APP_INVENTORY,
-                PrivacyCapability.USAGE_ACCESS,
-                PrivacyCapability.ACCESSIBILITY_SERVICE,
-                PrivacyCapability.NOTIFICATION_LISTENER
-            )))
-            assertEquals("Declaring usage access never proves an effective grant",
-                PrivacyAccessState.DECLARED_UNKNOWN, hail.usageAccess)
-        }
-    }
-
-    @Test fun unavailableServicesRemainUnknownAndAreReportedInTheSnapshot() = runBlocking {
+    @Test fun unavailableProfileMetadataRemainsUnknown() {
         val unavailable = object : ContextWrapper(context) {
             override fun getApplicationContext(): Context = this
             override fun getSystemService(name: String): Any? = when (name) {
-                Context.ACCESSIBILITY_SERVICE, Context.USER_SERVICE -> null
+                Context.USER_SERVICE -> null
                 else -> super.getSystemService(name)
             }
         }
-        PrivacyAuditRepository(unavailable).use { repository ->
-            val snapshot = withTimeout(20_000) { repository.snapshot(forceRefresh = true) }
-            assertEquals(PrivacyReadState.UNAVAILABLE, snapshot.accessibilityState)
-            assertEquals(PrivacyReadState.UNAVAILABLE, snapshot.profiles.state)
-            assertNull("A missing profile read is not zero profiles", snapshot.profiles.accessibleProfileCount)
-            assertTrue(PrivacyAuditIssue.ACCESSIBILITY_UNAVAILABLE in snapshot.issues)
-            assertTrue(PrivacyAuditIssue.PROFILES_UNAVAILABLE in snapshot.issues)
-            val hail = snapshot.apps.single { it.packageName == context.packageName }
-            assertEquals("Unreadable accessibility state must not appear disabled",
-                PrivacyAccessState.UNKNOWN, hail.accessibilityAccess)
-        }
+        val profile = AndroidProfileBridge.snapshot(unavailable)
+        assertNull("A missing profile read is not zero profiles", profile.accessibleProfileCount)
+        assertNull("A missing managed-profile read is not personal-profile proof", profile.currentProfileManaged)
+        assertEquals(Build.VERSION.SDK_INT >= 35, profile.privateSpacePlatformAvailable)
     }
 
     @Test fun settingsReviewsResolveOnlySystemActivitiesAndDoNotChangeAccess() {
@@ -150,12 +189,13 @@ class PrivacyShieldIntegrationTest {
             Settings.ACTION_USAGE_ACCESS_SETTINGS, Settings.ACTION_ACCESSIBILITY_SETTINGS,
             Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Settings.ACTION_SECURITY_SETTINGS, Settings.ACTION_PRIVACY_SETTINGS, Settings.ACTION_SYNC_SETTINGS,
-            Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS, Settings.ACTION_SETTINGS
+            Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS
         )
         for (destination in PrivacySettingsDestination.entries) {
             launches.clear()
             val target = if (destination == PrivacySettingsDestination.APP_DETAILS) context.packageName else null
-            if (destination == PrivacySettingsDestination.PRIVATE_SPACE && Build.VERSION.SDK_INT < 35) {
+            if ((destination == PrivacySettingsDestination.PRIVATE_SPACE && Build.VERSION.SDK_INT < 35) ||
+                (destination == PrivacySettingsDestination.PRIVATE_DNS && Build.VERSION.SDK_INT < 28)) {
                 assertFalse(PrivacySettings.open(capturing, destination))
                 assertTrue(launches.isEmpty())
                 continue
@@ -251,7 +291,7 @@ class PrivacyShieldIntegrationTest {
         By.text(context.getString(id))), 12_000))
 
     private fun scrollTo(selector: BySelector, upwards: Boolean = false): UiObject2 {
-        repeat(10) {
+        repeat(28) {
             device.wait(Until.findObject(selector), 1_000)?.let { return it }
             val high = device.displayHeight / 4
             val low = device.displayHeight * 3 / 4
@@ -259,6 +299,65 @@ class PrivacyShieldIntegrationTest {
                 device.displayWidth / 2, if (upwards) low else high, 20)
         }
         error("Privacy content was not reachable: $selector")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun clickSwitch(labelId: Int, checkedBeforeClick: Boolean) {
+        val label = context.getString(labelId)
+        scrollTo(By.text(label))
+        // Text becoming visible does not mean its clickable row is settled or enabled:
+        // asynchronous dashboard refresh can change the header height after a swipe.
+        // Resolve the live toggle and invoke the same accessibility click exposed to users,
+        // rather than tapping a text rectangle that may have moved or become clipped.
+        var control: AccessibilityNodeInfo? = null
+        waitFor("The enabled $label switch renders checked=$checkedBeforeClick") {
+            control = findSwitch(label, checkedBeforeClick)
+            control != null
+        }
+        val node = requireNotNull(control)
+        try {
+            assertTrue("The live switch accepts its accessibility click",
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        } finally {
+            node.recycle()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun findSwitch(label: String, checked: Boolean): AccessibilityNodeInfo? {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
+        val nodes = mutableListOf(root)
+        try {
+            if (root.packageName?.toString() != context.packageName) return null
+            // Compose's provider does not implement findAccessibilityNodeInfosByText.
+            // Traverse its current virtual children, just as UiAutomator does.
+            var index = 0
+            var childReads = 0
+            while (index < nodes.size) {
+                val parent = nodes[index++]
+                val count = parent.childCount
+                if (childReads + count > 1_024) return null
+                childReads += count
+                repeat(count) { parent.getChild(it)?.let(nodes::add) }
+            }
+            for (text in nodes.filter { it.text?.toString() == label && it.isVisibleToUser }) {
+                // Compose may merge the label into the toggle or expose it as a child.
+                var candidate = AccessibilityNodeInfo.obtain(text)
+                while (true) {
+                    if (candidate.packageName?.toString() == context.packageName &&
+                        candidate.windowId == root.windowId && candidate.isVisibleToUser && candidate.isEnabled &&
+                        candidate.isClickable && candidate.isCheckable && candidate.isChecked == checked &&
+                        candidate.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) return candidate
+                    val parent = candidate.parent
+                    candidate.recycle()
+                    if (parent == null) break
+                    candidate = parent
+                }
+            }
+        } finally {
+            nodes.forEach { it.recycle() }
+        }
+        return null
     }
 
     private fun waitFor(message: String, predicate: () -> Boolean) {

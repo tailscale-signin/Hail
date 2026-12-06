@@ -94,15 +94,13 @@ class AppListAdapter(
     }
 
     private var mobileOnlyPackages: Set<String> = emptySet()
-    private var wifiOnlyPackages: Set<String> = emptySet()
 
     private fun Set<String>.symmetricDifference(other: Set<String>): Set<String> = (this - other) + (other - this)
 
-    fun setMobileOnlyPackages(packages: Set<String>, wifi: Set<String>) {
-        if (mobileOnlyPackages == packages && wifiOnlyPackages == wifi) return
-        val changed = mobileOnlyPackages.symmetricDifference(packages) + wifiOnlyPackages.symmetricDifference(wifi)
+    fun setMobileOnlyPackages(packages: Set<String>) {
+        if (mobileOnlyPackages == packages) return
+        val changed = mobileOnlyPackages.symmetricDifference(packages)
         mobileOnlyPackages = packages
-        wifiOnlyPackages = wifi
         currentList.forEachIndexed { index, app -> if (app.key in changed) notifyItemChanged(index) }
     }
 
@@ -226,11 +224,7 @@ class AppListAdapter(
             (appSwitch.drawable as? Animatable)?.start()
         }
 
-        private fun scopeOf(key: String) = when (key) {
-            in wifiOnlyPackages -> 2
-            in mobileOnlyPackages -> 1
-            else -> 0
-        }
+        private fun scopeOf(key: String) = if (key in mobileOnlyPackages) 1 else 0
 
         private fun slashIndex(selected: Boolean) = if (selected != isWhitelistMode) 0 else 1
 
@@ -328,7 +322,6 @@ class AppListAdapter(
             if (explainUnsupported) {
                 itemView.setOnClickListener {
                     val message = when {
-                        appInfo.vpnLocked -> R.string.hail_fw_vpn_other_profiles_unsupported
                         isWhitelistMode && AppIds.isSystemUid(appInfo.uid) -> R.string.hail_fw_system_uid_whitelist_excluded
                         appInfo.hasInternet -> R.string.hail_fw_app_unsupported_system_uid
                         else -> R.string.hail_fw_app_info_internet_no
@@ -361,18 +354,15 @@ class AppListAdapter(
         const val SELECTION_ANIM_MS = 220L
         val SWITCH_ICONS = listOf(
             intArrayOf(R.drawable.hail_fw_circle_block_24dp, R.drawable.hail_fw_circle_24dp, R.drawable.hail_fw_avd_slash_draw, R.drawable.hail_fw_avd_slash_erase),
-            intArrayOf(R.drawable.hail_fw_mobile_circle_block_24dp, R.drawable.hail_fw_mobile_circle_24dp, R.drawable.hail_fw_avd_mobile_draw, R.drawable.hail_fw_avd_mobile_erase),
-            intArrayOf(R.drawable.hail_fw_wifi_circle_block_24dp, R.drawable.hail_fw_wifi_circle_24dp, R.drawable.hail_fw_avd_wifi_draw, R.drawable.hail_fw_avd_wifi_erase)
+            intArrayOf(R.drawable.hail_fw_mobile_circle_block_24dp, R.drawable.hail_fw_mobile_circle_24dp, R.drawable.hail_fw_avd_mobile_draw, R.drawable.hail_fw_avd_mobile_erase)
         )
         val SCOPE_IN = listOf(
             intArrayOf(),
-            intArrayOf(R.drawable.hail_fw_avd_mobile_bars_in_block, R.drawable.hail_fw_avd_mobile_bars_in),
-            intArrayOf(R.drawable.hail_fw_avd_wifi_arcs_in_block, R.drawable.hail_fw_avd_wifi_arcs_in)
+            intArrayOf(R.drawable.hail_fw_avd_mobile_bars_in_block, R.drawable.hail_fw_avd_mobile_bars_in)
         )
         val SCOPE_OUT = listOf(
             intArrayOf(),
-            intArrayOf(R.drawable.hail_fw_avd_mobile_bars_out_block, R.drawable.hail_fw_avd_mobile_bars_out),
-            intArrayOf(R.drawable.hail_fw_avd_wifi_arcs_out_block, R.drawable.hail_fw_avd_wifi_arcs_out)
+            intArrayOf(R.drawable.hail_fw_avd_mobile_bars_out_block, R.drawable.hail_fw_avd_mobile_bars_out)
         )
     }
 }

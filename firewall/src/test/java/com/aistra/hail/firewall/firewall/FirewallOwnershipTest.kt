@@ -72,4 +72,50 @@ class FirewallOwnershipTest {
         assertNull(FirewallOwnership.hasOwnedRuleForKey(records, "unresolved.alias", null))
         assertNull(FirewallOwnership.hasOwnedRuleForKey(records, "10:unresolved.alias", null))
     }
+
+    @Test fun explicitOwnedDenyRepairAcceptsOnlyTheOriginalDefaultReset() {
+        val record = FirewallOwnership.Record(0, 2, keys = setOf("owned.app"))
+        assertNull(FirewallOwnership.ownedDenyRepairError(record, "owned.app", 10001, 10001, 0, 2))
+        // Regular enable/toggle operations retain their external-writer protection.
+        assertNotNull(FirewallOwnership.error(record, 0, 2))
+        assertEquals(setOf("owned.app"), record.keys)
+        assertNull(record.pending)
+    }
+
+    @Test fun ownedDenyRepairCannotClaimForeignOrAnonymousRules() {
+        val anonymous = FirewallOwnership.Record(0, 2)
+        val otherOwner = anonymous.copy(keys = setOf("other.app"))
+        for (record in listOf(null, anonymous, otherOwner)) {
+            assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "owned.app", 10001, 10001, 0, 2))
+            assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "owned.app", 10001, 10001, 2, 2))
+        }
+    }
+
+    @Test fun ownedDenyRepairKeepsPackageAndAndroidProfileIdentity() {
+        val record = FirewallOwnership.Record(0, 2, keys = setOf("owned.app", "shared.app"))
+        assertNull(FirewallOwnership.ownedDenyRepairError(record, "shared.app", 10001, 10001, 0, 2))
+        assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "new.shared.app", 10001, 10001, 0, 2))
+        assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "10:owned.app", 1010001, 1010001, 0, 2))
+        assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "owned.app", 10002, 10001, 0, 2))
+        assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "owned.app", 10001, -1, 0, 2))
+        assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "owned.app", -1, -1, 0, 2))
+    }
+
+    @Test fun ownedDenyRepairRefusesInterruptedOrLeasedOwnership() {
+        val settled = FirewallOwnership.Record(0, 2, keys = setOf("owned.app"))
+        for (record in listOf(settled.copy(pending = 0), settled.copy(pending = 2), settled.copy(leased = true),
+                settled.copy(last = 0), settled.copy(baseline = 2))) {
+            assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "owned.app", 10001, 10001, 0, 2))
+        }
+    }
+
+    @Test fun ownedDenyRepairNeverClearsRulesOrTouchesUnknownState() {
+        val record = FirewallOwnership.Record(0, 2, keys = setOf("owned.app"))
+        for (observed in listOf(-1, 1, 2, 7)) {
+            assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "owned.app", 10001, 10001, observed, 2))
+        }
+        for (desired in listOf(-1, 0, 1, 7)) {
+            assertNotNull(FirewallOwnership.ownedDenyRepairError(record, "owned.app", 10001, 10001, 0, desired))
+        }
+    }
 }

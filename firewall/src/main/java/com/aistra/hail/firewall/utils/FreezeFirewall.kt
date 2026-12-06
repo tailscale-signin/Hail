@@ -6,7 +6,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import com.aistra.hail.firewall.FirewallMode
-import com.aistra.hail.firewall.WorkingMode
+import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
 import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
@@ -35,6 +35,11 @@ object FreezeFirewall {
     private fun pending(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_PENDING, emptySet()).orEmpty().toSet()
     private fun releases(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_RELEASES, emptySet()).orEmpty().toSet()
     fun tracked(context: Context): Set<String> = prefs(context).let { owners(it) + pending(it) + releases(it) }
+
+    /** Every independent owner that manual operations must preserve. */
+    fun protectionOwners(context: Context): Set<String> = tracked(context) + PrivacyEnforcementCoordinator.trackedLockdownKeys(context)
+    internal fun verifiedProtection(context: Context, prefs: SharedPreferences): Set<String> =
+        verifiedKeys(context, prefs) + PrivacyEnforcementCoordinator.verifiedLockdownKeys(context)
 
     /** Include unverified ownership and pending intent when a package event narrows a retry. */
     fun retryKeys(context: Context): Set<String> {
@@ -78,13 +83,13 @@ object FreezeFirewall {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptySet()
         val prefs = prefs(context)
         val verified = verifiedKeys(context, prefs)
-        if (!FirewallUtils.loadFirewallEnabled(prefs)) return verified
+        if (!FirewallUtils.loadFirewallEnabled(prefs)) return verified + PrivacyEnforcementCoordinator.verifiedLockdownKeys(context)
         val currentBoot = boot(context)
         val manual = if (currentBoot >= 0 && prefs.getInt(ManualFirewallState.KEY_BOOT, -2) == currentBoot)
             ManualFirewallState.verifiedKeys(prefs) else emptySet()
         // The active list excludes temporary foreground leases; selections and pending intent
         // do not constitute verified enforcement, including after an app upgrade or reboot.
-        return verified + manual.intersect(FirewallUtils.loadActivePackages(prefs))
+        return verified + manual.intersect(FirewallUtils.loadActivePackages(prefs)) + PrivacyEnforcementCoordinator.verifiedLockdownKeys(context)
     }
 
     private fun saveVerifiedState(context: Context, prefs: SharedPreferences, verified: Set<String>, active: Set<String>,
@@ -113,11 +118,10 @@ object FreezeFirewall {
         (PerUidFirewall.foregroundGroup(context, key) + key).toSet()
 
     suspend fun protectedKeys(context: Context, prefs: SharedPreferences): Set<String> =
-        owners(prefs).flatMap { group(context, it) }.toSet()
+        (owners(prefs) + PrivacyEnforcementCoordinator.trackedLockdownKeys(context)).flatMap { group(context, it) }.toSet()
 
     private fun unsupported(context: Context): String? = when {
         Build.VERSION.SDK_INT < 33 -> "Automatic UID firewall requires Android 13 or newer"
-        WorkingMode.of(context) == WorkingMode.VPN -> "Automatic freeze firewall requires a verified UID backend (Shizuku, root or wireless debugging)"
         !FirewallUtils.checkBackendReady(context, showToast = false) -> "Firewall backend is not ready [BACKEND_NOT_READY]"
         else -> null
     }
@@ -217,7 +221,7 @@ object FreezeFirewall {
         var verified = verifiedKeys(context, prefs)
         val manualEnabled = FirewallUtils.loadFirewallEnabled(prefs)
         val groups = packages.associateWith { pkg -> aliasesByPackage.getOrPut(pkg) { group(context, pkg) } }
-        val manual = manualTargets(context, prefs)
+        val manual = manualTargets(context, prefs) + PrivacyEnforcementCoordinator.trackedLockdownKeys(context)
         val eligible = packages.filterTo(linkedSetOf()) { pkg ->
             val aliases = groups.getValue(pkg)
             val uid = if (frozen) PerUidFirewall.resolveUidChecked(context, pkg) else null
@@ -293,7 +297,8 @@ object FreezeFirewall {
         if (!saveVerifiedState(context, prefs, verified, active, remaining)) {
             return errors + eligible.associateWith { "Could not persist verified firewall cleanup" }
         }
-        if (!manualEnabled && remaining.isEmpty() && active.isEmpty() && !PerUidFirewall.setChainEnabled(context, false)) {
+        if (!manualEnabled && remaining.isEmpty() && active.isEmpty() &&
+            PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty() && !PerUidFirewall.setChainEnabled(context, false)) {
             // Keep the last request retryable until journal/chain restoration is confirmed.
             saveOwners(prefs, oldOwners.intersect(eligible))
             eligible.forEach { errors[it] = PerUidFirewall.lastError.ifBlank { "Firewall chain cleanup could not be verified" } }
@@ -463,6 +468,8 @@ object FreezeFirewall {
     /** An explicit Home action revokes this app's automatic and manual block, not the global firewall. */
     suspend fun disableExplicitly(context: Context, pkg: String): String? = withContext(Dispatchers.IO) {
         FirewallUtils.stateLock.withLock {
+            if (group(context, pkg).any { it in PrivacyEnforcementCoordinator.trackedLockdownKeys(context) })
+                return@withLock "Release privacy lockdown before removing this app's network block"
             val prefs = prefs(context)
             if (!prepareBoot(prefs, boot(context)))
                 return@withLock "Could not persist automatic reboot recovery [POLICY_STORE_FAILED]"
@@ -486,17 +493,9 @@ object FreezeFirewall {
                     .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis()).commit())
                 return@withLock "Could not persist firewall removal intent"
             ManualFirewallState.recordRequest(prefs, emptySet(), aliases)
-            if (WorkingMode.of(context) == WorkingMode.VPN) {
-                // Existing VPN backend has its own application-set implementation.
-                if (!FirewallUtils.checkBackendReady(context, false)) return@withLock "Firewall backend is not ready"
-                val result = com.aistra.hail.firewall.shell.ShellExecutorProvider.forContext(context)
-                    .exec(com.aistra.hail.firewall.firewall.FirewallCommands.unblock(pkg))
-                if (!result.isEffectivelySuccess) return@withLock result.stderr.ifBlank { "Firewall removal could not be verified" }
-            } else {
-                unsupported(context)?.let { return@withLock it }
-                val result = PerUidFirewall.setRules(context, listOf(pkg to PerUidFirewall.RULE_DEFAULT)).single()
-                if (!result.success) return@withLock result.error
-            }
+            unsupported(context)?.let { return@withLock it }
+            val result = PerUidFirewall.setRules(context, listOf(pkg to PerUidFirewall.RULE_DEFAULT)).single()
+            if (!result.success) return@withLock result.error
             val remaining = oldOwners - pkg
             ManualFirewallState.recordResults(prefs, emptySet(), aliases, emptySet(), aliases)
             val next = if (whitelist) selected + pkg else selected - pkg
@@ -513,8 +512,8 @@ object FreezeFirewall {
                     .putStringSet(MainActivity.KEY_SELECTED_APPS, next)
                     .putInt(MainActivity.KEY_SELECTED_COUNT, next.size)
                     .remove(MainActivity.KEY_ACTIVE_PROFILE_ID).commit()) return@withLock "Could not save firewall removal"
-            if (WorkingMode.of(context) != WorkingMode.VPN && !FirewallUtils.loadFirewallEnabled(prefs) &&
-                remaining.isEmpty() && after.isEmpty() && !PerUidFirewall.setChainEnabled(context, false)) {
+            if (!FirewallUtils.loadFirewallEnabled(prefs) && remaining.isEmpty() && after.isEmpty() &&
+                PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty() && !PerUidFirewall.setChainEnabled(context, false)) {
                 // The per-app rule has been removed. Never reacquire it after an explicit user override.
                 return@withLock PerUidFirewall.lastError.ifBlank { "Firewall chain cleanup could not be verified" }
             }

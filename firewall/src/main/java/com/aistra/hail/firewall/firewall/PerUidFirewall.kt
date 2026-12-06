@@ -61,6 +61,189 @@ object PerUidFirewall {
     suspend fun setRules(context: Context, rules: List<Pair<String, Int>>): List<RuleOutcome> =
         setRulesInternal(context, rules, temporary = false)
 
+    /** Lockdown owns the all-network chain independently of metered-only policy. */
+    suspend fun setAlwaysRules(context: Context, rules: List<Pair<String, Int>>,
+        expectedUids: Map<String, Int> = emptyMap()): List<RuleOutcome> =
+        setRulesInternal(context, rules, temporary = false, always = true, expectedUids = expectedUids)
+
+    /**
+     * Reassert only an already owned, settled deny that was externally reset to its
+     * original default. Callers hold FirewallUtils.stateLock and admit current policy
+     * again here; regular enable/toggle operations never use this exception.
+     *
+     * The expected UID is mandatory, anonymous/leased/pending journal rows are refused,
+     * and a helper without checked compare-and-set support cannot repair anything.
+     * Only the currently requested DENY chain is considered: scope-cleanup DEFAULT
+     * writes remain the responsibility of normal reconciliation.
+     */
+    internal suspend fun repairOwnedDenies(context: Context, expectedUids: Map<String, Int>, always: Boolean,
+        admissionCheck: suspend (String) -> Boolean): Map<String, RuleOutcome> = withContext(Dispatchers.IO) {
+        val expected = expectedUids.toMap()
+        if (expected.isEmpty()) return@withContext emptyMap()
+        if (Build.VERSION.SDK_INT < 33) return@withContext expected.mapValues {
+            RuleOutcome(false, "Owned deny recovery requires Android 13 [UID_CAPABILITY_UNAVAILABLE]")
+        }
+        mutationLock.withLock {
+            withContext(NonCancellable) {
+                try {
+                    repairOwnedDeniesLocked(context, expected, always, admissionCheck)
+                } catch (cancelled: java.util.concurrent.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    expected.mapValues { RuleOutcome(false, failureText(failure)) }
+                }
+            }
+        }
+    }
+
+    private fun denyRepairChains(context: Context, key: String, always: Boolean): List<Int> =
+        if (always) listOf(CHAIN_OEM_DENY_3) else
+            chainsFor(mobileOnlyKeys(context), MultiUserApps.isEnabled(context), false, key, RULE_DENY)
+
+    private suspend fun repairOwnedDeniesLocked(context: Context, expected: Map<String, Int>, always: Boolean,
+        admissionCheck: suspend (String) -> Boolean): Map<String, RuleOutcome> {
+        val refused = RuleOutcome(false, "Deny recovery is no longer admitted by current policy [UID_RULE_CONFLICT]")
+        val prepared = expected.mapValues { (key, uid) ->
+            prepare(context, key, RULE_DENY, denyRepairChains(context, key, always), uid)
+        }
+        val outcomes = linkedMapOf<String, RuleOutcome>()
+        prepared.forEach { (key, app) -> if (app is Prepared.Skipped) outcomes[key] = app.outcome }
+        val applicable = prepared.values.filterIsInstance<Prepared.Applicable>()
+        val batch = applicable.flatMap { it.rules }.distinctBy { it.uid to it.chain }
+        if (batch.isEmpty()) return outcomes
+        val journal = FirewallJournal(context)
+        val observations = readRules(context, batch)
+        if (!observations.checked) {
+            applicable.forEach { outcomes[it.key] = RuleOutcome(false,
+                "Owned deny recovery needs checked helper support [UID_CAPABILITY_UNAVAILABLE]") }
+            return outcomes
+        }
+        val observed = batch.mapIndexed { index, rule -> (rule.uid to rule.chain) to observations.values[index] }.toMap()
+        val admitted = linkedMapOf<Pair<Int, Int>, MutableSet<String>>()
+        suspend fun stillAdmitted(key: String, rule: UidRule): Boolean {
+            if (!admissionCheck(key)) return false
+            val current = prepare(context, key, RULE_DENY, denyRepairChains(context, key, always), expected.getValue(key))
+            return current is Prepared.Applicable && current.rules.any { it.uid == rule.uid && it.chain == rule.chain } &&
+                admissionCheck(key)
+        }
+        for (app in applicable) {
+            // DENY has exactly one effective chain; it never includes scope cleanup.
+            val rule = app.rules.single()
+            val target = rule.uid to rule.chain
+            val read = observed.getValue(target)
+            val value = read.getOrNull()
+            val error = if (value == null) FirewallBackendReply.detail(checkNotNull(read.exceptionOrNull()))
+                else FirewallOwnership.ownedDenyRepairError(journal.records[target], app.key, rule.uid,
+                    expected.getValue(app.key), value, rule.rule)
+            when {
+                error != null -> outcomes[app.key] = RuleOutcome(false, error)
+                !stillAdmitted(app.key, rule) -> outcomes[app.key] = refused
+                else -> admitted.getOrPut(target) { linkedSetOf() }.add(app.key)
+            }
+        }
+        val pending = batch.filter { (it.uid to it.chain) in admitted }.map { it.copy(expected = RULE_DEFAULT) }
+        if (pending.isEmpty()) return outcomes
+        val before = pending.associate { rule -> (rule.uid to rule.chain) to journal.records.getValue(rule.uid to rule.chain) }
+        pending.forEach { rule ->
+            val target = rule.uid to rule.chain
+            // Preserve the exact original keys; this path never claims a new owner.
+            journal.records[target] = before.getValue(target).copy(pending = RULE_DENY)
+        }
+        journal.save()
+        val dispatchable = mutableListOf<UidRule>()
+        val applied = mutableListOf<RuleOutcome>()
+        val undispatched = before.keys.toMutableSet()
+        var stopped = refused
+        try {
+            // Bound each call to one helper chunk. Recheck policy and installation
+            // after every preceding chunk, rather than admitting the entire batch.
+            for (chunk in chunkRules(pending)) {
+                val current = chunk.filter { rule ->
+                    val target = rule.uid to rule.chain
+                    val keys = admitted.getValue(target)
+                    val cancelled = keys.filterNot { stillAdmitted(it, rule) }
+                    cancelled.forEach { outcomes[it] = refused }
+                    keys.removeAll(cancelled.toSet())
+                    if (keys.isEmpty()) journal.records[target] = before.getValue(target)
+                    keys.isNotEmpty()
+                }
+                journal.save()
+                if (current.isEmpty()) continue
+                // Once dispatch starts the outcome may be uncertain; retain its
+                // pending records even if the call throws or loses its reply.
+                current.forEach { undispatched.remove(it.uid to it.chain) }
+                dispatchable += current
+                val reply = dispatch(context, current, observations = observations)
+                val results = if (reply.size == current.size) reply else current.map {
+                    RuleOutcome(false, "Deny recovery reply count is uncertain [UID_BATCH_REPLY_UNCERTAIN]")
+                }
+                applied += results
+                if (results.any { uncertainOutcome(it.error) }) {
+                    stopped = RuleOutcome(false, "Earlier deny recovery outcome is uncertain [UID_BATCH_REPLY_UNCERTAIN]")
+                    break
+                }
+            }
+        } finally {
+            // No write was attempted for these rows. Keep their exact settled
+            // ownership, including when admission changes or a prior chunk fails.
+            undispatched.forEach { target ->
+                journal.records[target] = before.getValue(target)
+                admitted.getValue(target).forEach { key -> outcomes.putIfAbsent(key, stopped) }
+            }
+            journal.save()
+        }
+        if (dispatchable.isEmpty()) return outcomes
+        val needsChain = dispatchable.any { it.chain == CHAIN_OEM_DENY_3 }
+        val chainBefore = if (needsChain) chainEnabledResult(context) else Result.success(true)
+        val readback = readRules(context, dispatchable)
+        val chainAfter = if (needsChain) chainEnabledResult(context) else Result.success(true)
+        val chainError = if (needsChain) FirewallRuleVerification.chainError(chainBefore, chainAfter) else null
+        dispatchable.forEachIndexed { index, rule ->
+            val target = rule.uid to rule.chain
+            val keys = admitted.getValue(target)
+            var outcome = applied.getOrElse(index) { RuleOutcome(false, NO_RESULT_ERROR) }
+            if (outcome.success) {
+                val error = when {
+                    !readback.checked || readback.backend != observations.backend || WorkingMode.of(context) != observations.backend ->
+                        "Backend changed during deny recovery readback [UID_READBACK_UNAVAILABLE]"
+                    rule.chain == CHAIN_OEM_DENY_3 && chainError != null -> chainError
+                    else -> FirewallRuleVerification.ruleError(journal.records[target], keys.first(), readback.values[index])
+                }
+                outcome = if (error == null) OK else RuleOutcome(false, error)
+                if (outcome.success) journal.records[target] = journal.records.getValue(target).copy(last = RULE_DENY, pending = null)
+            }
+            keys.forEach { key -> outcomes[key] = if (outcome.success && !stillAdmitted(key, rule)) refused else outcome }
+        }
+        journal.save()
+        return outcomes
+    }
+
+    /** Retire only the original empty UID; never resolve a replacement into a cleanup write. */
+    suspend fun releaseRetiredAlwaysRule(context: Context, key: String, originalUid: Int): RuleOutcome = withContext(Dispatchers.IO) {
+        if (originalUid < 0 || originalUid / AppIds.PER_USER_RANGE != context.applicationInfo.uid / AppIds.PER_USER_RANGE)
+            return@withContext RuleOutcome(false, "Original UID cannot be safely inspected in this Android profile")
+        mutationLock.withLock {
+            withContext(NonCancellable) cleanup@ {
+                val currentPackages = foregroundGroup(context, originalUid)
+                if (currentPackages.isNotEmpty()) return@cleanup RuleOutcome(false, "Original UID has installed apps; cleanup requires review")
+                val journal = FirewallJournal(context)
+                val target = originalUid to CHAIN_OEM_DENY_3
+                val record = journal.records[target] ?: return@cleanup OK
+                if (key !in record.keys) return@cleanup RuleOutcome(false, "Original UID is not owned by this lockdown")
+                val rule = UidRule(originalUid, record.baseline, CHAIN_OEM_DENY_3)
+                val observations = readRules(context, listOf(rule))
+                val observed = observations.values.single().getOrNull()
+                    ?: return@cleanup RuleOutcome(false, "Original UID readback is unavailable")
+                FirewallOwnership.error(record, observed, record.baseline)?.let { return@cleanup RuleOutcome(false, it) }
+                journal.records[target] = record.copy(pending = record.baseline)
+                journal.save()
+                val result = dispatch(context, listOf(rule.copy(expected = observed)), observations = observations).single()
+                if (result.success) { journal.records.remove(target); journal.save() }
+                result
+            }
+        }
+    }
+
     suspend fun setForegroundRules(context: Context, rules: List<Pair<String, Int>>, expectedForeground: String? = null): List<RuleOutcome> =
         setRulesInternal(context, rules, temporary = true, expectedForeground = expectedForeground)
 
@@ -69,9 +252,15 @@ object PerUidFirewall {
      * Results preserve input order; shared UIDs are observed once for each required chain.
      * A UID deny on OEM_DENY_3 is effective only while that chain remains enabled.
      */
-    suspend fun verifyOwnedRules(context: Context, keys: List<String>): List<RuleOutcome> = withContext(Dispatchers.IO) {
+    suspend fun verifyOwnedRules(context: Context, keys: List<String>): List<RuleOutcome> = verifyRules(context, keys, false)
+
+    suspend fun verifyAlwaysRules(context: Context, keys: List<String>,
+        expectedUids: Map<String, Int> = emptyMap()): List<RuleOutcome> = verifyRules(context, keys, true, expectedUids)
+
+    private suspend fun verifyRules(context: Context, keys: List<String>, always: Boolean,
+        expectedUids: Map<String, Int> = emptyMap()): List<RuleOutcome> = withContext(Dispatchers.IO) {
         if (keys.isEmpty()) return@withContext emptyList()
-        if (Build.VERSION.SDK_INT < 33 || WorkingMode.of(context) == WorkingMode.VPN) {
+        if (Build.VERSION.SDK_INT < 33) {
             return@withContext keys.map { RuleOutcome(false, "UID verification is unavailable [UID_CAPABILITY_UNAVAILABLE]") }
         }
         mutationLock.withLock {
@@ -80,7 +269,8 @@ object PerUidFirewall {
                 val mobileOnly = mobileOnlyKeys(context)
                 val perCopy = MultiUserApps.isEnabled(context)
                 val prepared = keys.map { key ->
-                    prepare(context, key, RULE_DENY, chainsFor(mobileOnly, perCopy, false, key, RULE_DENY))
+                    prepare(context, key, RULE_DENY, if (always) listOf(CHAIN_OEM_DENY_3)
+                        else chainsFor(mobileOnly, perCopy, false, key, RULE_DENY), expectedUids[key])
                 }
                 val batch = prepared.filterIsInstance<Prepared.Applicable>().flatMap { it.rules }
                     .distinctBy { it.uid to it.chain }
@@ -101,6 +291,8 @@ object PerUidFirewall {
                     when (app) {
                         is Prepared.Skipped -> app.outcome
                         is Prepared.Applicable -> {
+                            if (expectedUids[app.key]?.let { resolveUidChecked(context, app.key) != it } == true)
+                                return@map RuleOutcome(false, "Installation identity changed during readback [UID_UNRESOLVED]")
                             val error = app.rules.firstNotNullOfOrNull { rule ->
                                 if (rule.chain == CHAIN_OEM_DENY_3 && chainError != null) chainError
                                 else FirewallRuleVerification.ruleError(journal.records[rule.uid to rule.chain], app.key,
@@ -119,7 +311,8 @@ object PerUidFirewall {
     }
 
     private suspend fun setRulesInternal(context: Context, rules: List<Pair<String, Int>>, temporary: Boolean,
-        expectedForeground: String? = null): List<RuleOutcome> = withContext(Dispatchers.IO) {
+        expectedForeground: String? = null, always: Boolean = false,
+        expectedUids: Map<String, Int> = emptyMap()): List<RuleOutcome> = withContext(Dispatchers.IO) {
         if (rules.isEmpty()) return@withContext emptyList()
         if (Build.VERSION.SDK_INT < 33) return@withContext rules.map { RuleOutcome(false, "UID firewall is not available on pre-T devices (requires Android 13)") }
         val taskKey = if (temporary) expectedForeground ?: ForegroundTaskProbe.query(context) else null
@@ -133,7 +326,8 @@ object PerUidFirewall {
             .contains(MainActivity.KEY_MOBILE_ONLY_APPS)
         val perCopy = MultiUserApps.isEnabled(context)
         val prepared = rules.map { (key, rule) ->
-            prepare(context, key, rule, chainsFor(mobileOnly, perCopy, clearMetered, key, if (temporary) RULE_DENY else rule))
+            prepare(context, key, rule, if (always) listOf(CHAIN_OEM_DENY_3)
+                else chainsFor(mobileOnly, perCopy, clearMetered, key, if (temporary) RULE_DENY else rule), expectedUids[key])
         }
         val grouped = prepared.filterIsInstance<Prepared.Applicable>()
             .flatMap { it.rules }
@@ -182,6 +376,8 @@ object PerUidFirewall {
                 try {
                     val journal = FirewallJournal(context)
                     if (!enabled) {
+                        if (com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isNotEmpty())
+                            return@withContext RuleOutcome(false, "Privacy lockdown still owns network protection; release it first")
                         val restored = restoreOwned(context, journal)
                         if (!restored.success) return@withContext restored
                     }
@@ -315,7 +511,6 @@ object PerUidFirewall {
     /** Optional telemetry never binds a helper or delays policy behind a serialized command stream. */
     suspend fun helperDiagnostics(context: Context): Pair<String, String> {
         val backend = WorkingMode.of(context)
-        if (backend == WorkingMode.VPN) return "NOT_APPLICABLE VPN" to "NOT_APPLICABLE VPN"
         if (backend != WorkingMode.SHIZUKU) {
             // ROOT/LADB share command locks with mutations. A detached timed-out read
             // would still delay the next real operation; skip this optional telemetry.
@@ -365,7 +560,8 @@ object PerUidFirewall {
         val modes = FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))
         val perCopy = MultiUserApps.isEnabled(context)
         val group = foregroundGroup(context, key)
-        if (group.any { it in com.aistra.hail.firewall.utils.FreezeFirewall.owners(prefs) }) return false
+        if (group.any { it in com.aistra.hail.firewall.utils.FreezeFirewall.owners(prefs) ||
+                it in com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator.trackedLockdownKeys(context) }) return false
         val policies = group.map { if (perCopy) it else AppKey.packageOf(it) }.filter { it in selected }
         return FirewallTargets.allowsForegroundForUid(mode, policies.map { modes[it] ?: FirewallTargets.APP_MODE_INHERIT })
     }
@@ -382,7 +578,6 @@ object PerUidFirewall {
                 WorkingMode.SHIZUKU -> ShizukuUserServiceManager.obtainForFirewall(context).let {
                     ShizukuUserServiceManager.supportsUidBatches(it)
                 }
-                WorkingMode.VPN -> false
                 else -> {
                     val info = backendCommand(context, DaemonProtocol.INFO_COMMAND)
                     check(DaemonProtocol.isCurrent(info) || (mode == WorkingMode.ROOT && info.startsWith("Error (code 22): unsupported command"))) {
@@ -451,7 +646,6 @@ object PerUidFirewall {
                 }
                 WorkingMode.LADB -> PersistentDaemonManager(context).executeCommand(command)
                 WorkingMode.ROOT -> RootUidFirewallSession.execute(extractHelperDex(context).absolutePath, command)
-                WorkingMode.VPN -> error("VPN does not use the privileged UID firewall")
             }
         } catch (cancelled: java.util.concurrent.CancellationException) {
             throw cancelled
@@ -540,18 +734,12 @@ object PerUidFirewall {
     }
 
     fun supportsMobileOnly(context: Context): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || WorkingMode.of(context) == WorkingMode.VPN
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
     fun mobileOnlyKeys(context: Context): Set<String> {
         if (!supportsMobileOnly(context)) return emptySet()
         return context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
             .getStringSet(MainActivity.KEY_MOBILE_ONLY_APPS, emptySet()).orEmpty()
-    }
-
-    fun wifiOnlyKeys(context: Context): Set<String> {
-        if (WorkingMode.of(context) != WorkingMode.VPN) return emptySet()
-        return context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-            .getStringSet(MainActivity.KEY_WIFI_ONLY_APPS, emptySet()).orEmpty()
     }
 
     private fun chainsFor(mobileOnly: Set<String>, perCopy: Boolean, clearMetered: Boolean, key: String, rule: Int): List<Int> = when {
@@ -565,8 +753,10 @@ object PerUidFirewall {
         return AppIds.isBlockable(uid)
     }
 
-    private suspend fun prepare(context: Context, key: String, rule: Int, chains: List<Int>): Prepared {
+    private suspend fun prepare(context: Context, key: String, rule: Int, chains: List<Int>, expectedUid: Int? = null): Prepared {
         val uid = resolveUidChecked(context, key) ?: return Prepared.Skipped(UNRESOLVED)
+        if (expectedUid != null && uid != expectedUid)
+            return Prepared.Skipped(RuleOutcome(false, "Installation identity changed; the replacement app was not changed [UID_UNRESOLVED]"))
         if (rule == RULE_DENY) {
             if (uid == context.applicationInfo.uid) {
                 return Prepared.Skipped(RuleOutcome(false, "Hail's own UID cannot be firewalled [UID_NOT_BLOCKABLE]"))
@@ -616,7 +806,6 @@ object PerUidFirewall {
             WorkingMode.SHIZUKU -> applyViaShizuku(context, batch, lease, observations.checked)
             WorkingMode.LADB -> applyViaDaemon(context, batch, lease, observations.checked)
             WorkingMode.ROOT -> applyViaRoot(context, batch, lease, observations.checked)
-            WorkingMode.VPN -> batch.map { RuleOutcome(false, "VPN rules must use the VPN backend") }
         }
     }
 

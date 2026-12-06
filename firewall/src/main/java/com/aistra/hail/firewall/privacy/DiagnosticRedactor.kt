@@ -1,0 +1,48 @@
+package com.aistra.hail.firewall.privacy
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+
+/** Keep bounded structural evidence; free text is removed and identifiers use per-export pseudonyms. */
+class DiagnosticRedactor(private val salt: String) {
+    private val packages = Regex("(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\\.)+[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])")
+    private val timestamps = Regex("\\d{4}-\\d{2}-\\d{2}[T ][0-9:.]+(?:Z|[+-][0-9:]+)?")
+    private val privateFields = setOf("time", "exportedutc", "timestamp", "androiduser", "userid", "uid", "appuid",
+        "firstinstalltime", "lastupdatetime", "label", "applabel", "appname", "manufacturer", "model")
+    private val structuralFields = setOf("source", "action", "mode", "workingmodeatexport", "step", "status",
+        "backend", "protection", "state", "result", "version", "android")
+    private val structuralValue = Regex("[A-Za-z0-9_:+.\\-]{1,96}")
+    private val operationIds = setOf("session", "operation", "batch", "request")
+    private val pseudonyms = Regex("(?<![A-Za-z0-9_])(?:app|id)_[0-9a-f]{16}(?![A-Za-z0-9_])")
+    fun redactLine(line: String): String = try { redact(JSONObject(line)).toString() }
+        catch (_: Exception) { JSONObject().put("privacyRedacted", true).put("unparseableRecord", true).toString() }
+    fun redact(value: JSONObject): JSONObject = JSONObject().apply {
+        value.keys().forEach { key ->
+            if (key.lowercase() !in privateFields && !key.endsWith("Utc", ignoreCase = true)) put(scrub(key), clean(value.get(key), key))
+        }
+        put("privacyRedacted", true)
+    }
+    private fun clean(value: Any?, key: String): Any? = when (value) {
+        is JSONObject -> redact(value)
+        is JSONArray -> JSONArray().apply { for (i in 0 until value.length()) put(clean(value.get(i), key)) }
+        is String -> when {
+            key.lowercase() in operationIds -> pseudonym(value, "id")
+            packages.matches(value) || pseudonyms.matches(value) -> scrub(value)
+            key.lowercase() in structuralFields && structuralValue.matches(value) -> scrub(value)
+            key == "format" && value == "Hail decision log" -> value
+            key in setOf("0", "1", "2", "3", "4") && value in setOf("DEFAULT", "ENABLED", "DISABLED", "DISABLED_USER", "DISABLED_UNTIL_USED") -> value
+            value.isEmpty() -> value
+            else -> "[text removed]"
+        }
+        else -> value
+    }
+    private fun scrub(value: String): String {
+        val existing = pseudonyms.replace(value) { pseudonym(it.value, it.value.substringBefore('_')) }
+        return packages.replace(timestamps.replace(existing, "[time removed]")) { pseudonym(it.value, "app") }
+    }
+    private fun pseudonym(value: String, prefix: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256").digest((salt + "\u0000" + value).toByteArray(Charsets.UTF_8))
+        return prefix + "_" + bytes.take(8).joinToString("") { byte -> "%02x".format(byte.toInt() and 255) }
+    }
+}

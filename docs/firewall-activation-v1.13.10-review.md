@@ -12,7 +12,7 @@ Baseline: 057249af8873bb121b6804c0854a5f5a8dc0787a. This review branch does not 
 
 ## Device acceptance and deferred work
 Host versionCode 47 but firewall BuildConfig VERSION_CODE 46. This is a possible stale-helper cause (Shizuku service version and root DEX stamp). Do not simply kill helpers or clear their state: first establish migration/foreground-lease restoration behavior, then derive helper artifact identity from its content and a synchronized build version. No helper version change is included in this branch.
-On ASUS Android 16 verify authorized Shizuku bind, full owner map shape, chain 9 readback, rule application, shared UID denies, freeze protection, manual stop and safe recovery. Test negative permission, no helper, malformed map, foreign rules, failed write/readback, and prior helper lease recovery. VPN activation errors must come from its own executor. No unrestricted dumps or private journal export.
+On ASUS Android 16 verify authorized Shizuku bind, full owner map shape, chain 9 readback, rule application, shared UID denies, freeze protection, manual stop and safe recovery. Test negative permission, no helper, malformed map, foreign rules, failed write/readback, and prior helper lease recovery. No unrestricted dumps or private journal export.
 Run :firewall:testDebugUnitTest and existing ownership/instrumentation suites before merging. Physical-device verification is required. No device execution is claimed.
 
 ## Second review increment

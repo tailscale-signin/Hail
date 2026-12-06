@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression guard for Hail's no-other-app-permission-mutation boundary.
+"""Regression guard for Hail's permission and no-VPN boundaries.
 
 Checks production manifests, known mutation APIs/commands and the removed raw
 terminal route. Pass --manifest for each built merged manifest to cover libraries.
@@ -37,6 +37,8 @@ SELF_GRANT = re.compile(
     r'\s*\)\.first\s*==\s*0'
 )
 FORBIDDEN_SOURCE = (
+    ("VPN connection API", re.compile(r'\bandroid\s*\.\s*net\s*\.\s*(?:VpnService|VpnManager|Ikev2VpnProfile)\b|'
+        r'\b(?:prepareVpn|establishVpn|startVpnProfile|startProvisionedVpnProfileSession)\s*\(')),
     ("permission setter", re.compile(
         r'\b(?:grantRuntimePermission|revokeRuntimePermission|setPermissionGrantState|'
         r'setPermissionPolicy|grantPermission|revokePermission|setAppRestricted|'
@@ -53,7 +55,7 @@ FORBIDDEN_SOURCE = (
         r'\bcmd\s+notification\s+(?:allow_listener|disallow_listener|allow_assistant|disallow_assistant)\b')),
     ("raw terminal route", re.compile(r'\b(?:AppManager|HShell|HShizuku)\s*\.\s*execute\s*\(')),
 )
-PRIVILEGED_AUDIT_DEPENDENCIES = re.compile(
+PRIVILEGED_PRIVACY_DEPENDENCIES = re.compile(
     r'\b(?:HShell|HShizuku|ShizukuCommandClient|ShizukuBinderWrapper|SystemServiceHelper|'
     r'ProcessBuilder|RootShellExecutor|DaemonShellExecutor)\b|\bRuntime\s*\.\s*getRuntime\s*\('
 )
@@ -82,6 +84,14 @@ def check_manifest(path: Path) -> list[str]:
             permission = item.get(ANDROID + "name")
             if permission in DENIED_PERMISSIONS:
                 failures.append(f"{path}: forbidden requested authority {permission}")
+    for service in manifest.findall("application/service"):
+        if service.get(TOOLS + "node") == "remove":
+            continue
+        if service.get(ANDROID + "permission") == "android.permission.BIND_VPN_SERVICE" or any(
+            action.get(ANDROID + "name") == "android.net.VpnService"
+            for action in service.findall("intent-filter/action")
+        ):
+            failures.append(f"{path}: VPN service declaration is not allowed")
     return failures
 
 
@@ -100,8 +110,8 @@ def check_source(path: Path, relative: Path) -> list[str]:
         if re.search(r'\bfun\s+execute\s*\(', source):
             failures.append(f"{relative}: raw command wrapper must not return")
     if "/privacy/" in relative.as_posix():
-        if PRIVILEGED_AUDIT_DEPENDENCIES.search(source):
-            failures.append(f"{relative}: privacy audit/settings code must remain read-only")
+        if PRIVILEGED_PRIVACY_DEPENDENCIES.search(source):
+            failures.append(f"{relative}: privacy code must use typed enforcement APIs, not privileged command bridges")
     if "/ui/" in relative.as_posix() and re.search(
         r'\bShizukuCommandClient\s*\.\s*execute\s*\(|\bProcessBuilder\s*\(', source
     ):
@@ -141,7 +151,7 @@ def main() -> int:
         for failure in failures:
             print(f"  {failure}", file=sys.stderr)
         return 1
-    print("Privacy permission boundary passed: no forbidden requested authority, mutation API, or raw terminal route.")
+    print("Privacy boundary passed: no forbidden requested authority, mutation API, VPN service/API, or raw terminal route.")
     return 0
 
 
