@@ -10,7 +10,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import com.aistra.hail.R
 import com.aistra.hail.app.*
@@ -30,6 +32,24 @@ class BackupSettingsTest {
     private val device = UiDevice.getInstance(instrumentation)
     private fun button(id: Int) = requireNotNull(device.wait(Until.findObject(By.text(ctx.getString(id))), 15_000)) {
         "Missing control: " + ctx.getString(id)
+    }
+    private fun preference(id: Int): UiObject2 {
+        val label = ctx.getString(id)
+        val selector = By.pkg(ctx.packageName).text(label)
+        // Settings is a lazy list. Earlier rows, screen size and font scale can place
+        // Backup below the viewport; exercise the user's scroll path before clicking.
+        repeat(8) {
+            device.wait(Until.findObject(selector), 1_000)?.takeIf { !it.visibleBounds.isEmpty }?.let { return it }
+            val list = requireNotNull(device.wait(Until.findObject(By.pkg(ctx.packageName).scrollable(true)), 2_000)) {
+                "Settings list unavailable while locating: $label"
+            }
+            if (!list.scroll(Direction.DOWN, 0.65f)) {
+                return requireNotNull(device.wait(Until.findObject(selector), 1_000)) {
+                    "Settings list ended before control: $label"
+                }
+            }
+        }
+        error("Settings control was not reachable by scrolling: $label")
     }
     private fun install(data: BackupContent) = HailData.restoreBackup(data,
         BackupContent.encodeApps(data.apps).toString(), BackupContent.encodeTags(data.tags).toString())
@@ -56,7 +76,7 @@ class BackupSettingsTest {
             instrumentation.runOnMainSync { install(data) }
             ActivityScenario.launch(MainActivity::class.java).use {
                 requireNotNull(device.wait(Until.findObject(By.res(ctx.packageName, "nav_settings")), 15_000)).click()
-                button(R.string.backup_save).click()
+                preference(R.string.backup_save).click()
                 button(R.string.backup_saved)
                 button(android.R.string.ok).click()
                 val exported = requireNotNull(ctx.contentResolver.openInputStream(uri)).use(BackupContent::readFrom)
@@ -64,11 +84,11 @@ class BackupSettingsTest {
                 assertEquals(data.tags, exported.tags)
                 instrumentation.runOnMainSync { install(empty) }
 
-                button(R.string.backup_restore).click()
+                preference(R.string.backup_restore).click()
                 button(R.string.backup_replace)
                 button(android.R.string.cancel).click()
                 assertTrue(HailData.checkedList.isEmpty())
-                button(R.string.backup_restore).click()
+                preference(R.string.backup_restore).click()
                 button(R.string.backup_replace).click()
                 button(R.string.backup_restored)
                 assertEquals("example.offline", HailData.checkedList.single().packageName)

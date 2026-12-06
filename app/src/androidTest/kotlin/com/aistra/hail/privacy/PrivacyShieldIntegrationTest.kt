@@ -6,12 +6,15 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.navigation.fragment.NavHostFragment
+import androidx.core.graphics.ColorUtils
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -56,7 +59,7 @@ class PrivacyShieldIntegrationTest {
                 assertNull("About belongs under Settings", navigation.menu.findItem(R.id.nav_about))
                 assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
             }
-            capture(scenario, "overview")
+            capture(scenario, "overview", listOf(R.string.privacy_shield_subtitle, R.string.privacy_permission_boundary))
 
             awaitText(R.string.privacy_auditor).click()
             val search = scrollTo(By.pkg(context.packageName).clazz("android.widget.EditText"))
@@ -197,8 +200,10 @@ class PrivacyShieldIntegrationTest {
     private fun controller(activity: MainActivity) =
         (activity.supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment).navController
 
-    private fun capture(scenario: ActivityScenario<MainActivity>, name: String) {
+    private fun capture(scenario: ActivityScenario<MainActivity>, name: String, readableText: List<Int> = emptyList()) {
         val directory = File(requireNotNull(context.getExternalFilesDir(null)), "verification-privacy").apply { mkdirs() }
+        // Semantic text bounds avoid fixed coordinates and work with wrapping, density and locale.
+        val textBounds = readableText.associateWith { Rect(awaitText(it).visibleBounds) }
         scenario.onActivity { activity ->
             val view = activity.window.decorView
             assertTrue(view.width > 0 && view.height > 0)
@@ -210,10 +215,33 @@ class PrivacyShieldIntegrationTest {
                 File(directory, "api-${Build.VERSION.SDK_INT}-$name.png").outputStream().use {
                     assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
+                val location = IntArray(2).also(view::getLocationOnScreen)
+                for ((resource, screenBounds) in textBounds) {
+                    val bounds = Rect(screenBounds).apply { offset(-location[0], -location[1]) }
+                    assertTrue("Text must be inside the captured view", bounds.intersect(0, 0, bitmap.width, bitmap.height))
+                    assertReadableText(bitmap, bounds, context.getString(resource))
+                }
             } finally {
                 bitmap.recycle()
             }
         }
+    }
+
+    private fun assertReadableText(bitmap: Bitmap, bounds: Rect, text: String) {
+        val colors = HashMap<Int, Int>()
+        for (y in bounds.top until bounds.bottom) for (x in bounds.left until bounds.right) {
+            val opaque = bitmap.getPixel(x, y) or Color.BLACK
+            colors[opaque] = (colors[opaque] ?: 0) + 1
+        }
+        val background = requireNotNull(colors.maxByOrNull { it.value }).key
+        // Background dominates each plain Text rectangle; count genuinely contrasting glyph
+        // pixels instead of matching exact RGB values, font rasterization or screenshot bytes.
+        // Black text on the previous nearly-black background has no qualifying pixels.
+        val readablePixels = colors.entries.sumOf { (color, count) ->
+            if (ColorUtils.calculateContrast(color, background) >= 4.5) count else 0
+        }
+        assertTrue("Text lacks readable contrast against its rendered background: $text ($readablePixels pixels)",
+            readablePixels >= 8)
     }
 
     private fun hostItem(id: Int): UiObject2 = requireNotNull(device.wait(Until.findObject(

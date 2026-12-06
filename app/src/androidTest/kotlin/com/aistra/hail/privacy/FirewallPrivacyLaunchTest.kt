@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.preference.PreferenceManager
@@ -29,7 +30,7 @@ import com.aistra.hail.firewall.ui.MainActivity as FirewallSettings
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.ui.api.InternalActionActivity
-import com.aistra.hail.ui.captureResultToasts
+import com.aistra.hail.ui.captureResultToastTextElements
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.utils.HPackages
 import kotlinx.coroutines.delay
@@ -53,14 +54,25 @@ class FirewallPrivacyLaunchTest {
     private val network = "com.aistra.hail.testfixture.network"
     private val launcher = "com.aistra.hail.testfixture.one"
 
+    // Android S+ SystemUIToast adds the app icon's contentDescription to the
+    // accessibility event; R has no app icon. Keep the label separate from the
+    // exact message: extra text, newlines or duplicate events must still fail.
+    private val expectedFirewallToast
+        get() = listOf(buildList {
+            add("Firewall enabled")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(pm.getApplicationLabel(context.applicationInfo).toString())
+            }
+        })
+
     @Test fun externalLaunchShowsOneExactToastWithoutIdlePolling() = runBlocking {
         fixtureSession {
             enable(network)
             await("The event-only observer is connected") {
                 ForegroundTaskWatcher.isActive && ForegroundTaskWatcher.observationOnly
             }
-            val messages = captureResultToasts(instrumentation, context.packageName) { launchNetwork() }
-            assertEquals("An external launch must produce exactly the requested text", listOf("Firewall enabled"), messages)
+            val messages = captureResultToastTextElements(instrumentation, context.packageName) { launchNetwork() }
+            assertEquals("One toast with the exact message and the app icon's label", expectedFirewallToast, messages)
             assertEquals(2, PerUidFirewall.readRule(context, uid(network), 9))
             await("Observer received the visible fixture") { ForegroundTaskProbe.query(context) == network }
             val sample = ForegroundTaskWatcher.lastSampleAt
@@ -82,17 +94,17 @@ class FirewallPrivacyLaunchTest {
             assertFalse("An existing manual deny must not become freeze-owned", launcher in FreezeFirewall.owners(context))
             assertEquals(2, PerUidFirewall.readRule(context, uid(launcher), 9))
 
-            val thawed = captureResultToasts(instrumentation, context.packageName) { launchThroughHail() }
+            val thawed = captureResultToastTextElements(instrumentation, context.packageName) { launchThroughHail() }
             assertEquals("The real shortcut path thaws, launches and reports the retained manual deny once",
-                listOf("Firewall enabled"), thawed)
+                expectedFirewallToast, thawed)
             assertTrue(pm.getApplicationInfo(launcher, 0).enabled)
             assertEquals("Unfreezing preserves the separately enabled manual firewall", 2,
                 PerUidFirewall.readRule(context, uid(launcher), 9))
 
             openHail()
-            val reopened = captureResultToasts(instrumentation, context.packageName) { launchThroughHail() }
+            val reopened = captureResultToastTextElements(instrumentation, context.packageName) { launchThroughHail() }
             assertEquals("A later shortcut launch is neither lost nor duplicated by its task callback",
-                listOf("Firewall enabled"), reopened)
+                expectedFirewallToast, reopened)
         }
     }
 
@@ -101,7 +113,7 @@ class FirewallPrivacyLaunchTest {
             enable(network)
             FirewallPrivacy.setLaunchToastEnabled(context, false)
             await("Opting out stops the toast-only observer") { !ForegroundTaskWatcher.isActive }
-            val disabled = captureResultToasts(instrumentation, context.packageName) { launchNetwork() }
+            val disabled = captureResultToastTextElements(instrumentation, context.packageName) { launchNetwork() }
             assertTrue("Opted-out notifications stay silent", disabled.isEmpty())
             assertEquals("Disabling the toast must not remove network protection", 2,
                 PerUidFirewall.readRule(context, uid(network), 9))
@@ -116,7 +128,7 @@ class FirewallPrivacyLaunchTest {
             shell("cmd connectivity set-package-networking-enabled true $network")
             assertEquals(0, PerUidFirewall.readRule(context, uid(network), 9))
             assertTrue("The test retains stale cached evidence deliberately", network in FreezeFirewall.activeKeys(context))
-            val stale = captureResultToasts(instrumentation, context.packageName) { launchNetwork() }
+            val stale = captureResultToastTextElements(instrumentation, context.packageName) { launchNetwork() }
             assertTrue("Cached selection/evidence never produces a false protection toast", stale.isEmpty())
             assertEquals("The notification check is read-only and cannot restore the deny", 0,
                 PerUidFirewall.readRule(context, uid(network), 9))
