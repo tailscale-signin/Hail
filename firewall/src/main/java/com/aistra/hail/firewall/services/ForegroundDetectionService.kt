@@ -77,6 +77,9 @@ class ForegroundDetectionService : Service() {
         private const val RETRY_DELAY_MS = 300L
         private const val BLOCK_CONFIRM_DELAY_MS = 900L
         private val SMART_MODES = setOf(FirewallMode.SMART_FOREGROUND, FirewallMode.HYBRID)
+        private val lifecycle = ForegroundDetectionLifecycle()
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private var instance: ForegroundDetectionService? = null
 
         private val OVERLAY_PACKAGES = setOf(
             "com.android.systemui",
@@ -112,51 +115,42 @@ class ForegroundDetectionService : Service() {
             "org.futo.inputmethod.latin"
         )
 
-        // All service admission and retirement decisions are serialized with Android's
-        // lifecycle callbacks. Never cancel an outstanding foreground-service start.
-        private val main = Handler(Looper.getMainLooper())
-        private var activeService: ForegroundDetectionService? = null
-        private var startPending = false
-
-        private fun onMain(action: () -> Unit) {
-            if (Looper.myLooper() == Looper.getMainLooper()) action()
-            else main.post { action() }
-        }
-
-        private fun demanded(context: Context): Boolean {
-            val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-            val mode = FirewallMode.fromName(prefs.getString(MainActivity.KEY_FIREWALL_MODE, null))
-            return ForegroundPrivacyEvents.requested ||
-                (ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs) &&
-                    (mode.requiresForegroundDetection() || FirewallPrivacy.observerRequested(context)))
-        }
-
-        private fun startOnMain(context: Context) {
-            if (startPending) return
-            startPending = true
-            try {
-                ContextCompat.startForegroundService(context, Intent(context, ForegroundDetectionService::class.java))
-            } catch (e: Exception) {
-                startPending = false
-                Log.w(TAG, "Failed to start ForegroundDetectionService", e)
-            }
-        }
-
-        fun start(context: Context) {
-            val app = context.applicationContext
-            onMain {
-                activeService?.wake(true) ?: startOnMain(app)
-            }
-        }
+        fun start(context: Context) = sync(context)
 
         fun sync(context: Context) {
             val app = context.applicationContext
-            onMain {
-                val needed = demanded(app)
-                val active = activeService
-                if (active != null) active.wake(needed)
-                else if (needed) startOnMain(app)
-                // A pending start must enter the foreground before it can retire.
+            onMain { dispatchLifecycle(app, lifecycle.request(required(app))) }
+        }
+
+        /** Safe even when Android has accepted a start but has not created the service yet. */
+        fun stop(context: Context) {
+            val app = context.applicationContext
+            onMain { dispatchLifecycle(app, lifecycle.request(false)) }
+        }
+
+        private fun required(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+            val mode = FirewallMode.fromName(prefs.getString(MainActivity.KEY_FIREWALL_MODE, null))
+            return ForegroundDetectionLifecycle.required(ForegroundPrivacyEvents.requested,
+                ManualFirewallState.intent(prefs), FirewallUtils.loadFirewallEnabled(prefs),
+                mode.requiresForegroundDetection(), FirewallPrivacy.observerRequested(context))
+        }
+
+        private fun onMain(action: () -> Unit) {
+            if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post { action() }
+        }
+
+        private fun dispatchLifecycle(context: Context, action: ForegroundDetectionLifecycle.Action) {
+            when (action) {
+                ForegroundDetectionLifecycle.Action.NONE -> Unit
+                ForegroundDetectionLifecycle.Action.WAKE -> instance?.synchronizeRequest()
+                ForegroundDetectionLifecycle.Action.START -> try {
+                    if (context.startForegroundService(Intent(context, ForegroundDetectionService::class.java)) == null)
+                        lifecycle.startFailed()
+                } catch (failure: RuntimeException) {
+                    lifecycle.startFailed()
+                    Log.w(TAG, "Failed to start ForegroundDetectionService", failure)
+                }
             }
         }
     }
@@ -172,6 +166,9 @@ class ForegroundDetectionService : Service() {
     private val watchOwner = Any()
 
     private var pollJob: Job? = null
+    private var latestStartId = 0
+    private var initialized = false
+    @Volatile private var foregroundAcknowledged = false
     @Volatile private var eventObserverAttempted = false
     private val reconcile = Channel<Unit>(Channel.CONFLATED)
     private data class Sample(val generation: Long, val key: String)
@@ -203,14 +200,10 @@ class ForegroundDetectionService : Service() {
     @Volatile private var selectedPackages: Set<String> = emptySet()
     @Volatile private var cachedAppModes: Map<String, Int> = emptyMap()
 
-    private val wakeGeneration = java.util.concurrent.atomic.AtomicLong()
-    private var latestStartId = 0
-    @Volatile private var foregroundPromoted = false
-
-    // This initial notification does not read policy journals or build control
-    // actions. Android's foreground deadline must be satisfied before that work.
-    private fun promoteForeground(): Boolean {
+    private fun promoteToForeground(): Boolean {
         return try {
+            // Acknowledge Android's start before reading policy journals or building
+            // notification controls. The full notification follows initialization.
             val notification = NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(getString(R.string.hail_fw_privacy_observer_title))
                 .setContentText(getString(R.string.hail_fw_privacy_observer_summary))
@@ -219,22 +212,20 @@ class ForegroundDetectionService : Service() {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .build()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-            foregroundPromoted = true
+            foregroundAcknowledged = true
             true
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to start foreground", e)
+        } catch (failure: RuntimeException) {
+            Log.w(TAG, "Foreground observer promotion failed", failure)
             false
         }
-    }
-
-    private fun wake(needed: Boolean) {
-        wakeGeneration.incrementAndGet()
-        if (needed && !ForegroundTaskWatcher.isActiveFor(watchOwner)) eventObserverAttempted = false
-        reconcile.trySend(Unit)
     }
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
@@ -279,19 +270,26 @@ class ForegroundDetectionService : Service() {
         }
     }
 
-    private suspend fun stopDetection(expectedGeneration: Long): Boolean = withContext(Dispatchers.Main.immediate) {
-        // New demand received while the worker was restoring leases wins over
-        // this stale retirement decision. stopSelfResult also fences queued starts.
-        if (expectedGeneration != wakeGeneration.get() || activeService !== this@ForegroundDetectionService ||
-            !stopSelfResult(latestStartId)) return@withContext false
-        activeService = null
-        foregroundPromoted = false
-        resetForegroundState()
+    private suspend fun stopDetection(revision: Long, observerUnavailable: Boolean = false): Boolean = withContext(Dispatchers.Main.immediate) {
+        if (instance !== this@ForegroundDetectionService || latestStartId <= 0 || !lifecycle.canStop(revision))
+            return@withContext false
+        // A worker can sample between a new main-thread request and its wakeup.
+        // Recheck the stop reason on that same thread before accepting teardown.
+        if (lifecycle.request.wanted && required(this@ForegroundDetectionService)) {
+            if (!observerUnavailable || !deviceUnlocked() || !eventObserverAttempted ||
+                ForegroundTaskWatcher.isActiveFor(watchOwner) ||
+                (cachedFirewallEnabled && cachedFirewallMode.requiresForegroundDetection())) return@withContext false
+        }
+        // Never demote before Android accepts this startId. A newer queued start
+        // still carries a foreground promise and must receive its own acknowledgement.
+        if (!lifecycle.stopping(revision, stopSelfResult(latestStartId))) return@withContext false
+        foregroundAcknowledged = false
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to stop foreground", e)
         }
+        resetForegroundState()
         true
     }
 
@@ -330,12 +328,22 @@ class ForegroundDetectionService : Service() {
     override fun onCreate() {
         super.onCreate()
         sharedPreferences = getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+        instance = this
         createNotificationChannel()
-        promoteForeground()
+        // Android also rejects a stop before this acknowledgement, not just a slow
+        // startup. No observer, backend work, or policy-driven shutdown precedes it.
+        // https://developer.android.com/develop/background-work/services/fgs/troubleshooting
+        if (promoteToForeground()) {
+            cachedFirewallEnabled = ManualFirewallState.intent(sharedPreferences) && FirewallUtils.loadFirewallEnabled(sharedPreferences)
+            cachedFirewallMode = FirewallMode.fromName(sharedPreferences.getString(MainActivity.KEY_FIREWALL_MODE, null))
+            lifecycle.created(required(this))
+            initializeDetection()
+        }
+    }
 
-        cachedFirewallEnabled = ManualFirewallState.intent(sharedPreferences) && FirewallUtils.loadFirewallEnabled(sharedPreferences)
-        val modeName = sharedPreferences.getString(MainActivity.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
-        cachedFirewallMode = FirewallMode.fromName(modeName)
+    private fun initializeDetection() {
+        if (initialized) return
+        initialized = true
 
         val restoredApp = sharedPreferences.getString(MainActivity.KEY_SMART_FOREGROUND_APP, null)
         if (!restoredApp.isNullOrEmpty()) {
@@ -388,26 +396,35 @@ class ForegroundDetectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startPending = false
         latestStartId = startId
-        if (!foregroundPromoted && !promoteForeground()) {
-            stopSelf(startId)
+        if (!promoteToForeground()) {
+            if (stopSelfResult(startId)) lifecycle.promotionFailed()
             return START_NOT_STICKY
         }
-        activeService = this
-        wakeGeneration.incrementAndGet()
-        startPolling()
+        lifecycle.created(required(this))
+        if (lifecycle.request.wanted && !required(this)) lifecycle.request(false)
+        lifecycle.acknowledged()
+        initializeDetection()
+        synchronizeRequest()
+        return if (lifecycle.request.wanted) START_STICKY else START_NOT_STICKY
+    }
+
+    /** Main-thread wakeup; an existing service does not need another foreground start request. */
+    private fun synchronizeRequest() {
+        cachedFirewallEnabled = ManualFirewallState.intent(sharedPreferences) && FirewallUtils.loadFirewallEnabled(sharedPreferences)
+        cachedFirewallMode = FirewallMode.fromName(sharedPreferences.getString(MainActivity.KEY_FIREWALL_MODE, null))
+        if (!foregroundAcknowledged || lifecycle.phase != ForegroundDetectionLifecycle.Phase.RUNNING) return
         if (!ForegroundTaskWatcher.isActiveFor(watchOwner)) eventObserverAttempted = false
         recoveryRequested = true
+        startPolling()
         reconcile.trySend(Unit)
-        return START_STICKY
+        updateNotification(lastManagedPackage)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        if (activeService === this) activeService = null
-        foregroundPromoted = false
+        foregroundAcknowledged = false
         sampleGeneration.incrementAndGet()
         ForegroundTaskWatcher.stop(watchOwner)
         FirewallPrivacy.onForegroundTask(this, null)
@@ -421,6 +438,10 @@ class ForegroundDetectionService : Service() {
         CoroutineScope(Dispatchers.IO).launch { foregroundStateLock.withLock { revokeTemporaryAccess() } }
         Log.d(TAG, "Service destroyed")
         super.onDestroy()
+        if (instance === this) {
+            instance = null
+            dispatchLifecycle(applicationContext, lifecycle.destroyed())
+        }
     }
 
     private fun startPolling() {
@@ -431,7 +452,7 @@ class ForegroundDetectionService : Service() {
                 for (sample in samples) {
                     try {
                         foregroundStateLock.withLock {
-                            if (sample.generation == sampleGeneration.get()) {
+                            if (sample.generation == sampleGeneration.get() && lifecycle.request.wanted) {
                                 if (cachedFirewallEnabled && cachedFirewallMode.requiresForegroundDetection()) onForegroundSample(sample.key)
                                 PrivacyEnforcementCoordinator.invalidateEvidence()
                                 ForegroundPrivacyEvents.dispatch(sample.key.takeIf { deviceUnlocked() })
@@ -452,12 +473,12 @@ class ForegroundDetectionService : Service() {
             }
             try {
                 while (isActive) {
-                    val decisionGeneration = wakeGeneration.get()
-                    val enforceForeground = cachedFirewallEnabled && cachedFirewallMode.requiresForegroundDetection()
-                    val observeEvents = ForegroundPrivacyEvents.requested || FirewallPrivacy.observerRequested(this@ForegroundDetectionService)
+                    val request = lifecycle.request
+                    val enforceForeground = request.wanted && cachedFirewallEnabled && cachedFirewallMode.requiresForegroundDetection()
+                    val observeEvents = request.wanted && (ForegroundPrivacyEvents.requested || FirewallPrivacy.observerRequested(this@ForegroundDetectionService))
                     if (!enforceForeground && !observeEvents) {
                         foregroundStateLock.withLock { revokeTemporaryAccess() }
-                        if (stopDetection(decisionGeneration)) return@launch
+                        if (stopDetection(request.revision)) return@launch
                         continue
                     }
                     if (!enforceForeground) {
@@ -499,7 +520,7 @@ class ForegroundDetectionService : Service() {
                             // Do not retain an idle foreground service when observation failed,
                             // including an asynchronous registration/stream failure. A backend
                             // or host UI event can request a new service; no retry timer is added.
-                            if (stopDetection(decisionGeneration)) return@launch
+                            if (stopDetection(request.revision, observerUnavailable = true)) return@launch
                             continue
                         }
                         // An active observer waits only for task, connection and screen events.
@@ -1097,7 +1118,7 @@ class ForegroundDetectionService : Service() {
     }
 
     private fun updateNotification(activePackage: String?) {
-        if (!foregroundPromoted) return
+        if (!foregroundAcknowledged) return
         try {
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, buildNotification(activePackage))

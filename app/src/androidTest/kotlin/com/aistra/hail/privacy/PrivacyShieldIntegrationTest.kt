@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.navigation.fragment.NavHostFragment
 import androidx.core.graphics.ColorUtils
 import androidx.preference.PreferenceManager
@@ -92,20 +93,32 @@ class PrivacyShieldIntegrationTest {
                     assertFalse(PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled)
                     return@use
                 }
-                launchGuardControl(expectedChecked = false).click()
-                waitFor("The switch writes the real launch guard preference") {
-                    PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
-                }
-                scenario.recreate()
-                waitFor("Privacy destination survives recreation") {
-                    var restored = false
-                    scenario.onActivity { restored = controller(it).currentDestination?.id == R.id.nav_privacy }
-                    restored
-                }
-                assertTrue(PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled)
-                launchGuardControl(expectedChecked = true).click()
-                waitFor("The recreated switch controls the real preference") {
-                    !PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
+                try {
+                    clickSwitch(R.string.privacy_guard_enabled, checkedBeforeClick = false)
+                    waitFor("The switch writes the real launch guard preference") {
+                        PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
+                    }
+                    scenario.recreate()
+                    waitFor("Privacy destination survives recreation") {
+                        var restored = false
+                        scenario.onActivity { restored = controller(it).currentDestination?.id == R.id.nav_privacy }
+                        restored
+                    }
+                    assertTrue("The real preference survives activity recreation",
+                        PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled)
+                    clickSwitch(R.string.privacy_guard_enabled, checkedBeforeClick = true)
+                    waitFor("The recreated switch controls the real preference") {
+                        !PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
+                    }
+                } catch (failure: Throwable) {
+                    // Preserve the actual failed state; the next test otherwise replaces this screen.
+                    runCatching { capture(scenario, "launch-guard-failure") }
+                    runCatching {
+                        val directory = File(requireNotNull(context.getExternalFilesDir(null)), "verification-privacy")
+                            .apply { mkdirs() }
+                        device.dumpWindowHierarchy(File(directory, "launch-guard-failure.xml"))
+                    }
+                    throw failure
                 }
             }
         } finally {
@@ -288,25 +301,63 @@ class PrivacyShieldIntegrationTest {
         error("Privacy content was not reachable: $selector")
     }
 
-    // A LazyColumn can expose a text node while it is clipped at the edge.
-    // Target the actual enabled/checkable row, and click only in the safe viewport.
-    private fun launchGuardControl(expectedChecked: Boolean): UiObject2 {
-        val selector = By.text(context.getString(R.string.privacy_guard_enabled))
-        val height = device.displayHeight
-        val minHeight = (32 * context.resources.displayMetrics.density).toInt()
-        repeat(28) {
-            var control = device.wait(Until.findObject(selector), 1_000)
-            while (control != null && !control.isCheckable) control = control.parent
-            val bounds = control?.visibleBounds
-            if (control != null && bounds != null && control.isEnabled && control.isClickable &&
-                control.isChecked == expectedChecked && bounds.height() >= minHeight &&
-                bounds.centerY() in (height / 5)..(height * 3 / 4)) return control
-            val upwards = bounds != null && bounds.centerY() < height / 5
-            device.swipe(device.displayWidth / 2, if (upwards) height / 3 else height * 2 / 3,
-                device.displayWidth / 2, if (upwards) height * 2 / 3 else height / 3, 25)
-            device.waitForIdle()
+    @Suppress("DEPRECATION")
+    private fun clickSwitch(labelId: Int, checkedBeforeClick: Boolean) {
+        val label = context.getString(labelId)
+        scrollTo(By.text(label))
+        // Text becoming visible does not mean its clickable row is settled or enabled:
+        // asynchronous dashboard refresh can change the header height after a swipe.
+        // Resolve the live toggle and invoke the same accessibility click exposed to users,
+        // rather than tapping a text rectangle that may have moved or become clipped.
+        var control: AccessibilityNodeInfo? = null
+        waitFor("The enabled $label switch renders checked=$checkedBeforeClick") {
+            control = findSwitch(label, checkedBeforeClick)
+            control != null
         }
-        error("The launch guard switch was not reachable in its expected state: $expectedChecked")
+        val node = requireNotNull(control)
+        try {
+            assertTrue("The live switch accepts its accessibility click",
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        } finally {
+            node.recycle()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun findSwitch(label: String, checked: Boolean): AccessibilityNodeInfo? {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return null
+        val nodes = mutableListOf(root)
+        try {
+            if (root.packageName?.toString() != context.packageName) return null
+            // Compose's provider does not implement findAccessibilityNodeInfosByText.
+            // Traverse its current virtual children, just as UiAutomator does.
+            var index = 0
+            var childReads = 0
+            while (index < nodes.size) {
+                val parent = nodes[index++]
+                val count = parent.childCount
+                if (childReads + count > 1_024) return null
+                childReads += count
+                repeat(count) { parent.getChild(it)?.let(nodes::add) }
+            }
+            for (text in nodes.filter { it.text?.toString() == label && it.isVisibleToUser }) {
+                // Compose may merge the label into the toggle or expose it as a child.
+                var candidate = AccessibilityNodeInfo.obtain(text)
+                while (true) {
+                    if (candidate.packageName?.toString() == context.packageName &&
+                        candidate.windowId == root.windowId && candidate.isVisibleToUser && candidate.isEnabled &&
+                        candidate.isClickable && candidate.isCheckable && candidate.isChecked == checked &&
+                        candidate.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) return candidate
+                    val parent = candidate.parent
+                    candidate.recycle()
+                    if (parent == null) break
+                    candidate = parent
+                }
+            }
+        } finally {
+            nodes.forEach { it.recycle() }
+        }
+        return null
     }
 
     private fun waitFor(message: String, predicate: () -> Boolean) {

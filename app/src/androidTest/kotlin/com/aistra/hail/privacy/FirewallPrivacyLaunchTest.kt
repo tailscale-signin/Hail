@@ -115,12 +115,15 @@ class FirewallPrivacyLaunchTest {
     @Test fun optOutAndStaleKernelRulesSuppressProtectionToasts() = runBlocking {
         fixtureSession {
             enable(network)
-            // Exercise rapid admission/cancellation before Android delivers the
-            // start callback. Neither a queued start nor an old stop may crash.
-            repeat(6) {
-                FirewallPrivacy.setLaunchToastEnabled(context, true)
-                FirewallPrivacy.setLaunchToastEnabled(context, false)
+            // Deliver every admission/cancellation on the service's main-thread
+            // control path, before Android can deliver another start callback.
+            instrumentation.runOnMainSync {
+                repeat(6) {
+                    FirewallPrivacy.setLaunchToastEnabled(context, true)
+                    FirewallPrivacy.setLaunchToastEnabled(context, false)
+                }
             }
+            assertFalse("The rapid toggle burst finishes opted out", FirewallPrivacy.launchToastEnabled(context))
             await("Opting out stops the toast-only observer") { !ForegroundTaskWatcher.isActive }
             val disabled = captureResultToastTextElements(instrumentation, context.packageName) { launchNetwork() }
             assertTrue("Opted-out notifications stay silent", disabled.isEmpty())
@@ -418,7 +421,7 @@ class FirewallPrivacyLaunchTest {
                             AppManager.changeFrozen(listOf(pkg), false, mode = HailData.MODE_SHIZUKU_DISABLE)
                             FreezeFirewall.disableExplicitly(context, pkg)
                         }
-                        ForegroundDetectionService.sync(context)
+                        ForegroundDetectionService.stop(context)
                         FirewallOperations.toggle(context, false).await()
                         await("The observer retires through its own foreground lifecycle") {
                             !ForegroundTaskWatcher.isActive

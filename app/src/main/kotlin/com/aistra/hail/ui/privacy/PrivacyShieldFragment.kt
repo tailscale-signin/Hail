@@ -256,15 +256,17 @@ class PrivacyShieldFragment : MainFragment() {
         if (Build.VERSION.SDK_INT < 33) Text(stringResource(R.string.privacy_firewall_unavailable))
         else protection?.let { state ->
             PrivacySwitch(R.string.privacy_guard_enabled, state.launchGuardEnabled, !actionRunning) { enabled ->
-                // A preference-only action is admitted immediately, not queued behind
-                // evidence refresh or a cancellable fragment background operation.
-                PrivacyEnforcementCoordinator.setLaunchGuardEnabled(requireContext(), enabled)
-                protection = protection?.copy(launchGuardEnabled = enabled)
+                // Admit preference-only changes immediately. The setter invalidates evidence;
+                // refresh the memory snapshot without waiting for cancellable background work.
+                val context = requireContext().applicationContext
+                PrivacyEnforcementCoordinator.setLaunchGuardEnabled(context, enabled)
+                protection = PrivacyEnforcementCoordinator.snapshot(context)
                 refresh()
             }
             PrivacySwitch(R.string.privacy_guard_strict, state.strictLaunch, !actionRunning && state.launchGuardEnabled) { enabled ->
-                PrivacyEnforcementCoordinator.setStrictLaunch(requireContext(), enabled)
-                protection = protection?.copy(strictLaunch = enabled)
+                val context = requireContext().applicationContext
+                PrivacyEnforcementCoordinator.setStrictLaunch(context, enabled)
+                protection = PrivacyEnforcementCoordinator.snapshot(context)
                 refresh()
             }
         }
