@@ -311,10 +311,15 @@ class FirewallNetworkTest {
                 assertTrue(receipt.errors.toString(), receipt.errors.isEmpty())
                 assertEquals(1, receipt.verified)
                 assertEquals(0, receipt.pending)
-                assertEquals(true, PerUidFirewall.chainEnabled(context))
-                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
-                assertTrue(target in FreezeFirewall.activeKeys(context))
-                assertEquals("Only the chain is written; unchanged UID rules are read back", before + 1, writes())
+                // Package broadcasts can start another verification immediately after this
+                // receipt. Observe its completed transaction, not temporary evidence invalidation.
+                FirewallUtils.stateLock.withLock {
+                    assertEquals(true, PerUidFirewall.chainEnabled(context))
+                    assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                    assertTrue("Fresh automatic evidence survives completed background work",
+                        target in FreezeFirewall.activeKeys(context))
+                    assertEquals("Only the chain is written; unchanged UID rules are read back", before + 1, writes())
+                }
             } finally {
                 AppManager.changeFrozen(listOf(target), false, mode = HailData.MODE_SHIZUKU_DISABLE)
                 FreezeFirewall.disableExplicitly(context, target)

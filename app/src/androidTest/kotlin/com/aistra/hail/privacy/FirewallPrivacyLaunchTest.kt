@@ -153,6 +153,9 @@ class FirewallPrivacyLaunchTest {
     @Test fun conditionalPoliciesStaySilentEvenWithVerifiedAllNetworkLockdown() = runBlocking {
         fixtureSession {
             enable(network)
+            assertFalse("The disposable fixture starts without an app-owned lockdown operation",
+                PrivacyLockdownStore.hasRecord(context))
+            val identity = requireNotNull(PrivacyAutomationSafety.identity(context, network))
             val cases = listOf(
                 FirewallMode.SMART_FOREGROUND to FirewallTargets.APP_MODE_INHERIT,
                 FirewallMode.SCREEN_LOCK_MODE to FirewallTargets.APP_MODE_INHERIT,
@@ -160,6 +163,18 @@ class FirewallPrivacyLaunchTest {
                 FirewallMode.HYBRID to FirewallTargets.APP_MODE_SCREEN_LOCK
             )
             try {
+                // Activity resumes run the real lockdown recovery path. A coordinator-only
+                // deny is an orphan when there is no requested app ledger, and recovery must
+                // release it. Model an active lockdown after the user explicitly thawed its
+                // app: the freeze override leaves its independent network owner intact.
+                PrivacyLockdownStore.update(context) {
+                    LockdownLedger(requested = true, mode = HailData.MODE_SHIZUKU_DISABLE,
+                        targets = setOf(network), identities = mapOf(network to identity))
+                        .relinquish(setOf(network))
+                }
+                val recovered = PrivacyLockdownController.recover(context)
+                assertTrue("The complete operation survives real recovery: $recovered",
+                    recovered.requested && recovered.pending == 0)
                 for ((mode, appMode) in cases) {
                     prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, mode.name)
                         .putString(FirewallSettings.KEY_APP_MODES, JSONObject().put(network, appMode).toString()).commit()
@@ -172,7 +187,10 @@ class FirewallPrivacyLaunchTest {
                         if (mode == FirewallMode.HYBRID) launchThroughHail(network) else launchNetwork()
                     }
                     assertTrue("$mode/$appMode must never show the blanket protection toast: $messages", messages.isEmpty())
-                    assertEquals("Suppressing feedback must not remove the independent deny", 2,
+                    assertTrue("$mode/$appMode retains the requested lockdown operation",
+                        PrivacyLockdownStore.read(context).requested &&
+                            network in PrivacyEnforcementCoordinator.lockdownKeys(context))
+                    assertEquals("$mode/$appMode: suppressing feedback must not remove the independent deny", 2,
                         PerUidFirewall.readRule(context, uid(network), 9))
                     openHail()
                 }
@@ -186,6 +204,8 @@ class FirewallPrivacyLaunchTest {
             } finally {
                 prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
                     .remove(FirewallSettings.KEY_APP_MODES).commit()
+                val released = PrivacyLockdownController.release(context)
+                assertEquals("Cleanup releases the complete lockdown operation", 0, released.pending)
             }
         }
     }

@@ -40,18 +40,23 @@ class PrivacyNotificationSettingsTest {
     private val privateId = 97401
     private val controlId = 97402
     private val installId = AppMonitorService.APP_INSTALL_NOTIFICATION_ID_BASE + context.packageName.hashCode()
+    private var lastNotificationPost = 0L
 
     @Test fun optInRemovesOnlyIdentifyingAlertsAndNewInstallRetainsGenericControls() = fixture {
-        AppMonitorService.showNewAppNotification(context, context.packageName)
+        postNotification { AppMonitorService.showNewAppNotification(context, context.packageName) }
         await("The original identifying install alert is posted") { active(installId) != null }
         assertTrue(active(installId)!!.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains(context.packageName))
         manager.createNotificationChannel(NotificationChannel(AppMonitorService.CHANNEL_ID_SILENT,
             "Privacy fixture controls", NotificationManager.IMPORTANCE_LOW))
-        manager.notify(testTag, controlId, NotificationCompat.Builder(context, AppMonitorService.CHANNEL_ID_SILENT)
-            .setSmallIcon(FirewallR.drawable.hail_fw_ic_quick_tile).setContentTitle("Service controls").build())
-        manager.notify(testTag, privateId, NotificationCompat.Builder(context, AppMonitorService.CHANNEL_ID_LOUD)
-            .setSmallIcon(FirewallR.drawable.hail_fw_ic_quick_tile).setContentTitle("Private alert")
-            .addExtras(android.os.Bundle().apply { putBoolean(FirewallNotificationPrivacy.EXTRA_DETAILS_HIDDEN, true) }).build())
+        postNotification {
+            manager.notify(testTag, controlId, NotificationCompat.Builder(context, AppMonitorService.CHANNEL_ID_SILENT)
+                .setSmallIcon(FirewallR.drawable.hail_fw_ic_quick_tile).setContentTitle("Service controls").build())
+        }
+        postNotification {
+            manager.notify(testTag, privateId, NotificationCompat.Builder(context, AppMonitorService.CHANNEL_ID_LOUD)
+                .setSmallIcon(FirewallR.drawable.hail_fw_ic_quick_tile).setContentTitle("Private alert")
+                .addExtras(android.os.Bundle().apply { putBoolean(FirewallNotificationPrivacy.EXTRA_DETAILS_HIDDEN, true) }).build())
+        }
         await("Both non-identifying controls are present") { active(controlId, testTag) != null && active(privateId, testTag) != null }
 
         FirewallNotificationPrivacy.setHideAppDetails(context, true)
@@ -59,7 +64,7 @@ class PrivacyNotificationSettingsTest {
         assertNotNull("Service controls must be retained", active(controlId, testTag))
         assertNotNull("Already-private alerts must be retained", active(privateId, testTag))
 
-        AppMonitorService.showNewAppNotification(context, context.packageName)
+        postNotification { AppMonitorService.showNewAppNotification(context, context.packageName) }
         await("The real new-app path posts a private alert") {
             active(installId)?.extras?.getBoolean(FirewallNotificationPrivacy.EXTRA_DETAILS_HIDDEN) == true
         }
@@ -78,10 +83,12 @@ class PrivacyNotificationSettingsTest {
 
         // Backup import writes preferences directly; the registered listener must clear stale alerts too.
         FirewallNotificationPrivacy.setHideAppDetails(context, false)
-        AppMonitorService.showNewAppNotification(context, context.packageName)
+        assertFalse(FirewallNotificationPrivacy.hideAppDetails(context))
+        postNotification { AppMonitorService.showNewAppNotification(context, context.packageName) }
         await("A non-private replacement is posted") {
             active(installId)?.extras?.getBoolean(FirewallNotificationPrivacy.EXTRA_DETAILS_HIDDEN) == false
         }
+        assertTrue(active(installId)!!.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains(context.packageName))
         prefs.edit().putBoolean(FirewallNotificationPrivacy.KEY_HIDE_APP_DETAILS, true).commit()
         await("A restored privacy preference clears identifying alerts") { active(installId) == null }
         assertNotNull(active(controlId, testTag))
@@ -115,6 +122,15 @@ class PrivacyNotificationSettingsTest {
 
     private fun active(id: Int, tag: String? = null): Notification? =
         manager.activeNotifications.firstOrNull { it.id == id && it.tag == tag }?.notification
+
+    private fun postNotification(post: () -> Unit) {
+        // Android drops rapid replacement posts instead of delivering them later. Keep this
+        // fixture's five events below that rate limit; still post and verify each one exactly once.
+        val wait = 1_000L - (SystemClock.elapsedRealtime() - lastNotificationPost)
+        if (wait > 0) SystemClock.sleep(wait)
+        post()
+        lastNotificationPost = SystemClock.elapsedRealtime()
+    }
 
     private fun await(message: String, timeout: Long = 5_000, predicate: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeout

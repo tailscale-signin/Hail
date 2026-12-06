@@ -46,9 +46,8 @@ object FreezeFirewall {
                 try {
                     for (wait in listOf(0L, 250L, 1_000L, 3_000L)) {
                         if (wait > 0) delay(wait)
-                        val targets = FirewallUtils.stateLock.withLock { automaticCleanupTargets(prefs(app)) }
-                        if (targets.isEmpty()) break
-                        val result = reconcile(app, emptySet(), emptySet(), targets)
+                        val result = cleanupAutomatic(app)
+                        if (result.checked == 0) break
                         FirewallDebugSnapshot.recordAutomatic(app, result)
                         if (result.pending == 0 || result.retryable.isEmpty()) break
                         if (!FirewallUtils.checkBackendReady(app, showToast = false)) break
@@ -71,6 +70,30 @@ object FreezeFirewall {
     private fun automaticCleanupTargets(prefs: SharedPreferences): Set<String> =
         FreezeFirewallPolicy.automaticCleanupTargets(automaticEnabled(prefs), owners(prefs), pending(prefs),
             automaticReleases(prefs), releases(prefs))
+
+    /** A queued cleanup wake-up must never become an unknown-state observation of a newer owner. */
+    private suspend fun cleanupAutomatic(context: Context): FreezeFirewallReconcileResult {
+        val result = FirewallUtils.stateLock.withLock {
+            val prefs = prefs(context)
+            // Resolve the debt and finish it in one ownership transaction. A prior Off request
+            // may already be complete, with a fresh freeze acquired after the user re-enabled.
+            val targets = automaticCleanupTargets(prefs)
+            if (targets.isEmpty()) return@withLock FreezeFirewallReconcileResult(0, 0, 0, 0, emptyMap())
+            val errors = if (!prepareBoot(prefs, boot(context))) targets.associateWith {
+                "Could not persist automatic reboot recovery [POLICY_STORE_FAILED]"
+            } else try {
+                releaseAutomaticLocked(context, prefs, targets, mutableMapOf())
+            } catch (cancelled: CancellationException) { throw cancelled
+            } catch (error: Exception) {
+                targets.associateWith { error.message ?: error.javaClass.simpleName }
+            }
+            val remaining = automaticCleanupTargets(prefs).intersect(targets)
+            FreezeFirewallReconcileResult(targets.size, 0, remaining.size,
+                (targets - remaining).size, errors)
+        }
+        if (result.released > 0) FirewallUtils.notifyProfileSurfaces(context)
+        return result
+    }
 
     /** The setting request survives screens that stop waiting for its durable acceptance. */
     fun requestAutomaticEnabled(context: Context, enabled: Boolean): Deferred<Boolean> {
