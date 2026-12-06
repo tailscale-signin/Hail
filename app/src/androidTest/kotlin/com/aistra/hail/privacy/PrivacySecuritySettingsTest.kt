@@ -84,7 +84,7 @@ class PrivacySecuritySettingsTest {
     private fun mainTaskExcluded(activity: MainActivity): Boolean {
         val tasks = (activity.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).appTasks
         @Suppress("DEPRECATION")
-        val task = tasks.single { it.taskInfo.id == activity.taskId }.taskInfo
+        val task = tasks.mapNotNull { it.taskInfo }.single { it.id == activity.taskId }
         return task.baseIntent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS != 0
     }
 

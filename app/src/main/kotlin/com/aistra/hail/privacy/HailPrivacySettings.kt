@@ -44,7 +44,7 @@ object HailPrivacySettings {
         } catch (_: RuntimeException) { return }
         for (task in tasks) {
             try {
-                val root = task.taskInfo.baseIntent.component ?: continue
+                val root = task.taskInfo?.baseIntent?.component ?: continue
                 if (HailPrivacyPolicy.managesRecentsTask(root.packageName, root.className, context.packageName)) {
                     task.setExcludeFromRecents(exclude)
                 }
