@@ -13,6 +13,7 @@ expected = {
     ("FirewallPrivacyLaunchTest", "releasingLockdownPreservesMeteredOnlyManualRule"),
     ("FirewallPrivacyLaunchTest", "originalUidFenceRejectsDenyVerificationAndReleaseWithoutChangingTraffic"),
     ("PrivacyShieldIntegrationTest", "refreezePreferencesSurviveRecreation"),
+    ("PrivacyShieldIntegrationTest", "failedLockdownRequestLeavesSwitchReadyToRetry"),
     ("PrivacySecuritySettingsTest", "savedUnlockRequirementFailsClosedWhenAndroidCannotSupplyLockState"),
     ("PrivacySecuritySettingsTest", "recentsPreferenceChangesTheExistingMainTaskAndSurvivesRecreation"),
     ("PrivacySecuritySettingsTest", "privacySettingsRoundTripWithoutDeviceStateOrAuthenticationReceipts"),

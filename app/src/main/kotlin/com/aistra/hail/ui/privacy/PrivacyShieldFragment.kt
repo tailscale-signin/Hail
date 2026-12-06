@@ -31,6 +31,9 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.PreferenceManager
 import com.aistra.hail.HailApp
 import com.aistra.hail.R
@@ -48,6 +51,10 @@ import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.DiagnosticPrivacy
 import com.aistra.hail.utils.HShortcuts
 import com.aistra.hail.utils.HUI
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import me.zhanghai.compose.preference.ProvidePreferenceLocals
 import me.zhanghai.compose.preference.SwitchPreference
 import me.zhanghai.compose.preference.preference
@@ -56,6 +63,9 @@ import me.zhanghai.compose.preference.preferenceCategory
 /** Saved privacy preferences only. Opening this screen never checks or reapplies protection. */
 class PrivacyShieldFragment : MainFragment() {
     private var preferences by mutableStateOf(PrivacyPreferences())
+    private var lockdownRequested by mutableStateOf(PrivacyRuntime.state.value.lockdownRequested)
+    private var lockdownBusy by mutableStateOf(PrivacyRuntime.state.value.busy)
+    private var lockdownRequestPending by mutableStateOf(false)
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View {
         readPreferences()
@@ -68,6 +78,19 @@ class PrivacyShieldFragment : MainFragment() {
                         ProvidePreferenceLocals { PrivacyScreen() }
                     }
                 }
+            }
+        }
+    }
+
+    override fun onViewCreated(view: View, state: Bundle?) {
+        super.onViewCreated(view, state)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                PrivacyRuntime.state.map { it.lockdownRequested to it.busy }.distinctUntilChanged()
+                    .collect { (requested, busy) ->
+                        lockdownRequested = requested
+                        lockdownBusy = busy
+                    }
             }
         }
     }
@@ -118,6 +141,30 @@ class PrivacyShieldFragment : MainFragment() {
             }
             PreferenceManager.getDefaultSharedPreferences(context).edit()
                 .putBoolean(HailData.BIOMETRIC_LOGIN, enabled).apply()
+        }
+    }
+
+    private fun requestLockdown(enabled: Boolean) {
+        if (lockdownBusy || lockdownRequestPending) return
+        lockdownRequestPending = true
+        val operation = try {
+            PrivacyRuntime.requestLockdownChange(requireContext().applicationContext, enabled)
+        } catch (_: RuntimeException) {
+            lockdownRequestPending = false
+            HUI.showToast(R.string.privacy_lockdown_change_failed)
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                // Cancelling this lifecycle waiter does not cancel the application-owned operation.
+                operation.join()
+                val completed = PrivacyRuntime.state.value
+                lockdownRequested = completed.lockdownRequested
+                lockdownBusy = completed.busy
+                if (completed.lockdownRequested != enabled) HUI.showToast(R.string.privacy_lockdown_change_failed)
+            } finally {
+                lockdownRequestPending = false
+            }
         }
     }
 
@@ -175,6 +222,9 @@ class PrivacyShieldFragment : MainFragment() {
                     current.automation.delaySeconds, current.automation.delaySeconds)) },
                 enabled = foregroundSupported && current.automation.refreezeOnLeave,
                 onClick = { editDelay = true })
+            privacySwitch(R.string.privacy_lockdown_enabled, R.string.privacy_lockdown_summary,
+                lockdownRequested, enabled = !lockdownBusy && !lockdownRequestPending && (firewallSupported || lockdownRequested),
+                change = ::requestLockdown)
             privacySwitch(R.string.privacy_lockdown_screen_off,
                 if (firewallSupported) R.string.privacy_lockdown_screen_off_summary else R.string.privacy_firewall_requirement,
                 current.automation.lockdownOnScreenOff,

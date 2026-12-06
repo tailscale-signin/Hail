@@ -1,8 +1,7 @@
 # Privacy settings
 
 The Privacy tab contains settings for Hail's own interface, launches, automation,
-notifications and diagnostic data. Its four groups are **Access**, **Automatic
-protection**, **Notifications** and **Diagnostics**. There are no audit cards,
+notifications and diagnostic data. Its four groups are **Access**, **Protection**, **Notifications** and **Diagnostics**. There are no audit cards,
 verification counters, refresh/recheck buttons, quick actions, profile information
 or links to Android settings. Opening the tab reads saved configuration without
 requesting a privacy audit or enforcement readback.
@@ -25,6 +24,7 @@ Defaults apply when no saved preference exists. Upgrades retain saved choices.
 | Stop unprotected launches | Refuse a Hail launch when required network protection cannot be verified. Applies while launch protection is enabled. | On |
 | Refreeze apps after use | Observe departures from managed apps, wait the delay, then recheck foreground and safety exclusions before freezing. | Off |
 | Refreeze delay | Configure a delay from 1 to 300 seconds. | 10 seconds |
+| Privacy lockdown | Request or release the existing owned freeze/network operation. The switch shows requested policy, not verification; release preserves independently owned protection. | Off |
 | Lockdown on screen off | Activate the existing owned network-block/freeze operation on screen-off, subject to foreground and safety checks. Screen-on does not release an active lockdown. | Off |
 | Restore manual firewall | Restore existing requested manual protection after reboot or backend reconnection with Shizuku/root. Explicit Off stays off. | Off |
 | Firewall launch toast | Show the exact `Firewall enabled` message only for verified unconditional all-network blocking. Conditional and metered-only policies stay silent. | On |
@@ -64,10 +64,13 @@ Shizuku, root or wireless-debugging backend. Refreeze observation requires Andro
 or later and a supported foreground observer. Unsupported controls have short static
 requirements. Existing saved automation can still be disabled on older versions.
 
-Lockdown remains available through its existing Quick Settings tile and launcher
-widget. Privacy configures its optional screen-off trigger without activation,
-release or widget-placement actions. Disabling that trigger prevents future automatic
-activation; it does not release existing lockdown. The tile/widget can release it.
+The Privacy lockdown switch requests or releases lockdown directly. Its existing
+Quick Settings tile and launcher widget control the same saved request. Privacy also
+configures the separate screen-off trigger. Disabling that trigger prevents future
+automatic activation; it does not release existing lockdown. Turn off the Privacy
+lockdown switch to release the current request. An existing request can be turned
+off even when enabling new protection is unavailable. Offline cleanup remains
+recorded for recovery; the switch does not claim that pending changes have completed.
 Lockdown snapshots eligible Hail-managed apps, records ownership before changes,
 attempts network denial first, then uses the existing freeze working mode. Network
 failure can leave partial freeze-only protection. Release undoes only lockdown-owned

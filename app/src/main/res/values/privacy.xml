@@ -3,7 +3,7 @@
     <string name="title_privacy">Privacy</string>
     <string name="privacy_shield_title">Privacy</string>
     <string name="privacy_access_title">Access</string>
-    <string name="privacy_automation_title">Automatic protection</string>
+    <string name="privacy_automation_title">Protection</string>
     <string name="privacy_notifications_title">Notifications</string>
     <string name="privacy_diagnostics_title">Diagnostics</string>
     <string name="privacy_lock_hail">Lock Hail</string>
@@ -30,6 +30,9 @@
         <item quantity="one">%1$d second</item>
         <item quantity="other">%1$d seconds</item>
     </plurals>
+    <string name="privacy_lockdown_enabled">Privacy lockdown</string>
+    <string name="privacy_lockdown_summary">Request freezing and network blocking for eligible apps. Release may wait for the backend to reconnect.</string>
+    <string name="privacy_lockdown_change_failed">Couldn’t change lockdown. Check your selected apps and backend.</string>
     <string name="privacy_lockdown_screen_off">Lockdown on screen off</string>
     <string name="privacy_lockdown_screen_off_summary">Block network access and freeze eligible managed apps when the screen turns off.</string>
     <string name="privacy_restore_enabled">Restore manual firewall</string>

@@ -26,11 +26,14 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import com.aistra.hail.R
+import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
+import com.aistra.hail.ui.captureResultToastTextElements
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.ui.privacy.PrivacyShieldFragment
 import com.google.android.material.navigation.NavigationBarView
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -65,7 +68,7 @@ class PrivacyShieldIntegrationTest {
                 R.string.privacy_hide_recents, R.string.privacy_recent_shortcuts,
                 R.string.privacy_guard_enabled, R.string.privacy_guard_strict,
                 R.string.privacy_refreeze_enabled, R.string.privacy_refreeze_delay,
-                R.string.privacy_lockdown_screen_off, R.string.privacy_restore_enabled,
+                R.string.privacy_lockdown_enabled, R.string.privacy_lockdown_screen_off, R.string.privacy_restore_enabled,
                 R.string.privacy_firewall_launch_toast, R.string.privacy_hide_notification_details,
                 R.string.privacy_record_diagnostics, R.string.privacy_diagnostics_enabled
             )
@@ -131,6 +134,49 @@ class PrivacyShieldIntegrationTest {
             }
         } finally {
             PrivacyEnforcementCoordinator.setLaunchGuardEnabled(context, original)
+        }
+    }
+
+    @Test fun failedLockdownRequestLeavesSwitchReadyToRetry() = withUnlockedHail {
+        val original = PrivacyLockdownStore.read(context)
+        assertFalse("The disposable fixture starts without requested lockdown", original.requested)
+        assertTrue("The fixture has no lockdown changes to undo", original.releaseRecovery.isEmpty())
+        assertTrue(PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty())
+        val savedSelection = mutableListOf<AppInfo>()
+        instrumentation.runOnMainSync {
+            savedSelection.addAll(HailData.checkedList)
+            HailData.checkedList.clear()
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                hostItem(R.id.nav_privacy).click()
+                scrollTo(By.textContains(context.getString(R.string.privacy_lockdown_enabled)))
+                if (Build.VERSION.SDK_INT < 33) {
+                    assertTrue(switchMatches(R.string.privacy_lockdown_enabled, checked = false, enabled = false))
+                    return@use
+                }
+                val feedback = captureResultToastTextElements(instrumentation, context.packageName) {
+                    clickSwitch(R.string.privacy_lockdown_enabled, checkedBeforeClick = false)
+                }
+                assertTrue("An empty selection reports the failed user request",
+                    feedback.flatten().contains(context.getString(R.string.privacy_lockdown_change_failed)))
+                waitFor("A failed request leaves lockdown off and ready for another attempt") {
+                    !PrivacyRuntime.state.value.lockdownRequested && !PrivacyRuntime.state.value.busy &&
+                        switchMatches(R.string.privacy_lockdown_enabled, checked = false, enabled = true)
+                }
+                assertTrue("The failed request must not acquire network rules",
+                    PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty())
+            }
+        } finally {
+            // Supersede and finish any queued request before restoring real managed apps.
+            try {
+                runBlocking { PrivacyRuntime.requestLockdownChange(context, false).join() }
+            } finally {
+                instrumentation.runOnMainSync {
+                    HailData.checkedList.clear()
+                    HailData.checkedList.addAll(savedSelection)
+                }
+            }
         }
     }
 
