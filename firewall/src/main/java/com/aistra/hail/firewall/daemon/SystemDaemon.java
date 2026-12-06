@@ -72,6 +72,7 @@ public class SystemDaemon {
     private static final String FW_CHAIN_GET_COMMAND = "fw-chain-get";
     private static final String FG_TASK_COMMAND = "fg-task";
     private static final String FG_WATCH_COMMAND = "fg-watch";
+    private static final String FG_OBSERVE_COMMAND = "fg-observe";
     private static final long FG_DEBOUNCE_MS = 150;
     private static final long FG_HEARTBEAT_MS = 3000;
     private static final String FG_KEEPALIVE = ".";
@@ -131,15 +132,16 @@ public class SystemDaemon {
             runUidRuleServer();
             return;
         }
-        if (args != null && args.length == 1 && FG_WATCH_COMMAND.equals(args[0])) {
+        if (args != null && args.length == 1 &&
+                (FG_WATCH_COMMAND.equals(args[0]) || FG_OBSERVE_COMMAND.equals(args[0]))) {
             final PrintWriter stdout = new PrintWriter(new BufferedWriter(new OutputStreamWriter(System.out)), true);
-            watchForegroundTask(new ForegroundEmitter() {
+            streamForegroundTask(new ForegroundEmitter() {
                 @Override
                 public boolean emit(String value) {
                     stdout.println(value);
                     return !stdout.checkError();
                 }
-            });
+            }, !FG_OBSERVE_COMMAND.equals(args[0]));
             return;
         }
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -344,15 +346,38 @@ public class SystemDaemon {
                 result = resolvePackageCommand(command.trim().substring(FW_PACKAGE_COMMAND.length() + 1));
             } else if (command.trim().equals(FW_CHAIN_GET_COMMAND)) {
                 result = firewallChainState();
-            } else if (command.trim().equalsIgnoreCase(FG_WATCH_COMMAND)) {
+            } else if (command.trim().equalsIgnoreCase(FG_WATCH_COMMAND) ||
+                    command.trim().equalsIgnoreCase(FG_OBSERVE_COMMAND)) {
                 final PrintWriter sink = writer;
-                watchForegroundTask(new ForegroundEmitter() {
+                final boolean observeOnly = command.trim().equalsIgnoreCase(FG_OBSERVE_COMMAND);
+                final Thread streamingThread = Thread.currentThread();
+                final java.util.concurrent.atomic.AtomicBoolean observing =
+                        new java.util.concurrent.atomic.AtomicBoolean(observeOnly);
+                if (observeOnly) {
+                    // Event-only observers have no heartbeat writes to detect disconnects.
+                    // EOF on the existing socket cancels the listener without a polling timer.
+                    Thread disconnect = new Thread(() -> {
+                        try { while (reader.read() != -1) {} }
+                        catch (java.io.IOException ignored) {}
+                        finally { if (observing.compareAndSet(true, false)) streamingThread.interrupt(); }
+                    }, "foreground-observer-disconnect");
+                    disconnect.setDaemon(true);
+                    disconnect.start();
+                }
+                try { streamForegroundTask(new ForegroundEmitter() {
                     @Override
                     public boolean emit(String value) {
                         sink.println(value);
                         return !sink.checkError();
                     }
-                });
+                }, !observeOnly); }
+                finally {
+                    observing.set(false);
+                    if (observeOnly) {
+                        try { socket.close(); } catch (java.io.IOException ignored) {}
+                        Thread.interrupted();
+                    }
+                }
                 return;
             } else if (command.trim().equalsIgnoreCase(FG_TASK_COMMAND)) {
                 result = foregroundTask();
@@ -1859,6 +1884,15 @@ public class SystemDaemon {
     }
 
     public static void watchForegroundTask(ForegroundEmitter emitter, boolean keepalive) {
+        streamForegroundTask(emitter, true);
+    }
+
+    /** Read only after task-stack events. No heartbeat, package scan or usage history. */
+    public static void observeForegroundTask(ForegroundEmitter emitter) {
+        streamForegroundTask(emitter, false);
+    }
+
+    private static void streamForegroundTask(ForegroundEmitter emitter, boolean heartbeat) {
         final Object lock = new Object();
         final boolean[] dirty = { true };
         Binder listener = new Binder() {
@@ -1885,9 +1919,10 @@ public class SystemDaemon {
         try {
         while (true) {
             synchronized (lock) {
-                if (!dirty[0]) {
+                while (!dirty[0]) {
                     try {
-                        lock.wait(FG_HEARTBEAT_MS);
+                        lock.wait(heartbeat ? FG_HEARTBEAT_MS : 0L);
+                        if (heartbeat) break;
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return;
@@ -1910,10 +1945,15 @@ public class SystemDaemon {
                 return;
             }
             // Unknown/no-visible-task must revoke a foreground exemption too.
-            if (current.startsWith("Error")) { emitter.emit(current); last = null; continue; }
+            if (current.startsWith("Error")) {
+                if (!emitter.emit(current)) return;
+                last = null;
+                continue;
+            }
             // A heartbeat carries the newly observed task, allowing the app to renew a
             // lease without a second periodic foreground query. The rule helper still
             // verifies the expected task immediately before and after granting access.
+            if (!heartbeat && current.equals(last)) continue;
             last = current;
             boolean alive = emitter.emit(current);
             if (!alive) {

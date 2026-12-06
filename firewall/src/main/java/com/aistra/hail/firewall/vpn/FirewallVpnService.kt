@@ -21,6 +21,7 @@ import com.aistra.hail.firewall.utils.ManualFirewallState
 class FirewallVpnService : VpnService() {
 
     private var tun: ParcelFileDescriptor? = null
+    @Volatile private var enforcedPackages: Set<String> = emptySet()
 
     @Volatile
     private var network = true to true
@@ -71,16 +72,18 @@ class FirewallVpnService : VpnService() {
         )
         if (targets.isNotEmpty()) builder.addRoute("0.0.0.0", 0).addRoute("::", 0)
         val added = targets.ifEmpty { blocked.take(1).map { packageName } }
-            .count { runCatching { builder.addAllowedApplication(it) }.isSuccess }
-        val next = if (added == 0) null else runCatching { builder.establish() }.getOrNull() ?: return false
+            .filter { runCatching { builder.addAllowedApplication(it) }.isSuccess }
+        val next = if (added.isEmpty()) null else runCatching { builder.establish() }.getOrNull() ?: return false
         runCatching { tun?.close() }
         tun = next
+        enforcedPackages = if (next != null) added.toSet().intersect(targets.toSet()) else emptySet()
         keepAlive(next != null)
         return true
     }
 
     @Synchronized
     private fun close() {
+        enforcedPackages = emptySet()
         runCatching { tun?.close() }
         tun = null
         keepAlive(false)
@@ -99,6 +102,9 @@ class FirewallVpnService : VpnService() {
         @Volatile
         private var instance: FirewallVpnService? = null
         private var keys: MutableSet<String>? = null
+
+        /** Live established tunnel membership, not saved selection or an in-flight bind request. */
+        fun isCurrentlyBlocking(key: String): Boolean = instance?.enforcedPackages?.contains(key) == true
 
         private val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit

@@ -77,7 +77,15 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
     override fun setFirewallChainEnabled(enabled: Boolean): String = privileged { SystemDaemon.setChainEnabled(enabled) }
 
     override fun startForegroundWatch(listener: IShizuWallForegroundListener?) = privileged {
-        if (listener == null) return@privileged
+        startWatch(listener, observeOnly = false)
+    }
+
+    override fun startForegroundObserver(listener: IShizuWallForegroundListener?) = privileged {
+        startWatch(listener, observeOnly = true)
+    }
+
+    private fun startWatch(listener: IShizuWallForegroundListener?, observeOnly: Boolean) {
+        if (listener == null) return
         stopWatch()
         val binder = listener.asBinder()
         val death = IBinder.DeathRecipient {
@@ -88,8 +96,8 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
         watchBinder = binder
         watchDeath = death
         val thread = Thread {
-            SystemDaemon.watchForegroundTask({ value ->
-                if (Thread.currentThread() != watchThread) return@watchForegroundTask false
+            val emitter = SystemDaemon.ForegroundEmitter { value ->
+                if (Thread.currentThread() != watchThread) return@ForegroundEmitter false
                 try {
                     listener.onForegroundTask(value)
                     true
@@ -97,7 +105,9 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
                     Log.w(TAG, "Foreground listener is gone", t)
                     false
                 }
-            }, false)
+            }
+            if (observeOnly) SystemDaemon.observeForegroundTask(emitter)
+            else SystemDaemon.watchForegroundTask(emitter, false)
         }
         thread.isDaemon = true
         watchThread = thread

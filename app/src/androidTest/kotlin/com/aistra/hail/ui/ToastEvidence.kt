@@ -9,8 +9,20 @@ internal fun captureResultToasts(
     instrumentation: Instrumentation,
     packageName: String,
     action: () -> Unit
-): List<String> {
-    val messages = mutableListOf<String>()
+): List<String> = captureResultToastTextElements(instrumentation, packageName, action)
+    .map { it.joinToString("\n") }
+
+/**
+ * Retain event and text-element boundaries. Android's SystemUI toast includes the app
+ * icon's accessibility label as a separate element; it is not part of the message.
+ * Do not strip labels or collapse events: exact-message and duplicate checks need both.
+ */
+internal fun captureResultToastTextElements(
+    instrumentation: Instrumentation,
+    packageName: String,
+    action: () -> Unit
+): List<List<String>> {
+    val messages = mutableListOf<List<String>>()
     var completed = false
     try {
         instrumentation.uiAutomation.executeAndWaitForEvent({
@@ -20,7 +32,7 @@ internal fun captureResultToasts(
             if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
                 event.className?.toString() == "android.widget.Toast" &&
                 event.packageName?.toString() == packageName) {
-                messages += event.text.joinToString("\n")
+                messages += event.text.map { it.toString() }
             }
             // Keep collecting after the first toast. A duplicate can be queued behind it.
             false

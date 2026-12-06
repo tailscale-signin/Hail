@@ -388,6 +388,4 @@ object HShizuku {
     suspend fun reinstallApp(packageName: String): Boolean =
         ShizukuCommandClient.execute(PackageCommands.reinstall(packageName, HPackages.myUserId)).exitCode == 0
 
-    suspend fun execute(command: String): Pair<Int, String?> =
-        ShizukuCommandClient.execute(listOf("/system/bin/sh", "-c", command)).asPair()
 }

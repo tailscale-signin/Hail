@@ -20,4 +20,5 @@ interface IShizuWallUserService {
     String[] setUidFirewallRulesChecked(in int[] chains, in int[] uids, in int[] expected, in int[] rules) = 14;
     String getFirewallCapabilities() = 15;
     String getFirewallVerificationMetrics() = 16;
+    void startForegroundObserver(IShizuWallForegroundListener listener) = 17;
 }

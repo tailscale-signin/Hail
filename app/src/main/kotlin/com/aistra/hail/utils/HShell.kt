@@ -1,7 +1,5 @@
 package com.aistra.hail.utils
 
-import android.os.Build
-import androidx.annotation.RequiresApi
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import com.aistra.hail.app.HailData
@@ -15,14 +13,6 @@ import java.io.File
 object HShell {
     private val userArg: String
         get() = "--user ${HPackages.myUserId}"
-
-    fun execute(command: String, root: Boolean): Pair<Int, String?> = runCatching {
-        ProcessBuilder(if (root) "su" else "sh").redirectErrorStream(true).start().run {
-            outputStream.use { it.write(command.toByteArray()) }
-            val output = inputStream.bufferedReader().use { it.readText() }
-            waitFor() to output
-        }
-    }.getOrElse { 1 to it.stackTraceToString() }
 
     private fun execSU(command: String, isCancelled: () -> Boolean = { false }): Pair<Int, String?> = try {
         val result = BoundedCommandRunner().execute(listOf("su", "-c", command),
@@ -169,11 +159,8 @@ object HShell {
 
     fun reinstallApp(packageName: String) = execSU("pm install-existing $userArg $packageName").first == 0
 
-    @RequiresApi(Build.VERSION_CODES.P)
-    fun setAppRestricted(packageName: String, restricted: Boolean) = execSU(
-        "appops set $userArg $packageName RUN_ANY_IN_BACKGROUND ${if (restricted) "ignore" else "allow"}"
+    /** The optional existing root freeze mode can authorize Hail itself only. */
+    fun grantSelfFreezePermission() = execSU(
+        "pm grant $userArg ${app.packageName} android.permission.CHANGE_COMPONENT_ENABLED_STATE"
     ).first == 0
-
-    fun grantPermission(packageName: String, permission: String) =
-        execSU("pm grant $userArg $packageName $permission").first == 0
 }

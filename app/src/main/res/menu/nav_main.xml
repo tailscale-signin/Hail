@@ -17,7 +17,7 @@
         android:icon="@drawable/ic_settings_selector"
         android:title="@string/title_settings" />
     <item
-        android:id="@+id/nav_about"
-        android:icon="@drawable/ic_info_selector"
-        android:title="@string/title_about" />
+        android:id="@+id/nav_privacy"
+        android:icon="@drawable/ic_privacy_shield"
+        android:title="@string/title_privacy" />
 </menu>

@@ -3,15 +3,16 @@ package com.aistra.hail.firewall.shizuku
 /** The service identity is a protocol revision, not an app release number. */
 internal object HelperMigrationPolicy {
     const val LEGACY_VERSION = 4607
-    const val CURRENT_VERSION = 4711
+    const val CURRENT_VERSION = 4712
 
     // API 12 only reports zero for a live service. Unknown/newer versions must
     // never be removed by guessing their version or ownership.
     fun mayReplace(observedVersion: Int, recoveryPending: Boolean, previouslyExposed: Boolean): Boolean =
-        observedVersion in setOf(LEGACY_VERSION, 4708, 4709, 4710) && !recoveryPending && !previouslyExposed
+        observedVersion in setOf(LEGACY_VERSION, 4708, 4709, 4710, 4711) && !recoveryPending && !previouslyExposed
 
-    fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, 4710, CURRENT_VERSION)
-    fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion in setOf(4710, CURRENT_VERSION)
+    fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, 4710, 4711, CURRENT_VERSION)
+    fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion in setOf(4710, 4711, CURRENT_VERSION)
+    fun supportsForegroundObserver(observedVersion: Int?): Boolean = observedVersion == CURRENT_VERSION
 
     /** An older live helper is retained until its ownership and leases are safely recovered. */
     fun describeUidReply(observedVersion: Int?, uid: Int, reply: String): String {

@@ -16,6 +16,7 @@ import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.services.FirewallControlService
+import com.aistra.hail.firewall.services.ForegroundDetectionService
 import com.aistra.hail.firewall.utils.FirewallControlRequests
 import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FirewallReconciler
@@ -27,6 +28,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
+import com.aistra.hail.firewall.privacy.FirewallPrivacy
+import com.aistra.hail.firewall.utils.AppIds
+import com.aistra.hail.firewall.utils.AppKey
 
 /** Hosts the firewall without replacing Hail's Application, theme, or freeze lifecycle. */
 object FirewallRuntime {
@@ -53,7 +57,10 @@ object FirewallRuntime {
         if (!prefs.contains(MainActivity.KEY_AUTO_CHECK_UPDATES)) {
             prefs.edit().putBoolean(MainActivity.KEY_AUTO_CHECK_UPDATES, false).apply()
         }
-        if (WorkingMode.of(app) == WorkingMode.VPN && ManualFirewallState.intent(prefs) &&
+        val boot = Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val sameBoot = boot >= 0 && prefs.getInt(ManualFirewallState.KEY_BOOT, -2) == boot
+        if (WorkingMode.of(app) == WorkingMode.VPN &&
+            (sameBoot || ManualFirewallState.autoStartAllowed(app, prefs)) && ManualFirewallState.intent(prefs) &&
             FirewallUtils.loadFirewallEnabled(prefs)) {
             runCatching { FirewallVpnService.apply(app) {} }
                 .onFailure { Log.w("HailFirewall", "Could not resume the VPN firewall", it) }
@@ -62,7 +69,11 @@ object FirewallRuntime {
             override fun onActivityStarted(activity: Activity) { startedActivities++ }
             override fun onActivityStopped(activity: Activity) { startedActivities = (startedActivities - 1).coerceAtLeast(0) }
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
-            override fun onActivityResumed(activity: Activity) { FirewallReconciler.request(app) }
+            override fun onActivityResumed(activity: Activity) {
+                FirewallReconciler.request(app)
+                FirewallPrivacy.onForegroundTask(app, AppKey.of(app.applicationInfo.uid / AppIds.PER_USER_RANGE, app.packageName))
+                ForegroundDetectionService.sync(app)
+            }
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
@@ -82,7 +93,10 @@ object FirewallRuntime {
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         scope.launch {
             FirewallShizukuConnection.states().collect { state ->
-                if (state.ready) runCatching { enableIfRequested(app) }
+                if (state.ready) runCatching {
+                    enableIfRequested(app)
+                    ForegroundDetectionService.sync(app)
+                }
                     .onFailure { Log.w("HailFirewall", "Shizuku restart check failed", it) }
             }
         }

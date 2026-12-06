@@ -1,7 +1,6 @@
 package com.aistra.hail.utils
 
 import android.app.ActivityManager
-import android.app.AppOpsManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
@@ -166,22 +165,4 @@ object HPackages {
         return actual == newState
     }
 
-    @RequiresApi(Build.VERSION_CODES.P)
-    fun setAppRestricted(packageName: String, restricted: Boolean): Boolean = runCatching {
-        app.getSystemService<AppOpsManager>()!!.let {
-            HiddenApiBypass.invoke(
-                it::class.java,
-                it,
-                "setMode",
-                "android:run_any_in_background",
-                packageUid(packageName),
-                packageName,
-                if (restricted) AppOpsManager.MODE_IGNORED else AppOpsManager.MODE_ALLOWED
-            )
-        }
-        true
-    }.getOrElse {
-        HLog.e(it)
-        false
-    }
 }

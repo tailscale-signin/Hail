@@ -11,6 +11,10 @@ fixture_dir="$(mktemp -d)"
 finish_device_suite() {
     local status=$?
     trap - EXIT
+    if [[ -n ${report:-} ]]; then
+        timeout 10s adb pull /sdcard/Android/data/com.aistra.hail.debug/files/verification-privacy \
+            "$report/privacy-ui-evidence" >/dev/null 2>&1 || true
+    fi
     if [[ $status != 0 && -n ${report:-} ]]; then
         if declare -F capture_runner_state >/dev/null; then
             capture_runner_state runner-final-failure || true
@@ -76,6 +80,8 @@ test -n "$shizuku_dir"
 adb shell "$shizuku_dir/lib/x86_64/libshizuku.so"
 classes=com.aistra.hail.app.DeviceFreezeTest,com.aistra.hail.ui.settings.BackupSettingsTest,com.aistra.hail.ui.settings.BulkShortcutLauncherTest,com.aistra.hail.ui.apps.SystemAppsTest,com.aistra.hail.ui.apps.AppRiskPresentationTest,com.aistra.hail.ui.FreezeFeedbackTest,com.aistra.hail.ui.home.HomeActionBusyTest,com.aistra.hail.ui.settings.DebugLogTest,com.aistra.hail.ui.settings.IndividualShortcutBatchTest,com.aistra.hail.utils.AppIconFilterTest,com.aistra.hail.utils.ShortcutIconProviderTest,com.aistra.hail.utils.ShortcutPinStagingTest,com.aistra.hail.utils.ShizukuCompatibilityTest,com.aistra.hail.utils.ShizukuCommandServiceTest,com.aistra.hail.utils.DisabledNetworkTest,com.aistra.hail.utils.FirewallNetworkTest,com.aistra.hail.ui.firewall.FirewallTabTest,com.aistra.hail.ui.firewall.FirewallWidgetEntryTest
 classes+=,com.aistra.hail.ui.apps.RowPayloadTest,com.aistra.hail.utils.IconPackDecodingTest,com.aistra.hail.ui.firewall.FirewallTileEntryTest
+classes+=,com.aistra.hail.privacy.PrivacyPermissionBoundaryTest,com.aistra.hail.privacy.PrivacyShieldIntegrationTest
+classes+=,com.aistra.hail.privacy.FirewallPrivacyLaunchTest
 # Have the complete APK on the device before instrumentation starts. Keep Android's startup diagnostics on failure.
 capture_runner_state() {
     local prefix="$1"

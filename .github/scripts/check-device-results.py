@@ -6,6 +6,17 @@ import sys
 import xml.etree.ElementTree as ET
 
 expected = {
+    ("FirewallPrivacyLaunchTest", "externalLaunchShowsOneExactToastWithoutIdlePolling"),
+    ("FirewallPrivacyLaunchTest", "hailShortcutThawPreservesManualProtectionAndNotifiesAgain"),
+    ("FirewallPrivacyLaunchTest", "optOutAndStaleKernelRulesSuppressProtectionToasts"),
+    ("PrivacyPermissionBoundaryTest", "installedManifestDoesNotRequestPermissionMutationAuthority"),
+    ("PrivacyPermissionBoundaryTest", "legacyTerminalAndGenericGrantCannotBeCalled"),
+    ("PrivacyPermissionBoundaryTest", "exportedApiRejectsPermissionAndShellActions"),
+    ("PrivacyShieldIntegrationTest", "privacyTabContainsTheLiveAuditorAndPreservesSearchAfterRecreation"),
+    ("PrivacyShieldIntegrationTest", "aboutRemainsReachableUnderSettingsAndUpReturnsToSettings"),
+    ("PrivacyShieldIntegrationTest", "liveAuditIncludesHailsOwnCapabilitiesWithoutInferringUsageGrant"),
+    ("PrivacyShieldIntegrationTest", "unavailableServicesRemainUnknownAndAreReportedInTheSnapshot"),
+    ("PrivacyShieldIntegrationTest", "settingsReviewsResolveOnlySystemActivitiesAndDoNotChangeAccess"),
     ("FirewallTabTest", "appearanceOverridesOnlyRebuildTheFirewallView"),
     ("FirewallTabTest", "sharedShizukuConnectionIsVisibleWhenBackendIsLocked"),
     ("FirewallTabTest", "firewallTabShowsInstalledAppsInsideHailAndSurvivesRecreation"),

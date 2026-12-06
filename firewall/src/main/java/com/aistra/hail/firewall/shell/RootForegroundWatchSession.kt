@@ -13,7 +13,7 @@ object RootForegroundWatchSession {
     private val sessionLock = Any()
     private var session: Session? = null
 
-    fun start(dexPath: String, owner: Any, onLine: (String) -> Unit): Boolean = synchronized(sessionLock) {
+    fun start(dexPath: String, owner: Any, observeOnly: Boolean = false, onLine: (String) -> Unit): Boolean = synchronized(sessionLock) {
         stopLocked()
         var created: Session? = null
         try {
@@ -22,9 +22,10 @@ object RootForegroundWatchSession {
             created = current
             session = current
             BufferedWriter(OutputStreamWriter(started.outputStream)).apply {
+                val command = if (observeOnly) "fg-observe" else WATCH_COMMAND
                 write(
                     "CLASSPATH=$dexPath exec app_process / " +
-                        "com.aistra.hail.firewall.daemon.SystemDaemon $WATCH_COMMAND\n"
+                        "com.aistra.hail.firewall.daemon.SystemDaemon $command\n"
                 )
                 flush()
             }
