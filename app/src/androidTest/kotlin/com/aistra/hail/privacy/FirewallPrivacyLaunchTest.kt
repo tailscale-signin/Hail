@@ -204,8 +204,14 @@ class FirewallPrivacyLaunchTest {
             } finally {
                 prefs.edit().putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
                     .remove(FirewallSettings.KEY_APP_MODES).commit()
-                val released = PrivacyLockdownController.release(context)
-                assertEquals("Cleanup releases the complete lockdown operation", 0, released.pending)
+                // Resume recovery also updates the application runtime; release through the
+                // same owner so its in-memory requested state cannot leak into another test.
+                PrivacyRuntime.requestLockdownChange(context, false).join()
+                assertFalse("Cleanup removes the complete lockdown record", PrivacyLockdownStore.hasRecord(context))
+                assertTrue("Cleanup releases the independent network owner",
+                    PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty())
+                assertFalse("Cleanup resets application-owned lockdown state", PrivacyRuntime.state.value.lockdownRequested)
+                assertEquals("Cleanup leaves no pending lockdown work", 0, PrivacyRuntime.state.value.pending)
             }
         }
     }
