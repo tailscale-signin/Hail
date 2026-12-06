@@ -92,7 +92,7 @@ class PrivacyShieldIntegrationTest {
                     assertFalse(PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled)
                     return@use
                 }
-                scrollTo(By.text(context.getString(R.string.privacy_guard_enabled))).click()
+                launchGuardControl(expectedChecked = false).click()
                 waitFor("The switch writes the real launch guard preference") {
                     PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
                 }
@@ -102,9 +102,8 @@ class PrivacyShieldIntegrationTest {
                     scenario.onActivity { restored = controller(it).currentDestination?.id == R.id.nav_privacy }
                     restored
                 }
-                val control = scrollTo(By.text(context.getString(R.string.privacy_guard_enabled)))
                 assertTrue(PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled)
-                control.click()
+                launchGuardControl(expectedChecked = true).click()
                 waitFor("The recreated switch controls the real preference") {
                     !PrivacyEnforcementCoordinator.snapshot(context).launchGuardEnabled
                 }
@@ -287,6 +286,27 @@ class PrivacyShieldIntegrationTest {
                 device.displayWidth / 2, if (upwards) low else high, 20)
         }
         error("Privacy content was not reachable: $selector")
+    }
+
+    // A LazyColumn can expose a text node while it is clipped at the edge.
+    // Target the actual enabled/checkable row, and click only in the safe viewport.
+    private fun launchGuardControl(expectedChecked: Boolean): UiObject2 {
+        val selector = By.text(context.getString(R.string.privacy_guard_enabled))
+        val height = device.displayHeight
+        val minHeight = (32 * context.resources.displayMetrics.density).toInt()
+        repeat(28) {
+            var control = device.wait(Until.findObject(selector), 1_000)
+            while (control != null && !control.isCheckable) control = control.parent
+            val bounds = control?.visibleBounds
+            if (control != null && bounds != null && control.isEnabled && control.isClickable &&
+                control.isChecked == expectedChecked && bounds.height() >= minHeight &&
+                bounds.centerY() in (height / 5)..(height * 3 / 4)) return control
+            val upwards = bounds != null && bounds.centerY() < height / 5
+            device.swipe(device.displayWidth / 2, if (upwards) height / 3 else height * 2 / 3,
+                device.displayWidth / 2, if (upwards) height * 2 / 3 else height / 3, 25)
+            device.waitForIdle()
+        }
+        error("The launch guard switch was not reachable in its expected state: $expectedChecked")
     }
 
     private fun waitFor(message: String, predicate: () -> Boolean) {

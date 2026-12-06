@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -255,10 +256,16 @@ class PrivacyShieldFragment : MainFragment() {
         if (Build.VERSION.SDK_INT < 33) Text(stringResource(R.string.privacy_firewall_unavailable))
         else protection?.let { state ->
             PrivacySwitch(R.string.privacy_guard_enabled, state.launchGuardEnabled, !actionRunning) { enabled ->
-                runAction { PrivacyEnforcementCoordinator.setLaunchGuardEnabled(it, enabled) }
+                // A preference-only action is admitted immediately, not queued behind
+                // evidence refresh or a cancellable fragment background operation.
+                PrivacyEnforcementCoordinator.setLaunchGuardEnabled(requireContext(), enabled)
+                protection = protection?.copy(launchGuardEnabled = enabled)
+                refresh()
             }
             PrivacySwitch(R.string.privacy_guard_strict, state.strictLaunch, !actionRunning && state.launchGuardEnabled) { enabled ->
-                runAction { PrivacyEnforcementCoordinator.setStrictLaunch(it, enabled) }
+                PrivacyEnforcementCoordinator.setStrictLaunch(requireContext(), enabled)
+                protection = protection?.copy(strictLaunch = enabled)
+                refresh()
             }
         }
         Text(stringResource(R.string.privacy_launch_limits), style = MaterialTheme.typography.bodySmall)
@@ -375,7 +382,8 @@ class PrivacyShieldFragment : MainFragment() {
     TextButton(onClick = onClick, enabled = enabled) { Text(stringResource(label)) }
 }
 @Composable internal fun PrivacySwitch(label: Int, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change)
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change)
         .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(label), Modifier.weight(1f))
