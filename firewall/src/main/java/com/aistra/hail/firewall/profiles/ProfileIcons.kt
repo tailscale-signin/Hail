@@ -152,8 +152,6 @@ object ProfileIcons {
         "visibility" to R.drawable.hail_fw_ic_picon_visibility,
         "volume_off" to R.drawable.hail_fw_ic_picon_volume_off,
         "volume_up" to R.drawable.hail_fw_ic_picon_volume_up,
-        "vpn_key" to R.drawable.hail_fw_ic_picon_vpn_key,
-        "vpn_lock" to R.drawable.hail_fw_ic_picon_vpn_lock,
         "wallpaper" to R.drawable.hail_fw_ic_picon_wallpaper,
         "warning" to R.drawable.hail_fw_ic_picon_warning,
         "webhook" to R.drawable.hail_fw_ic_picon_webhook,
@@ -166,5 +164,10 @@ object ProfileIcons {
     val keys: List<String> = icons.keys.toList()
 
     @DrawableRes
-    fun resFor(key: String?): Int = icons[key] ?: icons.getValue(DEFAULT_KEY)
+    fun resFor(key: String?): Int = icons[when (key) {
+        // Keep existing saved icon choices readable after retiring the old assets.
+        "vpn_key" -> "key"
+        "vpn_lock" -> "lock"
+        else -> key
+    }] ?: icons.getValue(DEFAULT_KEY)
 }

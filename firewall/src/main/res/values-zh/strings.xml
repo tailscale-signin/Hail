@@ -6,7 +6,7 @@
     <string name="hail_fw_settings_category_firewall_title">防火墙行为</string>
     <string name="hail_fw_settings_category_firewall_desc">模式、确认、错误处理</string>
     <string name="hail_fw_settings_category_backend_title">后端与工作模式</string>
-    <string name="hail_fw_settings_category_backend_desc">Shizuku、无线调试、Root、VPN</string>
+    <string name="hail_fw_settings_category_backend_desc">Shizuku、无线调试、Root</string>
     <string name="hail_fw_settings_category_notifications_title">通知与悬浮按钮</string>
     <string name="hail_fw_settings_category_notifications_desc">监控、提醒、悬浮按钮</string>
     <string name="hail_fw_github_url">https://github.com/ahmetcanarslan/shizuwall</string>
@@ -412,8 +412,6 @@
     <string name="hail_fw_app_info_internet_yes">具有联网权限</string>
     <string name="hail_fw_app_info_internet_no">无联网权限</string>
     <string name="hail_fw_app_info_mobile_only">仅阻止移动数据</string>
-    <string name="hail_fw_app_info_wifi_only">仅阻止 Wi‑Fi</string>
-    <string name="hail_fw_app_info_wifi_only_summary">仅在 VPN 模式下可用。其他模式无法单独阻止 Wi‑Fi。</string>
     <string name="hail_fw_app_info_block_all">阻止所有网络</string>
     <string name="hail_fw_app_info_block_all_summary">Wi‑Fi 和移动数据都会被阻止。</string>
     <string name="hail_fw_app_info_mobile_only_summary">此应用被阻止时仍允许使用 Wi‑Fi。仅阻止按流量计费的网络:移动数据以及被标记为按流量计费的 Wi‑Fi(例如热点)。</string>
@@ -467,11 +465,6 @@
     <string name="hail_fw_backend_banner_message_shizuku">Hail Firewall 需要 Shizuku 正在运行并已授予权限，才能拦截应用。</string>
     <string name="hail_fw_backend_banner_message_ladb">Hail Firewall 需要先运行辅助服务才能阻止应用。请通过无线调试配对来启动它。</string>
     <string name="hail_fw_backend_banner_message_root">Hail Firewall 需要 root 权限才能拦截应用。</string>
-    <string name="hail_fw_working_mode_vpn">VPN</string>
-    <string name="hail_fw_vpn_permission_required">Hail Firewall 需要 VPN 权限才能拦截应用。如果其他 VPN 已设为\"始终开启\"，请先将其关闭。</string>
-    <string name="hail_fw_vpn_mode_info">VPN 模式仅拦截主用户的应用。锁屏模式、智能前台、焦点追踪器 和 混合模式 不可用。其他配置文件中已选的应用会被取消选择，切换到其他工作模式时会重新选中。</string>
-    <string name="hail_fw_vpn_other_profiles_unsupported">VPN 模式下无法拦截其他配置文件中的应用。</string>
-    <string name="hail_fw_vpn_mode_unavailable">VPN 模式下不可用</string>
     <string name="hail_fw_backend_banner_action">去设置</string>
     <string name="hail_fw_app_unsupported_system_uid">此应用使用系统 UID(小于 10000)运行。Android 会让系统 UID 不受按应用防火墙规则约束,因此无法阻止它。</string>
     <string name="hail_fw_settings_category_security_title">安全</string>
@@ -504,7 +497,6 @@
     <string name="hail_fw_contact_developer_description">发送反馈或报告问题</string>
     <string name="hail_fw_contact_developer_no_app">未找到电子邮件应用</string>
     <string name="hail_fw_changelog_title">%1$s 更新内容</string>
-    <string name="hail_fw_changelog_message">• 全新 VPN 模式：无需 Shizuku、root 或 ADB 即可拦截应用\n• 仅拦截 Wi-Fi（VPN 模式）\n• 内置用于无线调试的 ADB 客户端，APK 更小\n• 混合模式下可按拦截模式排序\n• 重新设计的无线调试界面\n• 更紧凑的设置布局\n• 支持预测性返回手势\n• 更简短的入门导览\n• 防火墙开启时无法切换至或退出 VPN 模式\n• 修复搜索时滚动位置丢失的问题</string>
     <string name="hail_fw_whats_new">新功能</string>
     <string name="hail_fw_whats_new_description">查看此版本的更新内容</string>
     <string name="hail_fw_dismiss">关闭</string>

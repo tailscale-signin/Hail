@@ -20,6 +20,7 @@ import com.aistra.hail.app.AppMetadataRepository
 import com.aistra.hail.app.FreezeReconcileRequests
 import com.aistra.hail.app.HailData
 import com.aistra.hail.app.LauncherChangeSignals
+import com.aistra.hail.privacy.PrivacyRuntime
 import com.aistra.hail.services.AutoFreezeService
 import com.aistra.hail.shortcut.ShortcutBatchController
 import com.aistra.hail.shortcut.ShortcutPinStaging
@@ -52,6 +53,7 @@ class HailApp : Application() {
                 scheduleMaintenanceAfterDraw(activity)
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
                 scheduleFreezeFirewallReconcile()
+                PrivacyRuntime.requestRecovery(app)
                 val version = ShortcutPinStaging.recoveryVersion()
                 appScope.launch(shortcutDispatcher) {
                     try {
@@ -90,8 +92,14 @@ class HailApp : Application() {
             com.aistra.hail.firewall.ui.FirewallTheme.initialize(R.style.Theme_Hail)
             com.aistra.hail.firewall.FirewallRuntime.initialize(this)
         }
+        PrivacyRuntime.initialize(this)
         appScope.launch {
-            ShizukuConnection.state.collect { if (it.ready) scheduleFreezeFirewallReconcile() }
+            ShizukuConnection.state.collect {
+                if (it.ready) {
+                    scheduleFreezeFirewallReconcile()
+                    PrivacyRuntime.requestRecovery(app)
+                } else PrivacyRuntime.onBackendUnavailable(app)
+            }
         }
         // DirtyDataUpdater.update(app)
         setAppTheme(HailData.appTheme)
@@ -120,6 +128,8 @@ class HailApp : Application() {
             override fun onReceive(context: Context, intent: Intent) {
                 val pkg = intent.data?.schemeSpecificPart ?: return
                 LauncherChangeSignals.changed(pkg)
+                PrivacyRuntime.onPackageChanged(context, pkg,
+                    intent.action == Intent.ACTION_PACKAGE_REMOVED && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false))
                 if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context))
                     scheduleFreezeFirewallReconcile(setOf(pkg))
             }
@@ -200,6 +210,7 @@ class HailApp : Application() {
     fun recheckSavedProtection() {
         scheduleFreezeFirewallReconcile()
         com.aistra.hail.firewall.privacy.FirewallPrivacy.requestRestoration(this)
+        PrivacyRuntime.requestRecovery(this)
     }
 
     fun exportDebugLog(uri: Uri) {
@@ -289,19 +300,20 @@ class HailApp : Application() {
         appScope.launch {
             serviceUpdate?.cancel()
             serviceUpdate = launch update@{
+                val privacyScreenOff = Build.VERSION.SDK_INT >= 30 && PrivacyRuntime.settings(app).lockdownOnScreenOff
                 val candidates = if (autoFreezeAfterLock) HailData.checkedList.filter {
                     !it.whitelisted && it.packageName != packageName
                 }.map { it.packageName } else emptyList()
                 val whitelisted = autoFreezeAfterLock && HailData.checkedList.any { it.whitelisted }
                 val mode = HailData.workingMode
-                val start = candidates.isNotEmpty() && withContext(autoFreezeScanDispatcher) {
+                val start = privacyScreenOff || (candidates.isNotEmpty() && withContext(autoFreezeScanDispatcher) {
                     candidates.any { pkg ->
                         ensureActive()
                         HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)?.let {
                         (mode.endsWith(HailData.DISABLE) && it.flags and android.content.pm.ApplicationInfo.FLAG_STOPPED == 0) ||
                             !AppManager.isAppFrozen(it, mode)
                     } == true }
-                }
+                })
                 val desired = start to (start && whitelisted)
                 if (desired == lastServiceState) return@update
                 val intent = Intent(app, AutoFreezeService::class.java)

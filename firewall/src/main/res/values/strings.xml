@@ -6,7 +6,7 @@
     <string name="hail_fw_settings_category_firewall_title">Firewall behavior</string>
     <string name="hail_fw_settings_category_firewall_desc">Modes, confirmations, error handling</string>
     <string name="hail_fw_settings_category_backend_title">Backend &amp; working mode</string>
-    <string name="hail_fw_settings_category_backend_desc">Shizuku, Wireless debugging, Root, VPN</string>
+    <string name="hail_fw_settings_category_backend_desc">Shizuku, Wireless debugging, Root</string>
     <string name="hail_fw_settings_category_notifications_title">Notifications &amp; floating button</string>
     <string name="hail_fw_settings_category_notifications_desc">Monitoring, alerts, overlay button</string>
     <string name="hail_fw_github_url">https://github.com/ahmetcanarslan/shizuwall</string>
@@ -41,10 +41,10 @@
     <string name="hail_fw_reset">Reset</string>
     <string name="hail_fw_cancel">Cancel</string>
     <string name="hail_fw_android11_unsupported_title">Android 11 compatibility</string>
-    <string name="hail_fw_android11_unsupported_message">Shizuku, Root and Wireless debugging firewall rules require Android 13 or newer with compatible network-policy APIs. On Android 11–12, choose Local VPN mode.</string>
+    <string name="hail_fw_android11_unsupported_message">Shizuku, Root and Wireless debugging firewall rules require Android 13 or newer with compatible network-policy APIs. Firewall protection is unavailable on Android 11–12.</string>
     <string name="hail_fw_dont_show_again">Dont show again</string>
     <string name="hail_fw_device_unsupported_title">Device not supported</string>
-    <string name="hail_fw_device_unsupported_message">This Android build does not expose the verifiable UID firewall APIs required by Shizuku, Root and Wireless debugging. These backends require Android 13 or newer and a compatible system. Local VPN mode is available on supported Android 11+ devices.</string>
+    <string name="hail_fw_device_unsupported_message">This Android build does not expose the verifiable UID firewall APIs required by Shizuku, Root and Wireless debugging. These backends require Android 13 or newer and a compatible system. Firewall protection remains unavailable when those APIs cannot be verified.</string>
     <string name="hail_fw_firewall_cleanup_warning">Warning: Firewall cleanup failed. Please REBOOT your device to restore internet access.</string>
     <string name="hail_fw_app_reset_complete">App reset complete. Closing…</string>
     <string name="hail_fw_reset_app_failed">Failed to reset app: %s</string>
@@ -431,8 +431,6 @@
     <string name="hail_fw_app_info_internet_yes">Has internet permission</string>
     <string name="hail_fw_app_info_internet_no">No internet permission</string>
     <string name="hail_fw_app_info_mobile_only">Block only on mobile data</string>
-    <string name="hail_fw_app_info_wifi_only">Block only on Wi‑Fi</string>
-    <string name="hail_fw_app_info_wifi_only_summary">Available only in VPN mode. Other modes cannot block Wi‑Fi on its own.</string>
     <string name="hail_fw_app_info_block_all">Block all networks</string>
     <string name="hail_fw_app_info_block_all_summary">Wi‑Fi and mobile data are both blocked.</string>
     <string name="hail_fw_app_info_mobile_only_summary">Wi‑Fi stays allowed while this app is blocked. Only metered networks are blocked: mobile data and Wi‑Fi marked as metered, such as hotspots.</string>
@@ -486,11 +484,6 @@
     <string name="hail_fw_backend_banner_message_shizuku">Hail Firewall needs Shizuku running and permission granted before it can block any app.</string>
     <string name="hail_fw_backend_banner_message_ladb">Hail Firewall needs its helper service running before it can block apps. Pair with Wireless debugging to start it.</string>
     <string name="hail_fw_backend_banner_message_root">Hail Firewall needs root access before it can block any app.</string>
-    <string name="hail_fw_working_mode_vpn">VPN</string>
-    <string name="hail_fw_vpn_permission_required">Hail Firewall needs VPN permission before it can block any app. If another VPN is set to Always-on, turn that off first.</string>
-    <string name="hail_fw_vpn_mode_info">VPN mode blocks only apps of the main user. Screen Lock Mode, Smart Foreground, Focus Tracker and Hybrid are unavailable. Selected apps from other profiles are deselected and selected again when you switch to another working mode.</string>
-    <string name="hail_fw_vpn_other_profiles_unsupported">Apps in other profiles can\'t be blocked in VPN mode.</string>
-    <string name="hail_fw_vpn_mode_unavailable">Not available in VPN mode</string>
     <string name="hail_fw_backend_banner_action">Set up</string>
     <string name="hail_fw_app_unsupported_system_uid">This Android UID is reserved and cannot be safely targeted by a package firewall rule.</string>
     <string name="hail_fw_system_uid_rule_title">System UID firewall rule</string>
@@ -530,7 +523,7 @@
     <string name="hail_fw_contact_developer_description">Send feedback or report a problem</string>
     <string name="hail_fw_contact_developer_no_app">No email app found</string>
     <string name="hail_fw_changelog_title">What\'s new in %1$s</string>
-    <string name="hail_fw_changelog_message">• New VPN mode: block apps without Shizuku, root or ADB\n• Wi-Fi only blocking (VPN mode)\n• Built-in ADB client for wireless debugging, smaller APK\n• Sort by block mode in hybrid mode\n• Redesigned wireless debugging screen\n• Compact settings layout\n• Predictive back gesture support\n• Shorter onboarding tour\n• Switching to or from VPN mode is locked while firewall is on\n• Fixed search losing scroll position</string>
+    <string name="hail_fw_changelog_message">• Protected app launches with verified firewall rules\n• Privacy lockdown and background refreezing\n• Privacy permission auditor removed\n• Firewall backends: Shizuku, root and wireless debugging\n• Android-managed Private DNS settings handoff</string>
     <string name="hail_fw_check_update">Check for updates</string>
     <string name="hail_fw_update_available_title">Update available</string>
     <string name="hail_fw_update_available_message">Version %1$s is available on GitHub.</string>

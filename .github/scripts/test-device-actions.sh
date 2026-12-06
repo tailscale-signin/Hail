@@ -82,6 +82,7 @@ classes=com.aistra.hail.app.DeviceFreezeTest,com.aistra.hail.ui.settings.BackupS
 classes+=,com.aistra.hail.ui.apps.RowPayloadTest,com.aistra.hail.utils.IconPackDecodingTest,com.aistra.hail.ui.firewall.FirewallTileEntryTest
 classes+=,com.aistra.hail.privacy.PrivacyPermissionBoundaryTest,com.aistra.hail.privacy.PrivacyShieldIntegrationTest
 classes+=,com.aistra.hail.privacy.FirewallPrivacyLaunchTest
+classes+=,com.aistra.hail.ui.firewall.WorkingModeMigrationTest
 # Have the complete APK on the device before instrumentation starts. Keep Android's startup diagnostics on failure.
 capture_runner_state() {
     local prefix="$1"

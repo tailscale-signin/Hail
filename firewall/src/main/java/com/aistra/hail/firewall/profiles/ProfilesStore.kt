@@ -131,8 +131,7 @@ object ProfilesStore {
     fun captureCurrent(context: Context): CapturedConfig {
         val p = prefs(context)
         return CapturedConfig(
-            packages = (p.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty() +
-                p.getStringSet(MainActivity.KEY_VPN_PARKED_APPS, emptySet()).orEmpty())
+            packages = p.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty()
                 .filterTo(mutableSetOf()) { PerUidFirewall.isBlockableKey(context, it) },
             firewallMode = p.getString(MainActivity.KEY_FIREWALL_MODE, "DEFAULT") ?: "DEFAULT",
             appModesJson = p.getString(MainActivity.KEY_APP_MODES, "{}") ?: "{}",
@@ -154,7 +153,6 @@ object ProfilesStore {
             putBoolean(MainActivity.KEY_SHOW_SYSTEM_APPS, profile.showSystemApps)
             putString(MainActivity.KEY_ACTIVE_PROFILE_ID, profile.id)
             if (profile.firewallMode != FirewallMode.DEFAULT.name) putBoolean(MainActivity.KEY_SKIP_ENABLE_CONFIRM, true)
-            remove(MainActivity.KEY_VPN_PARKED_APPS)
             apply()
         }
         FirewallUtils.setWorkingMode(prefs(context), WorkingMode.of(context))

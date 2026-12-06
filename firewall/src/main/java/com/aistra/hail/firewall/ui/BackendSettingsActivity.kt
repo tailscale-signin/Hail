@@ -14,7 +14,6 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.OvershootInterpolator
-import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
@@ -70,8 +69,7 @@ class BackendSettingsActivity : BaseActivity() {
     private val modeRadios = mapOf(
         WorkingMode.SHIZUKU to R.id.hail_fw_radioShizukuMode,
         WorkingMode.LADB to R.id.hail_fw_radioLadbMode,
-        WorkingMode.ROOT to R.id.hail_fw_radioRootMode,
-        WorkingMode.VPN to R.id.hail_fw_radioVpnMode
+        WorkingMode.ROOT to R.id.hail_fw_radioRootMode
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -280,18 +278,6 @@ class BackendSettingsActivity : BaseActivity() {
 
     private fun commitWorkingMode(mode: WorkingMode) {
         if (mode != WorkingMode.ROOT) RootShellExecutor.shutdown()
-        if (mode == WorkingMode.VPN && !sharedPreferences.getBoolean(MainActivity.KEY_SKIP_VPN_INFO, false)) {
-            val view = layoutInflater.inflate(R.layout.hail_fw_dialog_shizuku_prompt, null)
-            view.findViewById<TextView>(R.id.hail_fw_shizuku_prompt_message_text).setText(R.string.hail_fw_vpn_mode_info)
-            val checkbox = view.findViewById<CheckBox>(R.id.hail_fw_shizuku_prompt_do_not_show)
-            MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.hail_fw_working_mode_vpn)
-                .setView(view)
-                .setPositiveButton(R.string.hail_fw_ok) { _, _ ->
-                    if (checkbox.isChecked) sharedPreferences.edit().putBoolean(MainActivity.KEY_SKIP_VPN_INFO, true).apply()
-                }
-                .show()
-        }
         setResult(RESULT_OK)
 
         TransitionManager.beginDelayedTransition(rootView, AutoTransition())

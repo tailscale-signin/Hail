@@ -55,6 +55,8 @@ import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.firewall.ForegroundPolicy
 import com.aistra.hail.firewall.firewall.ForegroundMonitorPolicy
 import com.aistra.hail.firewall.privacy.FirewallPrivacy
+import com.aistra.hail.firewall.privacy.ForegroundPrivacyEvents
+import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
 import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
 import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import kotlinx.coroutines.flow.collect
@@ -119,8 +121,8 @@ class ForegroundDetectionService : Service() {
         fun sync(context: Context) {
             val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
             val mode = FirewallMode.fromName(prefs.getString(MainActivity.KEY_FIREWALL_MODE, null))
-            if (ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs) &&
-                (mode.requiresForegroundDetection() || FirewallPrivacy.observerRequested(context))) {
+            if (ForegroundPrivacyEvents.requested || (ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs) &&
+                (mode.requiresForegroundDetection() || FirewallPrivacy.observerRequested(context)))) {
                 start(context)
                 return
             }
@@ -294,6 +296,7 @@ class ForegroundDetectionService : Service() {
 
         serviceScope.launch {
             ShizukuUserServiceManager.availability.collect { available ->
+                if (!available) ForegroundPrivacyEvents.dispatch(null)
                 eventObserverAttempted = false
                 lastWatchSampleAt = -1L
                 recoveryRequested = true
@@ -345,6 +348,7 @@ class ForegroundDetectionService : Service() {
         sampleGeneration.incrementAndGet()
         ForegroundTaskWatcher.stop(watchOwner)
         FirewallPrivacy.onForegroundTask(this, null)
+        ForegroundPrivacyEvents.dispatch(null)
         sharedPreferences.unregisterOnSharedPreferenceChangeListener(prefListener)
         try { unregisterReceiver(packageReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
@@ -365,7 +369,9 @@ class ForegroundDetectionService : Service() {
                     try {
                         foregroundStateLock.withLock {
                             if (sample.generation == sampleGeneration.get()) {
-                                if (cachedFirewallMode.requiresForegroundDetection()) onForegroundSample(sample.key)
+                                if (cachedFirewallEnabled && cachedFirewallMode.requiresForegroundDetection()) onForegroundSample(sample.key)
+                                PrivacyEnforcementCoordinator.invalidateEvidence()
+                                ForegroundPrivacyEvents.dispatch(sample.key.takeIf { deviceUnlocked() })
                                 FirewallPrivacy.onForegroundTask(this@ForegroundDetectionService,
                                     sample.key.takeIf { deviceUnlocked() })
                             }
@@ -383,13 +389,14 @@ class ForegroundDetectionService : Service() {
             }
             try {
                 while (isActive) {
-                    if (!cachedFirewallEnabled || (!cachedFirewallMode.requiresForegroundDetection() &&
-                            !FirewallPrivacy.observerRequested(this@ForegroundDetectionService))) {
+                    val enforceForeground = cachedFirewallEnabled && cachedFirewallMode.requiresForegroundDetection()
+                    val observeEvents = ForegroundPrivacyEvents.requested || FirewallPrivacy.observerRequested(this@ForegroundDetectionService)
+                    if (!enforceForeground && !observeEvents) {
                         foregroundStateLock.withLock { revokeTemporaryAccess() }
                         stopDetection()
                         return@launch
                     }
-                    if (!cachedFirewallMode.requiresForegroundDetection()) {
+                    if (!enforceForeground) {
                         // Reuse this service and its single task-stack subscription. Toast-only
                         // mode does no heartbeat, task polling or routine firewall writes.
                         if (!deviceUnlocked()) {
@@ -397,6 +404,7 @@ class ForegroundDetectionService : Service() {
                                 sampleGeneration.incrementAndGet()
                                 ForegroundTaskWatcher.stop(watchOwner)
                                 FirewallPrivacy.onForegroundTask(this@ForegroundDetectionService, null)
+                                ForegroundPrivacyEvents.dispatch(null)
                                 eventObserverAttempted = false
                             }
                         } else if (!eventObserverAttempted ||
@@ -419,6 +427,7 @@ class ForegroundDetectionService : Service() {
                             } catch (_: Exception) {
                                 ForegroundTaskWatcher.stop(watchOwner)
                                 FirewallPrivacy.onForegroundTask(this@ForegroundDetectionService, null)
+                                ForegroundPrivacyEvents.dispatch(null)
                                 Log.w(TAG, "Launch observer is unavailable; existing firewall policy is unchanged")
                             }
                         }
@@ -997,7 +1006,7 @@ class ForegroundDetectionService : Service() {
     private fun buildNotification(activePackage: String?): Notification {
         val state = FirewallControlPresentation.state(this, sharedPreferences)
         // Notification listeners should not receive the identity of the foreground app.
-        val observerOnly = !cachedFirewallMode.requiresForegroundDetection()
+        val observerOnly = !(cachedFirewallEnabled && cachedFirewallMode.requiresForegroundDetection())
         val contentText = if (observerOnly) getString(R.string.hail_fw_privacy_observer_summary)
             else FirewallControlPresentation.title(this, state)
 

@@ -80,10 +80,9 @@ object ManualFirewallState {
             .putStringSet(KEY_PENDING_SCOPES, pendingScopes(prefs) + targets)
             .putStringSet(KEY_RETRYABLE, retryableKeys(prefs) - targets)
             .putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) + targets)
-        listOf(MainActivity.KEY_MOBILE_ONLY_APPS, MainActivity.KEY_WIFI_ONLY_APPS).forEach { preference ->
-            val existing = keys(prefs, preference)
-            edit.putStringSet(preference, if (preference == scope) existing + key else existing - key)
-        }
+        val existing = keys(prefs, MainActivity.KEY_MOBILE_ONLY_APPS)
+        edit.putStringSet(MainActivity.KEY_MOBILE_ONLY_APPS,
+            if (scope == MainActivity.KEY_MOBILE_ONLY_APPS) existing + key else existing - key)
         check(edit.commit()) {
             "Could not persist scope transition [POLICY_STORE_FAILED]"
         }
@@ -282,7 +281,6 @@ object ManualFirewallState {
         WorkingMode.SHIZUKU -> prefs.getBoolean(MainActivity.KEY_AUTO_ENABLE_ON_SHIZUKU_START, false)
         WorkingMode.ROOT -> prefs.getBoolean(MainActivity.KEY_APPLY_ROOT_RULES_AFTER_REBOOT, false)
         WorkingMode.LADB -> false
-        WorkingMode.VPN -> prefs.getBoolean(com.aistra.hail.firewall.privacy.FirewallPrivacy.KEY_RESTORE_VPN, true)
     }
 
     private fun migrationTargets(context: Context, prefs: SharedPreferences): Set<String> {

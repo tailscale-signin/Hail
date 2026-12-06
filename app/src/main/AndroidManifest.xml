@@ -105,6 +105,8 @@
                 android:exported="false"
                 android:launchMode="singleInstance"
                 android:theme="@style/Theme.Hail.Translucent"/>
+        <activity android:name=".privacy.PrivacyLockdownActionActivity" android:excludeFromRecents="true"
+                android:exported="false" android:launchMode="singleInstance" android:theme="@style/Theme.Hail.Translucent"/>
         <activity
                 android:name=".shortcut.ShortcutBatchActivity"
                 android:exported="false"
@@ -158,6 +160,13 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_all_apps_info"/>
         </receiver>
+        <receiver android:name=".privacy.PrivacyLockdownWidget" android:exported="false"
+                android:label="@string/privacy_lockdown_surface_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_privacy_lockdown_info"/>
+        </receiver>
         <receiver android:name=".widget.HomeSurfaceReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
@@ -201,6 +210,13 @@
                 android:exported="true"
                 android:icon="@drawable/ic_round_frozen"
                 android:label="@string/tile_action"
+                android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE"/>
+            </intent-filter>
+        </service>
+        <service android:name=".privacy.PrivacyLockdownTileService" android:exported="true"
+                android:icon="@drawable/ic_privacy_shield" android:label="@string/privacy_lockdown_surface_title"
                 android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE"/>

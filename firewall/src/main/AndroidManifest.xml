@@ -62,12 +62,6 @@
                 <data android:scheme="package" />
             </intent-filter>
         </receiver>
-        <service android:name="com.aistra.hail.firewall.vpn.FirewallVpnService" android:exported="false" android:permission="android.permission.BIND_VPN_SERVICE" android:enabled="@bool/hail_fw_firewall_available">
-            <intent-filter>
-                <action android:name="android.net.VpnService" />
-            </intent-filter>
-        </service>
-        <service android:name="com.aistra.hail.firewall.vpn.FirewallVpnService$Keeper" android:exported="false" android:enabled="@bool/hail_fw_firewall_available" />
         <service android:name="com.aistra.hail.firewall.services.AppMonitorService" android:enabled="@bool/hail_fw_firewall_available" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled firewall monitoring, profiles, and foreground-only network exceptions" />
         </service>

@@ -4,7 +4,6 @@ import com.aistra.hail.firewall.ui.MainActivity.Companion.EXTRA_OPEN_FIREWALL
 import com.aistra.hail.firewall.ui.MainActivity.Companion.PREF_NAME
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_SELECTED_APPS
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_SELECTED_COUNT
-import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_VPN_PARKED_APPS
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_FAVORITE_APPS
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_FIREWALL_ENABLED
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_ACTIVE_PACKAGES
@@ -12,7 +11,6 @@ import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_FIREWALL_SAVED_ELA
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_SKIP_ENABLE_CONFIRM
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_SKIP_ERROR_DIALOG
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_SKIP_ANDROID11_INFO
-import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_SKIP_VPN_INFO
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_KEEP_ERROR_APPS_SELECTED
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_SHOW_SYSTEM_APPS
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_SHOW_OTHER_PROFILES
@@ -44,7 +42,6 @@ import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_AUTO_FIREWALL_NEW_
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_SHOW_FIREWALL_STATUS_NOTIFICATION
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_APP_MODES
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_MOBILE_ONLY_APPS
-import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_WIFI_ONLY_APPS
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_PROFILES
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_ACTIVE_PROFILE_ID
 import com.aistra.hail.firewall.ui.MainActivity.Companion.KEY_AUTO_ENABLE_ON_PROFILE_ACTIVATE
@@ -117,7 +114,6 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.chip.Chip
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.snackbar.Snackbar
-import android.net.VpnService
 import com.aistra.hail.firewall.adapters.AppListAdapter
 import com.aistra.hail.firewall.adapters.SelectedAppsAdapter
 import com.aistra.hail.firewall.adapters.ErrorDetailsAdapter
@@ -259,6 +255,7 @@ class FirewallFragment : FirewallFragmentHost() {
                     // The same permission result must never launch an automatic
                     // enable in addition to the explicit user's pending action.
                     if (authorizationJob?.isActive != true &&
+                        ManualFirewallState.intent(sharedPreferences) &&
                         sharedPreferences.getBoolean(KEY_AUTO_ENABLE_ON_SHIZUKU_START, false) &&
                         !loadFirewallEnabled() && !isFirewallProcessRunning) autoEnableOnShizukuStart()
                 }
@@ -268,6 +265,7 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private fun autoEnableOnShizukuStart(selectedPkgs: List<String> = loadSelectedApps().toList()) {
         if (currentWorkingMode() != WorkingMode.SHIZUKU || nativeBackendUnavailable() ||
+            !ManualFirewallState.intent(sharedPreferences) ||
             !sharedPreferences.getBoolean(KEY_AUTO_ENABLE_ON_SHIZUKU_START, false) ||
             !FirewallShizukuConnection.refresh().ready || isFirewallProcessRunning || loadFirewallEnabled()) return
         if (selectedPkgs.isEmpty() && !firewallMode.allowsDynamicSelection()) return
@@ -281,16 +279,6 @@ class FirewallFragment : FirewallFragmentHost() {
                 pendingAutoEnable = true
                 pendingAutoEnableSelectedApps = selectedPkgs
             }
-        }
-    }
-
-    private val vpnConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (view == null) return@registerForActivityResult
-        if (it.resultCode != Activity.RESULT_OK) {
-            Snackbar.make(recyclerView, R.string.hail_fw_vpn_permission_required, Snackbar.LENGTH_LONG)
-                .setTextMaxLines(4)
-                .setAction(R.string.hail_fw_ok) { }
-                .show()
         }
     }
 
@@ -456,7 +444,7 @@ class FirewallFragment : FirewallFragmentHost() {
                         syncSelectionFromState(state)
 
                         appListAdapter.setSelectionEnabled(!state.enabled || firewallMode.allowsDynamicSelection())
-                        appListAdapter.setMobileOnlyPackages(state.mobileOnlyApps, state.wifiOnlyApps)
+                        appListAdapter.setMobileOnlyPackages(state.mobileOnlyApps)
                         applyListInteractionState()
 
                         updateSelectedCount()
@@ -694,19 +682,13 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private fun updateForegroundAccessShortcut() {
         val button = findViewById<MaterialButton>(R.id.hail_fw_foregroundAccessButton)
-        val vpn = currentWorkingMode() == WorkingMode.VPN
         button.setText(when {
-            vpn -> R.string.hail_fw_foreground_access_requires_backend
             firewallMode == FirewallMode.HYBRID -> R.string.hail_fw_per_app_rules_active
             else -> R.string.hail_fw_per_app_rules_shortcut
         })
-        button.contentDescription = firewallContext.getString(
-            if (vpn) R.string.hail_fw_foreground_access_requires_backend
-            else R.string.hail_fw_per_app_rules_shortcut_description
-        )
+        button.contentDescription = firewallContext.getString(R.string.hail_fw_per_app_rules_shortcut_description)
         button.setOnClickListener {
-            val destination = if (vpn) BackendSettingsActivity::class.java else FirewallSettingsActivity::class.java
-            settingsLauncher.launch(Intent(firewallContext, destination))
+            settingsLauncher.launch(Intent(firewallContext, FirewallSettingsActivity::class.java))
         }
     }
 
@@ -729,11 +711,6 @@ class FirewallFragment : FirewallFragmentHost() {
         }
 
         if (workingMode == WorkingMode.LADB.name) return showLadbDaemonDialog {}
-
-        if (workingMode == WorkingMode.VPN.name) {
-            vpnConsent.launch(VpnService.prepare(firewallContext) ?: return true)
-            return false
-        }
 
         return when (FirewallShizukuConnection.refresh().status) {
             FirewallShizukuConnection.Status.READY -> true
@@ -1012,23 +989,16 @@ class FirewallFragment : FirewallFragmentHost() {
             iconView.setImageDrawable(withContext(Dispatchers.IO) { CrossUserAppInfo.icon(firewallContext, appInfo.packageName, appInfo.userId) })
         }
         sheetView.findViewById<TextView>(R.id.hail_fw_blockModeAppName).text = appInfo.appName
-        val vpn = currentWorkingMode() == WorkingMode.VPN
         val current = when {
-            appInfo.key in PerUidFirewall.wifiOnlyKeys(firewallContext) -> KEY_WIFI_ONLY_APPS
             FirewallTargets.isMobileOnly(PerUidFirewall.mobileOnlyKeys(firewallContext), appInfo.key, MultiUserApps.isEnabled(firewallContext)) -> KEY_MOBILE_ONLY_APPS
             else -> null
-        }
-        if (vpn) {
-            sheetView.findViewById<View>(R.id.hail_fw_blockOptionWifi).alpha = 1f
-            listOf(R.id.hail_fw_blockOptionWifiSummary, R.id.hail_fw_blockOptionMobileSummary).forEach { sheetView.findViewById<View>(it).visibility = View.GONE }
         }
         val primary = MaterialColors.getColor(sheetView, android.R.attr.colorPrimary)
         val outline = MaterialColors.getColor(sheetView, com.google.android.material.R.attr.colorOutlineVariant)
         val onSurface = MaterialColors.getColor(sheetView, com.google.android.material.R.attr.colorOnSurfaceVariant)
-        listOfNotNull(
+        listOf(
             Triple(R.id.hail_fw_blockOptionAll, R.id.hail_fw_blockOptionAllIcon, R.id.hail_fw_blockOptionAllCheck) to null,
-            Triple(R.id.hail_fw_blockOptionMobile, R.id.hail_fw_blockOptionMobileIcon, R.id.hail_fw_blockOptionMobileCheck) to KEY_MOBILE_ONLY_APPS,
-            (Triple(R.id.hail_fw_blockOptionWifi, R.id.hail_fw_blockOptionWifiIcon, R.id.hail_fw_blockOptionWifiCheck) to KEY_WIFI_ONLY_APPS).takeIf { vpn }
+            Triple(R.id.hail_fw_blockOptionMobile, R.id.hail_fw_blockOptionMobileIcon, R.id.hail_fw_blockOptionMobileCheck) to KEY_MOBILE_ONLY_APPS
         ).forEach { (ids, scope) ->
             val card = sheetView.findViewById<MaterialCardView>(ids.first)
             val selected = scope == current
@@ -1870,8 +1840,7 @@ class FirewallFragment : FirewallFragmentHost() {
                 appFirewallMode = modesJson.optInt(key, 0),
                 userId = app.userId,
                 uid = app.uid,
-                hasInternet = app.packageName in internetPackages || app.packageName !in primaryPackageNames,
-                vpnLocked = currentWorkingMode() == WorkingMode.VPN
+                hasInternet = app.packageName in internetPackages || app.packageName !in primaryPackageNames
             )
         }
     }
@@ -1904,8 +1873,7 @@ class FirewallFragment : FirewallFragmentHost() {
                         appFirewallMode = modesJson.optInt(key, 0),
                         userId = userId,
                         uid = obj.optInt("uid", -1),
-                        hasInternet = obj.optBoolean("hasInternet", true),
-                        vpnLocked = userId != 0 && currentWorkingMode() == WorkingMode.VPN
+                        hasInternet = obj.optBoolean("hasInternet", true)
                     )
                 )
             }
@@ -2054,7 +2022,7 @@ class FirewallFragment : FirewallFragmentHost() {
         if (nativeBackendUnavailable()) {
             backendBanner.visibility = View.VISIBLE
             backendBannerMessage.setText(R.string.hail_fw_android11_unsupported_message)
-            backendBannerAction.setText(R.string.hail_fw_working_mode_vpn)
+            backendBannerAction.setText(R.string.hail_fw_backend_banner_action)
             backendBannerAction.setOnClickListener {
                 settingsLauncher.launch(Intent(firewallContext, BackendSettingsActivity::class.java))
             }
@@ -2091,7 +2059,7 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     private fun nativeBackendUnavailable(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && currentWorkingMode() != WorkingMode.VPN
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
 
     private fun currentWorkingMode(): WorkingMode =
         WorkingMode.fromName(sharedPreferences.getString(KEY_WORKING_MODE, WorkingMode.SHIZUKU.name))
@@ -2099,7 +2067,6 @@ class FirewallFragment : FirewallFragmentHost() {
     private fun openBackendSetup() {
         val intent = when (currentWorkingMode()) {
             WorkingMode.LADB -> Intent(firewallContext, com.aistra.hail.firewall.LadbSetupActivity::class.java)
-            WorkingMode.ROOT, WorkingMode.VPN -> Intent(firewallContext, BackendSettingsActivity::class.java)
             else -> Intent(firewallContext, BackendSettingsActivity::class.java)
         }
         try { startActivity(intent) } catch (_: Exception) { }

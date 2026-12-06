@@ -178,38 +178,4 @@ class FirewallTargetsTest {
         assertFalse(FirewallTargets.isMobileOnly(mobileOnly, "10:com.c", false))
     }
 
-    @Test
-    fun vpnKeepsOnlyStaticModes() {
-        assertEquals(
-            setOf(FirewallMode.DEFAULT, FirewallMode.ADAPTIVE, FirewallMode.WHITELIST),
-            FirewallMode.values().filterNot { it.unavailableInVpn() }.toSet()
-        )
-    }
-
-    @Test
-    fun vpnTargetsFollowTransport() {
-        val blocked = setOf("com.a", "com.m", "com.w")
-        val mobileOnly = setOf("com.m")
-        val wifiOnly = setOf("com.w")
-        assertEquals(blocked, FirewallTargets.vpnTargets(blocked, mobileOnly, wifiOnly, true, true))
-        assertEquals(setOf("com.a", "com.m"), FirewallTargets.vpnTargets(blocked, mobileOnly, wifiOnly, true, false))
-        assertEquals(setOf("com.a", "com.w"), FirewallTargets.vpnTargets(blocked, mobileOnly, wifiOnly, false, true))
-        assertEquals(setOf("com.a"), FirewallTargets.vpnTargets(blocked, mobileOnly, wifiOnly, false, false))
-        assertEquals(emptySet<String>(), FirewallTargets.vpnTargets(setOf("com.m"), mobileOnly, wifiOnly, false, true))
-    }
-
-    @Test
-    fun vpnRestartDoesNotReviveStoppedIntentOrUnverifiedActivation() {
-        val active = setOf("com.manual", "com.automatic", "10:com.other")
-        assertEquals(emptySet<String>(), FirewallTargets.vpnRestoreTargets(false, true, active))
-        assertEquals(emptySet<String>(), FirewallTargets.vpnRestoreTargets(true, false, active))
-        assertEquals("Restoration leaves the saved policy/ownership input intact",
-            setOf("com.manual", "com.automatic", "10:com.other"), active)
-    }
-
-    @Test
-    fun vpnRestartRestoresOnlyCurrentProfileTargetsWhenManualProtectionIsRequested() {
-        assertEquals(setOf("com.manual"), FirewallTargets.vpnRestoreTargets(true, true,
-            setOf("com.manual", "10:com.other")))
-    }
 }

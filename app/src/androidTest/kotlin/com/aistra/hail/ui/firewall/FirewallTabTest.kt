@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -13,6 +14,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
 import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.navigation.fragment.NavHostFragment
 import androidx.appcompat.app.AppCompatDelegate
@@ -36,12 +38,16 @@ import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.model.AppInfo
 import com.google.android.material.button.MaterialButton
 import com.aistra.hail.firewall.security.AppLock
+import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.ui.BackendSettingsActivity
 import com.aistra.hail.firewall.ui.AppearanceSettingsActivity
 import com.aistra.hail.firewall.ui.FirewallTheme
 import com.aistra.hail.firewall.ui.FirewallFragment
 import com.aistra.hail.firewall.ui.FirewallSettingsActivity
 import com.aistra.hail.firewall.ui.SettingsActivity
+import com.aistra.hail.firewall.ui.FirewallOperations
+import com.aistra.hail.firewall.utils.FirewallUtils
+import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.R as FirewallR
 import com.aistra.hail.firewall.ui.MainActivity as FirewallEntry
 import org.json.JSONObject
@@ -50,6 +56,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 
 /** These tests use disposable CI settings; none enable a backend or apply a network rule. */
 @RunWith(AndroidJUnit4::class)
@@ -231,28 +240,92 @@ class FirewallTabTest {
         }
     }
 
-    @Test fun vpnModeExplainsWhyForegroundTrackingNeedsAnotherBackend() = withSettings(WorkingMode.VPN) {
+    @Test fun backendSettingsOfferOnlyPrivilegedModesWithoutVpnServices() = withSettings {
         assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             openTab()
             awaitAppRows(scenario)
-            val shortcut = awaitFirewallResource(FirewallR.id.hail_fw_foregroundAccessButton)
-            assertEquals(context.getString(FirewallR.string.hail_fw_foreground_access_requires_backend), shortcut.text)
-            shortcut.click()
-            awaitActivity(BackendSettingsActivity::class.java)
+            scenario.onActivity { it.startActivity(Intent(it, BackendSettingsActivity::class.java)) }
+            val backend = awaitActivity(BackendSettingsActivity::class.java)
+            instrumentation.runOnMainSync {
+                val group = backend.findViewById<RadioGroup>(FirewallR.id.hail_fw_radioGroupWorkingMode)
+                assertEquals("Exactly the supported privileged backends are offered", setOf(
+                    FirewallR.id.hail_fw_radioShizukuMode, FirewallR.id.hail_fw_radioLadbMode,
+                    FirewallR.id.hail_fw_radioRootMode), (0 until group.childCount).map { group.getChildAt(it).id }.toSet())
+                assertEquals(3, group.childCount)
+            }
+            assertEquals(setOf("SHIZUKU", "LADB", "ROOT"), WorkingMode.entries.map { it.name }.toSet())
+            @Suppress("DEPRECATION")
+            val services = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SERVICES)
+                .services.orEmpty()
+            assertFalse("The installed app must not declare any VPN service", services.any {
+                it.permission == "android.permission.BIND_VPN_SERVICE"
+            })
             device.pressBack()
             awaitActivity(MainActivity::class.java)
             scenario.onActivity { it.startActivity(Intent(it, FirewallSettingsActivity::class.java)) }
             val settings = awaitActivity(FirewallSettingsActivity::class.java)
             instrumentation.runOnMainSync {
-                assertFalse("VPN must not offer an unsupported foreground exception",
+                assertTrue("Privileged backends retain the foreground exception setting",
                     settings.findViewById<RadioButton>(FirewallR.id.hail_fw_radioModeSmartForeground).isEnabled)
-                assertEquals(View.VISIBLE, settings.findViewById<View>(FirewallR.id.hail_fw_vpnModeNotice).visibility)
             }
             device.pressBack()
             awaitActivity(MainActivity::class.java)
             awaitAppRows(scenario)
-            capture(scenario, "vpn-capability")
+            capture(scenario, "privileged-backends")
+        }
+    }
+
+    @Test fun migratedManualOffCannotAutoEnableOnReadyShizuku() = withSettings {
+        assertTrue("The standard device gate exercises a supported privileged backend", Build.VERSION.SDK_INT >= 33)
+        val fixture = "com.aistra.hail.testfixture.one"
+        assertNotNull(context.packageManager.getApplicationInfo(fixture, 0))
+        waitFor("The real shared Shizuku backend must be ready before testing the admission guard") {
+            FirewallShizukuConnection.refresh().ready
+        }
+        // A real migration retains the reconnect preference and app choices but revokes
+        // the retired backend's manual On. Opening the tab must not create a new request.
+        runBlocking {
+            FirewallUtils.stateLock.withLock {
+                preferences.edit().putString(FirewallEntry.KEY_WORKING_MODE, "VPN")
+                    .putString(FirewallEntry.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
+                    .putStringSet(FirewallEntry.KEY_SELECTED_APPS, setOf(fixture))
+                    .putBoolean(FirewallEntry.KEY_AUTO_ENABLE_ON_SHIZUKU_START, true)
+                    .putBoolean(FirewallEntry.KEY_SKIP_ENABLE_CONFIRM, false)
+                    .putBoolean(FirewallEntry.KEY_FIREWALL_ENABLED, true)
+                    .putBoolean(ManualFirewallState.KEY_INTENT, true).commit()
+                WorkingMode.migrateRemovedBackend(preferences)
+            }
+        }
+        assertTrue(preferences.getBoolean(FirewallEntry.KEY_AUTO_ENABLE_ON_SHIZUKU_START, false))
+        assertFalse(ManualFirewallState.intent(preferences))
+        assertFalse(FirewallOperations.hasPendingControls(context))
+        val sawOnRequest = AtomicBoolean(false)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            if (ManualFirewallState.intent(preferences) ||
+                preferences.getBoolean(FirewallEntry.KEY_FIREWALL_ENABLED, false)) sawOnRequest.set(true)
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                openTab()
+                repeat(2) { pass ->
+                    if (pass > 0) scenario.recreate()
+                    awaitAppRows(scenario)
+                    assertFalse("Opening or recreating the tab must not offer an activation confirmation",
+                        device.wait(Until.hasObject(By.res(context.packageName,
+                            context.resources.getResourceEntryName(FirewallR.id.hail_fw_dialogTitle))), 1_500) == true)
+                    assertFalse("A saved reconnect option must never recreate manual On", sawOnRequest.get())
+                    assertFalse(ManualFirewallState.intent(preferences))
+                    assertFalse(preferences.getBoolean(FirewallEntry.KEY_FIREWALL_ENABLED, false))
+                    assertFalse("There is no queued replacement-backend request", FirewallOperations.hasPendingControls(context))
+                    assertFalse(ManualFirewallState.hasPending(preferences))
+                    assertEquals(setOf(fixture), preferences.getStringSet(FirewallEntry.KEY_SELECTED_APPS, null))
+                    assertTrue("The refusal is caused by Off intent, not unavailable Shizuku", FirewallShizukuConnection.refresh().ready)
+                }
+            }
+        } finally {
+            preferences.unregisterOnSharedPreferenceChangeListener(listener)
         }
     }
 

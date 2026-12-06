@@ -30,13 +30,17 @@ keytool -genkeypair -keystore "$network_work/test.p12" -storetype PKCS12 \
     -validity 2 -dname "CN=Hail Network CI Fixture"
 
 for network_name in network networkcontrol; do
+    network_launcher=""
+    if [[ $network_name == network ]]; then
+        network_launcher='<intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>'
+    fi
     cat > "$network_work/AndroidManifest.xml" <<XML
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.aistra.hail.testfixture.$network_name" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:debuggable="true" android:allowBackup="false" android:label="Hail $network_name fixture">
         <activity android:name="com.aistra.hail.testfixture.network.ProbeActivity" android:exported="true" />
-        <activity android:name="com.aistra.hail.testfixture.network.FirewallProbeActivity" android:exported="true" />
+        <activity android:name="com.aistra.hail.testfixture.network.FirewallProbeActivity" android:exported="true">$network_launcher</activity>
         <service android:name="com.aistra.hail.testfixture.network.FirewallProbeService" android:exported="false" android:process=":worker" />
         <service android:name="com.aistra.hail.testfixture.network.ProbeService" android:exported="true" android:process=":worker" />
         <receiver android:name="com.aistra.hail.testfixture.network.ProbeReceiver" android:exported="true" />

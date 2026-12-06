@@ -6,7 +6,7 @@
     <string name="hail_fw_settings_category_firewall_title">Поведение брандмауэра</string>
     <string name="hail_fw_settings_category_firewall_desc">Режимы, подтверждения, обработка ошибок</string>
     <string name="hail_fw_settings_category_backend_title">Бэкенд и рабочий режим</string>
-    <string name="hail_fw_settings_category_backend_desc">Shizuku, отладка по Wi-Fi, Root, VPN</string>
+    <string name="hail_fw_settings_category_backend_desc">Shizuku, отладка по Wi-Fi, Root</string>
     <string name="hail_fw_settings_category_notifications_title">Уведомления и плавающая кнопка</string>
     <string name="hail_fw_settings_category_notifications_desc">Мониторинг, оповещения, плавающая кнопка</string>
     <string name="hail_fw_github_url">https://github.com/ahmetcanarslan/shizuwall</string>
@@ -415,8 +415,6 @@
     <string name="hail_fw_app_info_internet_yes">Есть доступ в интернет</string>
     <string name="hail_fw_app_info_internet_no">Нет доступа в интернет</string>
     <string name="hail_fw_app_info_mobile_only">Блокировать только мобильные данные</string>
-    <string name="hail_fw_app_info_wifi_only">Блокировать только в Wi‑Fi</string>
-    <string name="hail_fw_app_info_wifi_only_summary">Доступно только в режиме VPN. Другие режимы не могут заблокировать только Wi‑Fi.</string>
     <string name="hail_fw_app_info_block_all">Блокировать все сети</string>
     <string name="hail_fw_app_info_block_all_summary">Блокируются и Wi‑Fi, и мобильные данные.</string>
     <string name="hail_fw_app_info_mobile_only_summary">Wi‑Fi остаётся разрешённым, пока это приложение заблокировано. Блокируются только лимитные сети: мобильные данные и Wi‑Fi, отмеченные как лимитные, например точки доступа.</string>
@@ -470,11 +468,6 @@
     <string name="hail_fw_backend_banner_message_shizuku">Чтобы блокировать приложения, Hail Firewall нужен запущенный Shizuku с выданным разрешением.</string>
     <string name="hail_fw_backend_banner_message_ladb">Чтобы блокировать приложения, Hail Firewall нужна запущенная вспомогательная служба. Выполните сопряжение по Wi-Fi, чтобы запустить её.</string>
     <string name="hail_fw_backend_banner_message_root">Чтобы блокировать приложения, Hail Firewall нужен root-доступ.</string>
-    <string name="hail_fw_working_mode_vpn">VPN</string>
-    <string name="hail_fw_vpn_permission_required">Чтобы блокировать приложения, Hail Firewall нужно разрешение VPN. Если для другого VPN включён режим «Постоянная VPN», сначала отключите его.</string>
-    <string name="hail_fw_vpn_mode_info">Режим VPN блокирует только приложения основного пользователя. Режим блокировки экрана, Умный передний план, Отслеживание фокуса и Гибридный режим недоступны. Выбранные приложения из других профилей снимаются с выбора и снова выбираются при переходе на другой режим работы.</string>
-    <string name="hail_fw_vpn_other_profiles_unsupported">В режиме VPN нельзя блокировать приложения из других профилей.</string>
-    <string name="hail_fw_vpn_mode_unavailable">Недоступно в режиме VPN</string>
     <string name="hail_fw_backend_banner_action">Настроить</string>
     <string name="hail_fw_app_unsupported_system_uid">Это приложение работает под системным UID (меньше 10000). Android исключает системные UID из правил брандмауэра для отдельных приложений, поэтому его нельзя заблокировать.</string>
     <string name="hail_fw_settings_category_security_title">Безопасность</string>
@@ -507,7 +500,6 @@
     <string name="hail_fw_contact_developer_description">Отправить отзыв или сообщить о проблеме</string>
     <string name="hail_fw_contact_developer_no_app">Приложение для почты не найдено</string>
     <string name="hail_fw_changelog_title">Что нового в %1$s</string>
-    <string name="hail_fw_changelog_message">• Новый режим VPN: блокировка приложений без Shizuku, root или ADB\n• Блокировка только Wi-Fi (режим VPN)\n• Встроенный ADB-клиент для отладки по Wi-Fi, APK меньше\n• Сортировка по режиму блокировки в гибридном режиме\n• Переработанный экран отладки по Wi-Fi\n• Более компактные настройки\n• Поддержка жеста «Назад» с предпросмотром\n• Сокращённый вводный тур\n• Переключение в режим VPN и из него заблокировано при включённом брандмауэре\n• Исправлена потеря позиции прокрутки при поиске</string>
     <string name="hail_fw_whats_new">Что нового</string>
     <string name="hail_fw_whats_new_description">Посмотреть изменения в этой версии</string>
     <string name="hail_fw_dismiss">Закрыть</string>

@@ -1,6 +1,6 @@
 # Hail Firewall: upstream inventory and integration behavior
 
-The Firewall tab incorporates the complete ShizuWall application feature module
+The Firewall tab is based on the ShizuWall application feature module
 from [revision f58ce539](https://github.com/ahmetcanarslan/shizuwall/tree/f58ce539cfe7c05a2ef8e6dff1cab4c41fb8a97d),
 dated 2026-11-28. The latest upstream stable release at import was
 [v4.7.2](https://github.com/ahmetcanarslan/shizuwall/releases/tag/v4.7.2); the
@@ -15,8 +15,8 @@ device.
 Hail keeps its existing package, signing identity, freeze/unfreeze functions and
 Android 6.0 installation support. The new **Firewall** tab hosts the app list and
 controls inside Hail's normal navigation. The Firewall feature requires Android 11 or later; earlier versions display
-that requirement without starting Firewall services. Android 11–12 can use the
-local VPN backend. Privileged UID rule backends require Android 13 or later,
+that requirement without starting Firewall services. Firewall rules are unavailable on
+Android 11–12. Privileged UID rule backends require Android 13 or later,
 plus supported, observable network-policy APIs on the particular device. Firewall's setup and settings screens remain available from
 the tab, and widget/tile/notification entry points route back into the host.
 
@@ -34,9 +34,8 @@ application instead of registering a second application.
 | Shizuku | Service discovery, permission request, support for compatible Shizuku packages, binder user service, batched per-UID rules and optional reapply when Shizuku starts | Requires a running authorized service and the necessary Android network-policy capabilities |
 | Root | Root authorization, persistent shell/helper, rule application and optional root reapply after reboot | Requires granted root; verified rule readback must be available |
 | Wireless debugging | Built-in ADB pairing/client, pairing notification, manual/advanced host/port controls, helper setup/restart, status and logs | Android wireless-debugging setup is required; the helper must be started again when it no longer survives a reboot/session |
-| Local VPN | Android VPN consent, local per-app traffic sinkhole, network-change handling, all-network/mobile-only/Wi-Fi-only blocking | Uses Android's one VPN slot; no remote VPN endpoint; cross-profile rules and dynamic foreground/screen-lock modes are unavailable |
 
-Non-VPN backends require Android 13 or newer and operate on Android UID/network-policy rules. Hail verifies
+All supported backends require Android 13 or newer and operate on Android UID/network-policy rules. Hail verifies
 capabilities and the observed result, journals rules before changes, and restores
 the previously observed rule when relinquishing ownership. An unsupported
 operation, unavailable helper or conflicting observed rule is an error rather
@@ -52,19 +51,19 @@ cleanup. The chain and UID policies are shared Android resources, so running
 another privileged firewall concurrently can still cause conflicts; separate
 daemon names do not make those kernel policies private.
 
-The non-VPN **mobile-only** option uses metered-network policy, which also
+The **mobile-only** option uses metered-network policy, which also
 includes Wi-Fi marked as metered. It requires Android 13 or later in the upstream
-UI and is subject to available backend APIs/readback. Wi-Fi-only filtering is
-offered only by VPN mode. Android's VPN model and per-app lists are documented in
-[the Android VPN guide](https://developer.android.com/develop/connectivity/vpn).
+UI and is subject to available backend APIs/readback. Wi-Fi-only filtering is not
+offered. Hail has no VPN service or connection. A saved legacy VPN backend migrates
+to inactive Shizuku, preserving app choices without automatically applying rules.
 
 ## Firewall modes
 
 | Mode | Preserved semantics | Backend availability |
 | --- | --- | --- |
-| Default | Block selected apps. Changes made while enabled are applied on the next enable/reapply. | All four |
-| Adaptive | Changes to the selection apply immediately while enabled. | All four |
-| Whitelist | Selected apps are allowed; other eligible apps are blocked. System apps are excluded when Show system apps is off. New-install coverage depends on the install monitor/policy. | All four, within each backend's profile scope |
+| Default | Block selected apps. Changes made while enabled are applied on the next enable/reapply. | All three |
+| Adaptive | Changes to the selection apply immediately while enabled. | All three |
+| Whitelist | Selected apps are allowed; other eligible apps are blocked. System apps are excluded when Show system apps is off. New-install coverage depends on the install monitor/policy. | All three, within each backend's profile scope |
 | Screen Lock | Block selected apps when the device locks and allow them on unlock, with configurable 2–10 second delay and monitoring/watchdog. | Shizuku, Root, Wireless debugging |
 | Smart Foreground | Selected apps remain blocked in the background and receive temporary access while confirmed foreground. | Shizuku, Root, Wireless debugging with foreground observation and lease support |
 | Focus Tracker | Blocking follows the host application's focus: leaving Hail enables blocking, returning pauses it. | Shizuku, Root, Wireless debugging |
@@ -97,7 +96,7 @@ independent network policies.
 | Search/filter/sort | Text search; user/system/favorite/selected categories; selected-first preference; alphabetical and reverse alphabetical order; installation-date sort; Hybrid block-mode sort |
 | Selection | Select/unselect filtered or all apps, favorites, immediate updates in dynamic modes, per-copy selection when other profiles are shown, package-wide copy handling when that option is off |
 | Eligibility | Protect the host and backend packages, recognize shared UIDs, disable/hide unblockable system UIDs, optionally hide apps without INTERNET permission, preserve remembered disabled/removed app selections |
-| Rule scope | All networks or mobile/metered networks per app; VPN-only Wi-Fi scope; per-app Hybrid mode assignment |
+| Rule scope | All networks or mobile/metered networks per app; per-app Hybrid mode assignment |
 | App details | Package/version, min/target SDK, INTERNET permission, icon/name/profile details, Android app-info shortcut where available |
 | Tracker information | Bundled offline Exodus signature registry, DEX/code scan, per-app cache, tracker name/category/website details; no packet inspection or runtime Exodus API calls |
 | Saved profiles | Capture selected apps, firewall mode, per-app modes and Show system apps; name/icon selection; rename/update/delete; activation and optional auto-enable |
@@ -205,7 +204,7 @@ device-wide network behavior.
 
 Before publishing a production APK, exercise the device-dependent paths with
 the intended Android versions/backends: allow/block and restoration, IPv4/IPv6,
-metered Wi-Fi versus cellular, VPN consent/revocation/network transitions,
+metered Wi-Fi versus cellular, backend loss and network transitions,
 shared UIDs and multiple profiles, lock/unlock and foreground transitions,
 helper/app/service death, reboot/reapply, automation opt-out/rotation, malicious
 backup store rejection, and preservation of Hail data after Firewall reset.

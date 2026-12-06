@@ -37,7 +37,7 @@ data class FirewallOperationReceipt(
     fun diagnosticSummary(): String = buildString {
         appendLine("Hail firewall diagnostic v2")
         appendLine("Operation: ${operation.name}")
-        appendLine("Backend: ${backend.takeIf { it in setOf("SHIZUKU", "LADB", "ROOT", "VPN") } ?: "UNKNOWN"}")
+        appendLine("Backend: ${backend.takeIf { it in setOf("SHIZUKU", "LADB", "ROOT") } ?: "UNKNOWN"}")
         appendLine("Result: ${if (success && errors.isEmpty() && pendingCount == 0 && !pendingChain && pendingDiagnostics.outstandingFailures == 0) "SUCCESS" else if (success || verifiedCount > 0) "PARTIAL" else "FAILED"}")
         appendLine("Current operation result: ${if (success && errors.isEmpty()) "SUCCESS" else if (success) "PARTIAL" else "FAILED"}")
         appendLine("Error scope: CURRENT_OPERATION")

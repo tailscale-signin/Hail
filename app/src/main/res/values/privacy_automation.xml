@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="privacy_lockdown_surface_title">Privacy lockdown</string>
+    <string name="privacy_lockdown_surface_ready">Tap to start lockdown</string>
+    <string name="privacy_lockdown_surface_requested">Requested · verification needed</string>
+    <string name="privacy_lockdown_surface_busy">Updating protection…</string>
+    <string name="privacy_lockdown_surface_partial">Partial · recheck in Hail</string>
+    <string name="privacy_lockdown_surface_active">Verified · tap to release</string>
+    <string name="privacy_lockdown_widget_summary">Apply or release lockdown for eligible apps in your Hail list.</string>
+    <string name="privacy_lockdown_widget_manual">Add Privacy lockdown from your launcher’s widget picker.</string>
+</resources>
