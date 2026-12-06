@@ -40,6 +40,7 @@ object TrackerDetailsDialog {
         onOpenSettings: (() -> Unit)? = null,
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        var explicitScanPending = false
         val column = trackerColumn(context)
         column.addView(trackerText(context, packageName).apply { setTextIsSelectable(true) })
         extraInfo?.takeIf { it.isNotBlank() }?.let { column.addView(trackerText(context, it)) }
@@ -83,7 +84,8 @@ object TrackerDetailsDialog {
         }.apply { visibility = if (onOpenSettings != null || userId == android.os.Process.myUid() / 100000) View.VISIBLE else View.GONE })
         fun render(result: ScanResult?) {
             details.removeAllViews()
-            summary.text = if (result == null) context.getString(R.string.hail_tracker_scanning)
+            summary.text = if (result == null) context.getString(if (explicitScanPending)
+                R.string.hail_tracker_scanning else R.string.hail_tracker_not_scanned)
                 else TrackerPresentation.summary(context, result)
             inspect.isEnabled = (result as? ScanResult.Success)?.inspection != null
             inspect.setOnClickListener {
@@ -128,24 +130,29 @@ object TrackerDetailsDialog {
                 null -> Unit
             }
         }
-        rescan.setOnClickListener {
+        fun requestScan(refresh: Boolean) {
+            explicitScanPending = true
             rescan.isEnabled = false
             summary.setText(R.string.hail_tracker_scanning)
             scope.launch {
-                try {
-                    render(TrackerRepository.scan(context, packageName, userId, priority = true, refresh = true))
+                val result = try {
+                    TrackerRepository.scan(context, packageName, userId, priority = true, refresh = refresh)
                 } finally {
+                    explicitScanPending = false
                     rescan.isEnabled = true
                 }
+                // An exhausted supersession retry is a real unavailable result, not an endless spinner.
+                render(result)
             }
         }
+        rescan.setOnClickListener { requestScan(refresh = true) }
         dialog.setOnDismissListener { scope.cancel() }
         dialog.show()
         scope.launch {
             TrackerRepository.results.map { it[AppKey.of(userId, packageName)] }.distinctUntilChanged().collect(::render)
         }
         // Opening details is an explicit read request even when automatic scanning is disabled.
-        scope.launch { TrackerRepository.scan(context, packageName, userId, priority = true) }
+        requestScan(refresh = false)
     }
 
     private fun showSdk(context: Context, tracker: Tracker, evidence: List<String>, owner: LifecycleOwner?) {

@@ -38,7 +38,7 @@ object TrackerRepository {
     private data class Request(
         val context: Context, val packageName: String, val userId: Int, val generation: Long,
         var priority: Boolean, var forced: Boolean, var refresh: Boolean,
-        val reply: CompletableDeferred<TrackerScanner.ScanResult> = CompletableDeferred(),
+        val reply: CompletableDeferred<TrackerScanAttempt> = CompletableDeferred(),
     ) { val key: String = AppKey.of(userId, packageName) }
 
     @Suppress("UNUSED_PARAMETER")
@@ -57,19 +57,21 @@ object TrackerRepository {
         scope.launch {
             for ((name, user) in snapshot) {
                 if (!force && !TrackerPreferences.automaticScanning(appContext)) break
-                enqueue(appContext, name, user, priority = false, force = force, useRecent = false).await()
+                if (force) scan(appContext, name, user) else
+                    enqueue(appContext, name, user, priority = false, force = false, useRecent = false).await()
             }
         }
     }
 
     /** Explicit requests run even when automatic scanning is disabled and join any existing scan. */
     suspend fun scan(context: Context, packageName: String, userId: Int = 0, priority: Boolean = false,
-        refresh: Boolean = false): TrackerScanner.ScanResult =
+        refresh: Boolean = false): TrackerScanner.ScanResult = TrackerScanRetry.currentInstallation {
         enqueue(context, packageName, userId, priority, force = true, useRecent = false, refresh = refresh).await()
+    }
 
     private fun enqueue(context: Context, packageName: String, userId: Int, priority: Boolean,
-        force: Boolean, useRecent: Boolean, refresh: Boolean = false): CompletableDeferred<TrackerScanner.ScanResult> = synchronized(lock) {
-        if (packageName.isBlank() || userId < 0) return@synchronized CompletableDeferred(TrackerScanner.ScanResult.Failed)
+        force: Boolean, useRecent: Boolean, refresh: Boolean = false): CompletableDeferred<TrackerScanAttempt> = synchronized(lock) {
+        if (packageName.isBlank() || userId < 0) return@synchronized CompletableDeferred(TrackerScanAttempt(TrackerScanner.ScanResult.Failed))
         val key = AppKey.of(userId, packageName)
         var generation = generations[key] ?: 0L
         running?.takeIf { it.key == key && it.generation == generation && (!refresh || it.refresh) }?.let {
@@ -87,13 +89,13 @@ object TrackerRepository {
             generations[key] = generation
         }
         if (useRecent && key !in dirty && SystemClock.elapsedRealtime() - (validatedAt[key] ?: -VALIDATED_FOR_MS) < VALIDATED_FOR_MS) {
-            mutableResults.value[key]?.let { return@synchronized CompletableDeferred(it) }
+            mutableResults.value[key]?.let { return@synchronized CompletableDeferred(TrackerScanAttempt(it)) }
         }
         if (pending.size >= MAX_PENDING) {
             // Row prefetch is best effort. Make room for an explicit/visible request without spawning parallel scans.
             val replace = if (priority || force) pending.entries.firstOrNull { !it.value.priority && !it.value.forced } else null
-            if (replace == null) return@synchronized CompletableDeferred(TrackerScanner.ScanResult.Failed)
-            pending.remove(replace.key)?.reply?.complete(TrackerScanner.ScanResult.Failed)
+            if (replace == null) return@synchronized CompletableDeferred(TrackerScanAttempt(TrackerScanner.ScanResult.Failed))
+            pending.remove(replace.key)?.reply?.complete(TrackerScanAttempt(TrackerScanner.ScanResult.Failed))
         }
         val request = Request(context.applicationContext, packageName, userId, generation, priority, force, refresh)
         pending[key] = request
@@ -117,7 +119,7 @@ object TrackerRepository {
                 next.value.also { running = it }
             }
             val shouldRun = request.forced || TrackerPreferences.automaticScanning(request.context)
-            val result = if (shouldRun) {
+            val outcome = if (shouldRun) {
                 val mustForget: Boolean
                 val bypassCache: Boolean
                 synchronized(lock) {
@@ -125,18 +127,26 @@ object TrackerRepository {
                     bypassCache = dirty.remove(request.key) || request.refresh
                 }
                 if (mustForget) TrackerScanner.invalidateDisk(request.context, request.packageName, request.userId, forget = true)
-                TrackerScanner.performScan(request.context, request.packageName, request.userId, bypassCache) { persist ->
-                    // The generation check and writes are atomic relative to uninstall/invalidation.
-                    synchronized(lock) { if ((generations[request.key] ?: 0L) == request.generation) persist() }
+                try {
+                    TrackerScanAttempt(TrackerScanner.performScan(request.context, request.packageName, request.userId, bypassCache) { persist ->
+                        // The generation check and writes are atomic relative to uninstall/invalidation.
+                        synchronized(lock) { if ((generations[request.key] ?: 0L) == request.generation) persist() }
+                    })
+                } catch (_: TrackerScanSupersededException) {
+                    TrackerScanAttempt(TrackerScanner.ScanResult.Failed, superseded = true)
                 }
-            } else TrackerScanner.ScanResult.Failed
+            } else TrackerScanAttempt(TrackerScanner.ScanResult.Failed)
             synchronized(lock) {
-                if (shouldRun && (generations[request.key] ?: 0L) == request.generation) {
-                    mutableResults.value = mutableResults.value + (request.key to result)
+                val superseded = outcome.superseded || (generations[request.key] ?: 0L) != request.generation
+                if (shouldRun && !superseded) {
+                    mutableResults.value = mutableResults.value + (request.key to outcome.result)
                     validatedAt[request.key] = SystemClock.elapsedRealtime()
+                } else if (superseded) {
+                    mutableResults.value = mutableResults.value - request.key
+                    validatedAt.remove(request.key)
                 }
                 running = null
-                request.reply.complete(if ((generations[request.key] ?: 0L) == request.generation) result else TrackerScanner.ScanResult.Failed)
+                request.reply.complete(outcome.copy(superseded = superseded))
             }
         }
     }
@@ -152,7 +162,7 @@ object TrackerRepository {
                 generations[key] = (generations[key] ?: 0L) + 1
                 if (refresh) dirty.add(key)
                 validatedAt.remove(key)
-                pending.remove(key)?.reply?.complete(TrackerScanner.ScanResult.Failed)
+                pending.remove(key)?.reply?.complete(TrackerScanAttempt(TrackerScanner.ScanResult.Failed, superseded = true))
             }
             mutableResults.value = mutableResults.value - keys
         }

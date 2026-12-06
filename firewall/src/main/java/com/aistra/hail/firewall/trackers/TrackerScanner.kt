@@ -161,7 +161,7 @@ object TrackerScanner {
             val after = latest.apks.take(MAX_APKS).map { inventory(it, checkCancelled).fingerprint }
             val afterFingerprint = ScanFingerprint(packageName, userId, versionCode(latest.info),
                 latest.info.firstInstallTime, latest.info.lastUpdateTime, database, after, latest.uid)
-            if (afterFingerprint != fingerprint) return ScanResult.Failed
+            if (afterFingerprint != fingerprint) throw TrackerScanSupersededException()
             if (inspectedFiles == 0 && evidence.isEmpty()) return ScanResult.Failed
             if (snapshot.app.flags and ApplicationInfo.FLAG_HAS_CODE != 0 && dexFiles == 0) complete = false
             val pmInspection = inspectPackage(snapshot)
@@ -191,6 +191,7 @@ object TrackerScanner {
                 if (complete) store.write("history", stored)
             }
             result
+        } catch (superseded: TrackerScanSupersededException) { throw superseded
         } catch (cancelled: CancellationException) { throw cancelled
         } catch (_: Exception) { ScanResult.Failed }
     }

@@ -2,6 +2,7 @@ package com.aistra.hail.ui.firewall
 
 import android.view.ContextThemeWrapper
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,7 +30,7 @@ class TrackerRowTest {
 
     @Test fun scanPayloadLeavesExpandedRuleControlsAndSelectionIntact() = withLabels {
         val themed = ContextThemeWrapper(context, FirewallR.style.HailFirewall_Theme_ShizuWall)
-        val parent = RecyclerView(themed)
+        val parent = FrameLayout(themed)
         val app = AppInfo("Example", "com.fixture.app", isSelected = true, uid = 10123,
             appFirewallMode = FirewallTargets.APP_MODE_SCREEN_LOCK)
         var opened: String? = null
@@ -77,7 +78,7 @@ class TrackerRowTest {
         val adapter = AppListAdapter(onAppClick = {}, onAppLongClick = {}, onTrackerClick = { opened = it.key })
         adapter.setTrackerResults(mapOf(main.key to ScanResult.Success(listOf(tracker)),
             profile.key to ScanResult.Success(emptyList(), complete = false)))
-        val holder = adapter.onCreateViewHolder(RecyclerView(themed), 0)
+        val holder = adapter.onCreateViewHolder(FrameLayout(themed), 0)
         val labels = holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_trackerLabels)
         holder.bind(main)
         assertTrue(labels.text.contains(context.getString(FirewallR.string.hail_tracker_analytics)))
