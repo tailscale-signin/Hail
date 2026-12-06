@@ -3,6 +3,8 @@ package com.aistra.hail.firewall.utils
 import android.content.Context
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
+import com.aistra.hail.firewall.shizuku.HelperMigrationPolicy
+import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.services.ForegroundDetectionService
 import com.aistra.hail.firewall.services.ScreenLockMonitorService
@@ -59,6 +61,22 @@ object FirewallReconciler {
             try {
                 do {
                     servedRevision = gate.revision()
+                    // Do not repeatedly replay permanently refused system-UID writes on an
+                    // older helper. A new compatible helper can reopen only the saved upgrade debt.
+                    if (WorkingMode.of(app) == WorkingMode.SHIZUKU &&
+                        ManualFirewallState.hasHelperUpgradeDebt(prefs) &&
+                        FirewallUtils.checkBackendReady(app, showToast = false)) {
+                        // The existing manager retains any old helper needed for recovery.
+                        // Binding can wait; never hold the policy mutation lock over it.
+                        val helper = ShizukuUserServiceManager.obtain(app)
+                        if (helper != null) FirewallUtils.stateLock.withLock {
+                            if (WorkingMode.of(app) == WorkingMode.SHIZUKU &&
+                                ShizukuUserServiceManager.protocolVersion(helper) == HelperMigrationPolicy.CURRENT_VERSION &&
+                                FirewallShizukuConnection.refresh().ready) {
+                                ManualFirewallState.rearmHelperUpgradeRetries(prefs)
+                            }
+                        }
+                    }
                     for (delayMs in FirewallRetryPolicy.delaysMs) {
                         if (!ManualFirewallState.hasPending(prefs) || ManualFirewallState.retryableKeys(prefs).isEmpty()) break
                         delay(delayMs)

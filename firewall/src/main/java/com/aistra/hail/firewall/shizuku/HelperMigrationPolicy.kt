@@ -7,8 +7,11 @@ internal object HelperMigrationPolicy {
 
     // API 12 only reports zero for a live service. Unknown/newer versions must
     // never be removed by guessing their version or ownership.
+    fun isKnownLegacy(observedVersion: Int?): Boolean =
+        observedVersion in setOf(LEGACY_VERSION, 4708, 4709, 4710, 4711)
+
     fun mayReplace(observedVersion: Int, recoveryPending: Boolean, previouslyExposed: Boolean): Boolean =
-        observedVersion in setOf(LEGACY_VERSION, 4708, 4709, 4710, 4711) && !recoveryPending && !previouslyExposed
+        isKnownLegacy(observedVersion) && !recoveryPending && !previouslyExposed
 
     fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, 4710, 4711, CURRENT_VERSION)
     fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion in setOf(4710, 4711, CURRENT_VERSION)

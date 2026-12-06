@@ -35,6 +35,35 @@ class ManualFirewallStateTest {
         assertEquals(setOf("a", "b"), transaction[ManualFirewallState.KEY_REQUESTED])
     }
 
+    @Test fun invalidationKeepsOnlyPreviouslyAuthorizedTransientRetry() {
+        val prefs = MemoryPreferences()
+        val targets = setOf("transient", "permanent", "verified")
+        ManualFirewallState.recordRequest(prefs, targets, emptySet(), intent = true)
+        ManualFirewallState.recordResults(prefs, targets, emptySet(), setOf("verified"), emptySet())
+        ManualFirewallState.recordRetryability(prefs, mapOf(
+            "transient" to "[UID_READBACK_UNAVAILABLE]", "permanent" to "[UID_RULE_CONFLICT]"))
+        ManualFirewallState.invalidateVerification(prefs, targets + "unrelated")
+        assertEquals(setOf("transient"), ManualFirewallState.retryableKeys(prefs))
+        assertEquals(targets, ManualFirewallState.pendingBlocks(prefs))
+    }
+
+    @Test fun helperUpgradeRearmsOnlyOutstandingAuthorizedDebt() {
+        val prefs = MemoryPreferences()
+        val targets = setOf("upgrade", "conflict", "transient")
+        ManualFirewallState.recordRequest(prefs, targets, emptySet(), intent = true)
+        ManualFirewallState.recordRetryability(prefs, mapOf(
+            "upgrade" to "[SHIZUKU_HELPER_UPGRADE_REQUIRED] [UID_READBACK_UNAVAILABLE]",
+            "conflict" to "[SHIZUKU_HELPER_UPGRADE_REQUIRED] [UID_RULE_CONFLICT]",
+            "transient" to "[UID_READBACK_UNAVAILABLE]"))
+        assertTrue(ManualFirewallState.hasHelperUpgradeDebt(prefs))
+        ManualFirewallState.rearmHelperUpgradeRetries(prefs)
+        assertEquals(setOf("upgrade", "transient"), ManualFirewallState.retryableKeys(prefs))
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        ManualFirewallState.recordRequest(prefs, emptySet(), targets, intent = false, replace = true)
+        // Stopping policy cannot rearm a deny, but pending authorized cleanup remains eligible.
+        assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+    }
+
     @Test fun permanentFailureDoesNotReceiveAutomaticRetries() {
         val prefs = MemoryPreferences()
         ManualFirewallState.recordRequest(prefs, setOf("transient", "conflict"), emptySet(), intent = true)

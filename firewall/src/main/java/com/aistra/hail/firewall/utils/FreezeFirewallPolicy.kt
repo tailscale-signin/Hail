@@ -20,8 +20,9 @@ internal object FreezeFirewallPolicy {
 
     /** Missing UID metadata is distinct from an intentional exclusion of a known protected UID. */
     fun eligibilityError(frozen: Boolean, uid: Int?, protectedAlias: Boolean, blockable: Boolean): String? = when {
-        protectedAlias || !blockable -> "This UID cannot be firewalled safely [UID_NOT_BLOCKABLE]"
+        protectedAlias -> "This UID cannot be firewalled safely [UID_NOT_BLOCKABLE]"
         frozen && uid == null -> "Could not resolve firewall UID [UID_UNRESOLVED]"
+        !blockable -> "This UID cannot be firewalled safely [UID_NOT_BLOCKABLE]"
         frozen && !AppIds.isImplicitlyBlockable(requireNotNull(uid)) ->
             "System UID is excluded from automatic freeze blocking [UID_NOT_BLOCKABLE]"
         else -> null

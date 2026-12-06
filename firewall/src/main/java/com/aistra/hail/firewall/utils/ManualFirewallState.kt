@@ -119,8 +119,9 @@ object ManualFirewallState {
     /** A failed live observation invalidates evidence without acquiring or releasing a rule. */
     fun invalidateVerification(prefs: SharedPreferences, targets: Set<String>) {
         if (targets.isEmpty()) return
-        check(write(prefs, policy(prefs).invalidate(targets))
-            .putStringSet(KEY_RETRYABLE, retryableKeys(prefs) - targets).commit()) {
+        // Evidence loss must not cancel already authorized transient recovery debt.
+        // It also must not grant a retry to an unclassified or permanently refused claim.
+        check(write(prefs, policy(prefs).invalidate(targets)).commit()) {
             "Could not invalidate stale firewall verification [POLICY_STORE_FAILED]"
         }
     }
@@ -216,6 +217,24 @@ object ManualFirewallState {
         check(writeFailures(prefs.edit().putStringSet(KEY_RETRYABLE, next)
             .remove(KEY_IN_FLIGHT).remove(KEY_CHAIN_IN_FLIGHT), retained).commit()) {
             "Could not persist firewall retry state [POLICY_STORE_FAILED]"
+        }
+    }
+
+    private fun helperUpgradeTargets(prefs: SharedPreferences): Set<String> {
+        val pending = pendingAllows(prefs) + if (intent(prefs))
+            pendingBlocks(prefs).intersect(requestedKeys(prefs)) else emptySet()
+        return failures(prefs).helperUpgradeTargets(pending)
+    }
+
+    internal fun hasHelperUpgradeDebt(prefs: SharedPreferences): Boolean =
+        helperUpgradeTargets(prefs).isNotEmpty()
+
+    /** Caller holds stateLock and has confirmed the current compatible helper identity. */
+    internal fun rearmHelperUpgradeRetries(prefs: SharedPreferences) {
+        val eligible = helperUpgradeTargets(prefs) - retryableKeys(prefs)
+        if (eligible.isEmpty()) return
+        check(prefs.edit().putStringSet(KEY_RETRYABLE, retryableKeys(prefs) + eligible).commit()) {
+            "Could not persist helper upgrade recovery [POLICY_STORE_FAILED]"
         }
     }
 

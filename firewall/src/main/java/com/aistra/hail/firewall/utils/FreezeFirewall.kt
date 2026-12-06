@@ -350,7 +350,10 @@ object FreezeFirewall {
             val uid = if (frozen) PerUidFirewall.resolveUidChecked(context, pkg) else null
             val error = FreezeFirewallPolicy.eligibilityError(frozen, uid,
                 protectedAlias = aliases.any { it == context.packageName || ShizukuPackageResolver.isShizukuPackage(context, AppKey.packageOf(it)) },
-                blockable = PerUidFirewall.isBlockableKey(context, pkg))
+                // On acquisition use the same fresh UID as the eligibility decision, not
+                // a second cached multi-profile lookup that may refer to an older installation.
+                blockable = if (frozen) uid?.let(AppIds::isBlockable) ?: true
+                    else PerUidFirewall.isBlockableKey(context, pkg))
             if (error != null) errors[pkg] = error
             error == null
         }

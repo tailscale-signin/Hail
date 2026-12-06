@@ -49,6 +49,9 @@ class FreezeFirewallPolicyTest {
         val unresolved = requireNotNull(FreezeFirewallPolicy.eligibilityError(
             frozen = true, uid = null, protectedAlias = false, blockable = true))
         assertEquals(setOf("UID_UNRESOLVED"), FirewallFailureCategories.of(listOf(unresolved)))
+        val unresolvedWithStaleCache = requireNotNull(FreezeFirewallPolicy.eligibilityError(
+            frozen = true, uid = null, protectedAlias = false, blockable = false))
+        assertEquals(setOf("UID_UNRESOLVED"), FirewallFailureCategories.of(listOf(unresolvedWithStaleCache)))
         assertNull(FreezeFirewallPolicy.eligibilityError(
             frozen = true, uid = 10000, protectedAlias = false, blockable = true))
         assertNull(FreezeFirewallPolicy.eligibilityError(
