@@ -121,7 +121,9 @@ object ShizukuUserServiceManager {
                 }
             } else {
                 if (observed.version != HelperMigrationPolicy.CURRENT_VERSION) {
-                    Log.w(TAG, "Existing Shizuku helper retained without replacement [SHIZUKU_MIGRATION_DEFERRED]")
+                    val blockers = HelperMigrationPolicy.replacementBlockers(observed.version, recoveryPending(context), everExposed)
+                    Log.w(TAG, "Existing Shizuku helper ${observed.version} retained; expected ${HelperMigrationPolicy.CURRENT_VERSION}; " +
+                        "blockers=${blockers.joinToString(",")} [SHIZUKU_MIGRATION_DEFERRED]")
                 }
                 observed
             }

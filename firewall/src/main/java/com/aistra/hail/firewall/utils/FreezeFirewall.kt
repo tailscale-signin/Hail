@@ -364,6 +364,15 @@ object FreezeFirewall {
         return errors
     }
 
+    private suspend fun eligibilityError(context: Context, key: String, aliases: Set<String>, frozen: Boolean): String? {
+        val uid = if (frozen) PerUidFirewall.resolveUidChecked(context, key) else null
+        return FreezeFirewallPolicy.eligibilityError(frozen, uid,
+            protectedAlias = aliases.any { AppKey.packageOf(it) == context.packageName ||
+                ShizukuPackageResolver.isShizukuPackage(context, AppKey.packageOf(it)) },
+            blockable = if (frozen) uid?.let(AppIds::isBlockable) ?: true
+                else PerUidFirewall.isBlockableKey(context, key))
+    }
+
     private suspend fun changeLocked(context: Context, prefs: SharedPreferences, packages: Set<String>, frozen: Boolean,
                                      aliasesByPackage: MutableMap<String, Set<String>>): Map<String, String> {
         val errors = linkedMapOf<String, String>()
@@ -378,13 +387,7 @@ object FreezeFirewall {
             PrivacyEnforcementCoordinator.trackedLockdownKeys(context)
         val eligible = packages.filterTo(linkedSetOf()) { pkg ->
             val aliases = groups.getValue(pkg)
-            val uid = if (frozen) PerUidFirewall.resolveUidChecked(context, pkg) else null
-            val error = FreezeFirewallPolicy.eligibilityError(frozen, uid,
-                protectedAlias = aliases.any { it == context.packageName || ShizukuPackageResolver.isShizukuPackage(context, AppKey.packageOf(it)) },
-                // On acquisition use the same fresh UID as the eligibility decision, not
-                // a second cached multi-profile lookup that may refer to an older installation.
-                blockable = if (frozen) uid?.let(AppIds::isBlockable) ?: true
-                    else PerUidFirewall.isBlockableKey(context, pkg))
+            val error = eligibilityError(context, pkg, aliases, frozen)
             if (error != null) errors[pkg] = error
             error == null
         }
@@ -582,7 +585,17 @@ object FreezeFirewall {
             // Only persisted acquisition debt can authorize another deny attempt. Invalidating
             // a completed owner's cached evidence never creates new mutation authority.
             if (observations.values.any { "[UID_CHAIN_READBACK]" in it.error }) return@withLock emptySet<String>()
-            val acquisition = FreezeFirewallPolicy.acquisitionCandidates(targets.frozen, pending(prefs), fresh)
+            val candidates = FreezeFirewallPolicy.acquisitionCandidates(targets.frozen, pending(prefs), fresh)
+            // Recheck current installation identity without replaying a known unsupported
+            // acquisition. Retain pending intent and reason; the write path checks again.
+            val acquisition = candidates.filterTo(linkedSetOf()) { key ->
+                val error = eligibilityError(context, key, aliases.getOrPut(key) { group(context, key) }, true)
+                if (error != null) {
+                    checked.add(key)
+                    errors[key] = error
+                }
+                error == null
+            }
             val outsideOwners = owners(prefs) - targets.frozen - releases(prefs) - automaticReleases(prefs)
             if (acquisition.isNotEmpty() && outsideOwners.isNotEmpty() && PerUidFirewall.chainEnabled(context) != true) {
                 val allOwners = owners(prefs) - releases(prefs) - automaticReleases(prefs)

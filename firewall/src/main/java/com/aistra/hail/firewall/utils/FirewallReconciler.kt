@@ -43,6 +43,14 @@ object FirewallReconciler {
             ForegroundDetectionService.sync(app)
             ScreenLockMonitorService.sync(app)
             request(app)
+            // A compatible helper can be published without changing the host server
+            // generation. Reopen only saved authorized debt.
+            scope.launch {
+                ShizukuUserServiceManager.availability.collect { available ->
+                    if (available && WorkingMode.of(app) == WorkingMode.SHIZUKU &&
+                        ManualFirewallState.hasHelperUpgradeDebt(prefs)) request(app)
+                }
+            }
             FirewallShizukuConnection.states().map { it.ready to it.generation }.distinctUntilChanged().collect { (ready, _) ->
                 if (ready && WorkingMode.of(app) == WorkingMode.SHIZUKU) request(app)
             }

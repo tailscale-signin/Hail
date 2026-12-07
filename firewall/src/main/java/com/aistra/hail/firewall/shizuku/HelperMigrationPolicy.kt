@@ -10,8 +10,15 @@ internal object HelperMigrationPolicy {
     fun isKnownLegacy(observedVersion: Int?): Boolean =
         observedVersion in setOf(LEGACY_VERSION, 4708, 4709, 4710, 4711, 4712)
 
+    /** Stable diagnostic categories explain why a destructive replacement is forbidden. */
+    fun replacementBlockers(observedVersion: Int, recoveryPending: Boolean, previouslyExposed: Boolean): Set<String> = buildSet {
+        if (!isKnownLegacy(observedVersion)) add("UNKNOWN_OR_CURRENT_PROTOCOL")
+        if (recoveryPending) add("ACTIVE_OWNERSHIP_OR_RECOVERY")
+        if (previouslyExposed) add("HELPER_ALREADY_EXPOSED")
+    }
+
     fun mayReplace(observedVersion: Int, recoveryPending: Boolean, previouslyExposed: Boolean): Boolean =
-        isKnownLegacy(observedVersion) && !recoveryPending && !previouslyExposed
+        replacementBlockers(observedVersion, recoveryPending, previouslyExposed).isEmpty()
 
     fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, 4710, 4711, 4712, CURRENT_VERSION)
     fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion in setOf(4710, 4711, 4712, CURRENT_VERSION)

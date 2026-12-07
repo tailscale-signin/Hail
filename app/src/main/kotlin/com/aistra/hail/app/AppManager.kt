@@ -38,11 +38,19 @@ object AppManager {
         }
 
     private val mutations = PriorityMutationGate()
+    private val automaticFreezeRestrictions = AutomaticFreezeRestrictions()
+
+    internal fun invalidateAutomaticFreezeRestriction(packageName: String) =
+        automaticFreezeRestrictions.invalidate(packageName)
+
+    internal fun automaticFreezeRestriction(packageName: String, mode: String): String? =
+        automaticFreezeRestrictions.reason(packageName, mode, android.os.SystemClock.elapsedRealtime())
     private val changed = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val changes = changed.asSharedFlow()
 
     /** Backend reconnects invalidate package availability just like a completed package change. */
     internal fun backendChanged() {
+        automaticFreezeRestrictions.clear()
         AppMetadataRepository.invalidate()
         changed.tryEmit(Unit)
     }
@@ -164,6 +172,8 @@ object AppManager {
                         HLog.e(error)
                         val cause = (error as? InvocationTargetException)?.targetException ?: error
                         failureReasons[pkg] = (cause.message?.lineSequence()?.firstOrNull() ?: cause.javaClass.simpleName).take(350)
+                        if (frozen && shellDisable) automaticFreezeRestrictions.record(pkg, mode,
+                            cause, android.os.SystemClock.elapsedRealtime())
                     }
                     val scanned = FreezeBatch.run(packages, BuildConfig.APPLICATION_ID, frozen,
                         state = packageState@{ pkg ->

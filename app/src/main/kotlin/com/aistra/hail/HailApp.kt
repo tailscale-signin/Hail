@@ -54,7 +54,12 @@ class HailApp : Application() {
                 ShizukuConnection.refreshAsync()
                 scheduleMaintenanceAfterDraw(activity)
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-                scheduleFreezeFirewallReconcile()
+                // Transparent shortcut activities must not start an unrelated full UID
+                // scan on the launch path. Explicit and backend/package events still run.
+                if (activity is com.aistra.hail.ui.main.MainActivity &&
+                    resumeFirewallRecheck.admit(android.os.SystemClock.elapsedRealtime())) {
+                    scheduleFreezeFirewallReconcile()
+                }
                 PrivacyRuntime.requestRecovery(app)
                 val version = ShortcutPinStaging.recoveryVersion()
                 appScope.launch(shortcutDispatcher) {
@@ -131,6 +136,7 @@ class HailApp : Application() {
             override fun onReceive(context: Context, intent: Intent) {
                 val pkg = intent.data?.schemeSpecificPart ?: return
                 LauncherChangeSignals.changed(pkg)
+                AppManager.invalidateAutomaticFreezeRestriction(pkg)
                 TrackerRuntime.onPackageChanged(context, intent)
                 PrivacyRuntime.onPackageChanged(context, pkg,
                     intent.action == Intent.ACTION_PACKAGE_REMOVED && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false))
@@ -177,6 +183,7 @@ class HailApp : Application() {
     private val firewallReconcileRequests = FreezeReconcileRequests()
     private var shortcutIconRepair: Job? = null
     private var maintenanceDraw: OneShotPreDrawListener? = null
+    private val resumeFirewallRecheck = com.aistra.hail.app.ResumeFirewallRecheck()
     private var shortcutIconRepairRequested = false
     private var startupWidgetsChecked = false
     private var lastServiceState: Pair<Boolean, Boolean>? = null

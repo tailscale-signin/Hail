@@ -68,13 +68,19 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         } else emptySet()
         val notifying = if (HailData.skipNotifyingApp) AutoFreezeService.notifyingPackages()
             ?: return@withContext skip("Notification access unavailable") else emptySet()
+        // Preserve enabled input methods and avoid repeatedly submitting explicit Android refusals.
+        val enabledInputMethods = runCatching {
+            context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.enabledInputMethodList?.map { it.packageName }?.toSet().orEmpty()
+        }.getOrDefault(emptySet())
         val packages = withContext(Dispatchers.Main.immediate) {
             HailData.checkedList.mapNotNull {
                 val reason = when {
                     it.whitelisted -> "Whitelisted"
                     it.packageName in foreground -> if (screenOff) "Foreground at screen-off" else "Foreground package"
                     it.packageName in notifying -> "Active notification"
-                    else -> null
+                    it.packageName in enabledInputMethods -> "Enabled input method is protected from automatic freeze"
+                    else -> AppManager.automaticFreezeRestriction(it.packageName, mode)
                 }
                 if (reason == null) it.packageName else {
                     trace?.skipped(it.packageName, reason)
