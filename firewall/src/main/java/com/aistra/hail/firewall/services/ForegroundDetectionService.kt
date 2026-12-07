@@ -70,7 +70,6 @@ class ForegroundDetectionService : Service() {
         private const val CHANNEL_ID = "smart_foreground_channel"
         private const val NOTIFICATION_ID = 4002
         private const val RECONCILE_INTERVAL_MS = 3000L
-        private const val SETTLE_RECHECK_MS = 350L
         const val KEY_TEMPORARY_PACKAGES = "firewall_temporary_packages"
         const val KEY_PROTECTION_ERROR = "firewall_foreground_protection_error"
 
@@ -634,13 +633,17 @@ class ForegroundDetectionService : Service() {
             return
         }
 
-        delay(SETTLE_RECHECK_MS)
+        // A queued watch sample can already be stale after rapid task switches.
+        // Read the current task instead of waiting 350 ms and dropping both tasks
+        // when the two samples differ. The privileged write still confirms focus
+        // immediately before and after granting its bounded lease.
         val confirm = ForegroundTaskProbe.query(applicationContext)
-        if (ForegroundPolicy.confirmed(packageName, confirm, deviceUnlocked()) == null) {
+        if (confirm.isNullOrBlank() || !deviceUnlocked() || isTransientOverlayPackage(confirm)) {
             revokeTemporaryAccess()
             return
         }
-        processPackageChange(packageName)
+        if (confirm == currentForegroundPackage) healBlockedForegroundApp(confirm)
+        else processPackageChange(confirm)
     }
 
     private suspend fun healBlockedForegroundApp(packageName: String) {
@@ -749,14 +752,8 @@ class ForegroundDetectionService : Service() {
         if (INPUT_METHOD_PACKAGES.contains(packageName)) return true
         if (dynamicSkipPackages.contains(packageName)) return true
 
-        if (packageName.contains("launcher", ignoreCase = true)) return true
-        if (packageName.startsWith("com.android.") && !packageName.contains("chrome")) return true
-        if (packageName.contains("inputmethod", ignoreCase = true) ||
-            packageName.contains("keyboard", ignoreCase = true) ||
-            packageName.contains(".ime.", ignoreCase = true) ||
-            packageName.endsWith(".ime", ignoreCase = true)) {
-            return true
-        }
+        // Package-name substrings do not establish a launcher, IME or protected UID.
+        // Keep actual platform/role exclusions; the UID policy also rejects system UIDs.
         return false
     }
 
@@ -787,16 +784,14 @@ class ForegroundDetectionService : Service() {
         if (OVERLAY_PACKAGES.contains(packageName)) return true
         if (INPUT_METHOD_PACKAGES.contains(packageName)) return true
         if (dynamicImePackages.contains(packageName)) return true
-        return packageName.contains("inputmethod", ignoreCase = true) ||
-                packageName.contains("keyboard", ignoreCase = true) ||
-                packageName.contains(".ime.", ignoreCase = true) ||
-                packageName.endsWith(".ime", ignoreCase = true)
+        return false
     }
 
     private suspend fun handleForegroundAppChange(previousPackage: String?, newPackage: String) {
         val success = updateFirewallRules(previousPackage, newPackage)
 
         if (success) {
+            lastLeaseRenewedAt = SystemClock.elapsedRealtime()
             protectionError("")
             sharedPreferences.edit()
                 .putString(MainActivity.KEY_SMART_FOREGROUND_APP, newPackage)
