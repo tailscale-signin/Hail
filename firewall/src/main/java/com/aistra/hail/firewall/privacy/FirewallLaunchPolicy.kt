@@ -2,16 +2,16 @@ package com.aistra.hail.firewall.privacy
 
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.firewall.firewall.FirewallTargets
+import com.aistra.hail.firewall.utils.AppKey
 import org.json.JSONObject
 
-/** Current identity and a short duplicate-suppression window live only in memory, never history. */
+/** Current identity and a per-app cooldown live only in memory; no persistent launch history. */
 internal class FirewallLaunchPolicy {
     data class Ticket(val key: String, val revision: Long)
 
     private var foreground: String? = null
     private var revision = 0L
-    private var lastShownKey: String? = null
-    private var lastShownAt = -1L
+    private val lastShownAtByApp = mutableMapOf<String, Long>()
     private var lastShownRevision = -1L
 
     @Synchronized fun observe(key: String?): Ticket? {
@@ -32,22 +32,34 @@ internal class FirewallLaunchPolicy {
         return Ticket(key, revision)
     }
 
-    /** Coalesce the trusted launch callback with a task-stack callback for that same launch. */
+    /** Skip expensive rule readback when a toast cannot be displayed yet. */
+    @Synchronized fun canDisplay(ticket: Ticket, now: Long): Boolean {
+        lastShownAtByApp.entries.removeAll { (_, shownAt) -> now >= shownAt && now - shownAt >= COOLDOWN_MS }
+        return isCurrent(ticket) && lastShownRevision != ticket.revision && ticket.key !in lastShownAtByApp
+    }
+
+    /** Consume the per-app cooldown only after fresh protection evidence passes. */
     @Synchronized fun takeForDisplay(ticket: Ticket, now: Long): Boolean {
-        if (!isCurrent(ticket)) return false
-        if (lastShownRevision == ticket.revision) return false
-        if (lastShownKey == ticket.key && lastShownAt >= 0 && now >= lastShownAt && now - lastShownAt < 1_000L) return false
-        lastShownKey = ticket.key
-        lastShownAt = now
+        if (!canDisplay(ticket, now)) return false
+        lastShownAtByApp[ticket.key] = now
         lastShownRevision = ticket.revision
         return true
     }
 
     @Synchronized fun reset() {
-        foreground = null; revision++; lastShownKey = null; lastShownAt = -1L; lastShownRevision = -1L
+        foreground = null
+        revision++
+        // Switching off notifications invalidates pending tickets, not a cooldown
+        // for an app we already notified about during this process.
     }
 
     companion object {
+        const val COOLDOWN_MS = 60_000L
+
+        /** HOME is a different Android role from ordinary LAUNCHER app icons. */
+        fun isNonLauncher(key: String, homePackages: Set<String>?): Boolean =
+            homePackages != null && AppKey.packageOf(key) !in homePackages
+
         /** A temporary deny cannot make a conditional app policy an Always policy. */
         fun hasUnconditionalScope(modeName: String?, appModesJson: String?, key: String,
                                   meteredOnly: Boolean): Boolean {

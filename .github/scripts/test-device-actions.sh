@@ -48,6 +48,10 @@ adb shell -T 'run-as com.aistra.hail.debug sh -c "cat > files/v1/tags.json"' <<'
 JSON
 install_fixture() {
     local name="$1" enabled="${2:-true}" label="${3:-Hail fixture $1}"
+    local home_filter=""
+    if [[ "$name" == two ]]; then
+        home_filter='<activity-alias android:name=".HomeActivity" android:targetActivity="android.app.Activity" android:enabled="false" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /><category android:name="android.intent.category.DEFAULT" /></intent-filter></activity-alias>'
+    fi
     cat > "$fixture_dir/AndroidManifest.xml" <<XML
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.aistra.hail.testfixture.$name" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="36" />
@@ -58,6 +62,7 @@ install_fixture() {
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        $home_filter
     </application>
 </manifest>
 XML

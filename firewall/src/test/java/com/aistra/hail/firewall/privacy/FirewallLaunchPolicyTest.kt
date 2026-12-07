@@ -110,13 +110,55 @@ class FirewallLaunchPolicyTest {
         assertTrue(policy.isCurrent(work))
     }
 
-    @Test fun repeatedShortcutLaunchesWorkWithoutAnExternalWatcher() {
+    @Test fun repeatedShortcutLaunchesRespectTheFullMinuteWithoutAnExternalWatcher() {
         val policy = FirewallLaunchPolicy()
-        val first = policy.launched("com.example.one")
+        val first = policy.launched(app)
         assertTrue(policy.takeForDisplay(first, 1_000))
-        val reopened = policy.launched("com.example.one")
+        val reopened = policy.launched(app)
         assertFalse(policy.isCurrent(first))
-        assertTrue(policy.takeForDisplay(reopened, 5_000))
+        assertFalse(policy.takeForDisplay(reopened, 5_000))
+        assertFalse(policy.takeForDisplay(reopened, 60_999))
+        assertTrue(policy.takeForDisplay(policy.launched(app), 61_000))
+    }
+
+    @Test fun switchingBetweenAppsDoesNotResetEitherCooldown() {
+        val policy = FirewallLaunchPolicy()
+        assertTrue(policy.takeForDisplay(policy.launched(app), 1_000))
+        assertTrue(policy.takeForDisplay(policy.launched("com.example.two"), 2_000))
+        assertFalse(policy.takeForDisplay(policy.launched(app), 3_000))
+        assertFalse(policy.takeForDisplay(policy.launched("com.example.two"), 61_999))
+        assertTrue(policy.takeForDisplay(policy.launched(app), 62_000))
+        assertTrue(policy.takeForDisplay(policy.launched("com.example.two"), 62_000))
+    }
+
+    @Test fun optingOutAndScreenOffCannotBypassAnExistingCooldown() {
+        val policy = FirewallLaunchPolicy()
+        assertTrue(policy.takeForDisplay(policy.launched(app), 1_000))
+        policy.observe(null)
+        policy.reset()
+        assertFalse(policy.takeForDisplay(policy.launched(app), 10_000))
+        assertTrue(policy.takeForDisplay(policy.launched(app), 61_000))
+    }
+
+    @Test fun profilesHaveIndependentCooldownsAndHomePackagesAreAlwaysExcluded() {
+        val policy = FirewallLaunchPolicy()
+        assertTrue(policy.takeForDisplay(policy.launched(app), 1_000))
+        assertTrue(policy.takeForDisplay(policy.launched("10:$app"), 2_000))
+        val homes = setOf("com.asus.launcher", "com.example.customhome")
+        assertFalse(FirewallLaunchPolicy.isNonLauncher("com.asus.launcher", homes))
+        assertFalse(FirewallLaunchPolicy.isNonLauncher("10:com.example.customhome", homes))
+        assertTrue(FirewallLaunchPolicy.isNonLauncher("com.example.launchername", homes))
+        assertFalse(FirewallLaunchPolicy.isNonLauncher(app, null))
+    }
+
+    @Test fun preliminaryEligibilityDoesNotConsumeCooldown() {
+        val policy = FirewallLaunchPolicy()
+        val ticket = policy.launched(app)
+        assertTrue(policy.canDisplay(ticket, 1_000))
+        assertTrue(policy.canDisplay(ticket, 1_001))
+        assertTrue(policy.takeForDisplay(ticket, 1_002))
+        assertFalse(policy.canDisplay(ticket, 61_002)) // Same launch, no periodic toast.
+        assertTrue(policy.canDisplay(policy.launched(app), 61_002))
     }
 
     @Test fun simultaneousTaskCallbackAndTrustedLaunchOnlyDisplayOnce() {
