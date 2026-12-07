@@ -24,6 +24,7 @@ import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
+import com.aistra.hail.firewall.privacy.ForegroundPrivacyEvents
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
@@ -610,9 +611,38 @@ class FirewallNetworkTest {
             waitFor("A background selected app is blocked") { PerUidFirewall.readRule(context, targetUid, 9) == 2 }
             assertBlockedWhileRunning(target)
             val beforeForeground = count(target)
-            launch(target)
-            waitFor("Opening the target temporarily allows it") {
-                PerUidFirewall.readRule(context, targetUid, 9) == 0 && count(target) >= beforeForeground + 3
+            val observedDuringControl = java.util.concurrent.atomic.AtomicBoolean(false)
+            ForegroundPrivacyEvents.setConsumer(context, true) { key ->
+                if (key == target) observedDuringControl.set(true)
+            }
+            try {
+                lateinit var repeatedOn: Deferred<FirewallOperationReceipt>
+                FirewallUtils.stateLock.withLock {
+                    // Hold only the policy mutation, not foreground observation. The
+                    // same target must recover when an unchanged On finishes.
+                    repeatedOn = FirewallOperations.toggle(context, true)
+                    assertTrue("Repeated On is admitted while the existing policy stays enabled",
+                        FirewallOperations.hasPendingControls(context) && ManualFirewallState.intent(prefs))
+                    launch(target)
+                    waitFor("The service processes the focused target while On is pending") {
+                        observedDuringControl.get()
+                    }
+                    assertTrue(repeatedOn.isActive)
+                    assertEquals("A pending control cannot grant temporary networking", 2,
+                        PerUidFirewall.readRule(context, targetUid, 9))
+                    assertTrue(prefs.getStringSet(ForegroundDetectionService.KEY_TEMPORARY_PACKAGES,
+                        emptySet()).orEmpty().isEmpty())
+                }
+                val reapplied = repeatedOn.await()
+                assertTrue(reapplied.diagnosticSummary(), reapplied.success && reapplied.errors.isEmpty())
+                assertFalse(FirewallOperations.hasPendingControls(context))
+                waitFor("Completing unchanged On resumes access without switching the focused app") {
+                    PerUidFirewall.readRule(context, targetUid, 9) == 0 && count(target) >= beforeForeground + 3
+                }
+                assertTrue("The target remains visible throughout control completion", device.hasObject(By.pkg(target)))
+            } finally {
+                // Restore the normal app-owned consumer and its saved automation settings.
+                com.aistra.hail.privacy.PrivacyRuntime.requestRecovery(context)
             }
             device.pressHome()
             waitFor("Leaving the target reblocks it") { PerUidFirewall.readRule(context, targetUid, 9) == 2 }

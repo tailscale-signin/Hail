@@ -242,10 +242,17 @@ class ForegroundDetectionService : Service() {
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         if (FirewallControlPresentation.changed(key)) updateNotification(lastManagedPackage)
-        if (key in setOf(MainActivity.KEY_FIREWALL_ENABLED, ManualFirewallState.KEY_INTENT, MainActivity.KEY_FIREWALL_MODE,
+        val controlChanged = FirewallControlRequests.changed(key)
+        if (controlChanged || key in setOf(MainActivity.KEY_FIREWALL_ENABLED, ManualFirewallState.KEY_INTENT, MainActivity.KEY_FIREWALL_MODE,
                 MainActivity.KEY_WORKING_MODE, MainActivity.KEY_SELECTED_APPS, MainActivity.KEY_APP_MODES)) {
             recoveryRequested = true
             focusRevision.incrementAndGet()
+        }
+        if (controlChanged) {
+            // An On request can finish without changing any policy preference. Its
+            // temporary refusal still needs a fresh decision for the same task.
+            lastFallbackSampleAt = -1L
+            reconcile.trySend(Unit)
         }
         when (key) {
             FirewallPrivacy.KEY_LAUNCH_TOAST, MainActivity.KEY_ACTIVE_PACKAGES, ManualFirewallState.KEY_VERIFIED -> {
@@ -667,6 +674,7 @@ class ForegroundDetectionService : Service() {
             revokeTemporaryAccess()
             return
         }
+        if (deferForegroundForPendingControl()) return
 
         if (cachedFirewallMode == FirewallMode.FOCUS_TRACKER) {
             processFocusTracker(packageName)
@@ -763,13 +771,22 @@ class ForegroundDetectionService : Service() {
 
     private suspend fun processPackageChange(newPackage: String) {
         if (cachedFirewallMode !in SMART_MODES || !cachedFirewallEnabled) return
+        if (deferForegroundForPendingControl()) return
         val revision = focusRevision.get()
         if (!ForegroundPolicy.needsPolicyReevaluation(currentForegroundPackage, newPackage,
                 lastSmartPolicyRevision, revision)) return
-        lastSmartPolicyRevision = revision
 
         val isPlatformSkip = shouldAlwaysSkipPackage(newPackage)
         val shouldManage = !isPlatformSkip && PerUidFirewall.canTemporarilyAllow(this, newPackage)
+        // Eligibility can suspend for a profile lookup. Never settle a transient
+        // control refusal, including a request that completed during that lookup.
+        if (deferForegroundForPendingControl()) return
+        if (revision != focusRevision.get()) {
+            revokeTemporaryAccess()
+            currentForegroundPackage = null
+            return
+        }
+        lastSmartPolicyRevision = revision
 
         if (!shouldManage) {
             // Restore all outstanding temporary rules, not merely the last remembered
@@ -791,6 +808,14 @@ class ForegroundDetectionService : Service() {
         lastManagedPackage = newPackage
 
         handleForegroundAppChange(previous, newPackage)
+    }
+
+    private suspend fun deferForegroundForPendingControl(): Boolean {
+        if (FirewallControlRequests.pending(sharedPreferences) == null) return false
+        revokeTemporaryAccess()
+        currentForegroundPackage = null
+        lastSmartPolicyRevision = -1L
+        return true
     }
 
     private fun isPackageSelected(key: String): Boolean {
