@@ -47,9 +47,11 @@ object ForegroundTaskProbe {
                 WorkingMode.SHIZUKU -> when (val sample = shizukuProbe.sample {
                     if (!Shizuku.pingBinder()) null else {
                         val helper = ShizukuUserServiceManager.obtain(context)
+                        val binding = helper?.let { ShizukuUserServiceManager.bindingEpoch(it) }
                         val reply = helper?.foregroundTask
-                        // A late reply from a retired helper is not current evidence.
-                        reply.takeIf { helper != null && ShizukuUserServiceManager.protocolVersion(helper) != null }
+                        // A late reply from a retired or republished helper is not current evidence.
+                        reply.takeIf { helper != null && FirewallObservationFence.sameEpoch(binding,
+                            ShizukuUserServiceManager.bindingEpoch(helper)) }
                     }
                 }) {
                     is DiagnosticSample.Value -> sample.value

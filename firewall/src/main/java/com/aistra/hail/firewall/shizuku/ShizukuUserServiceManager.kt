@@ -16,6 +16,7 @@ import com.aistra.hail.firewall.utils.FirewallControlRequests
 import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.BuildConfig
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
+import com.aistra.hail.firewall.firewall.FirewallObservationFence
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.FirewallUtils
@@ -54,6 +55,14 @@ object ShizukuUserServiceManager {
     private var everExposed = false
 
     private val generation = AtomicLong()
+    private var bindingPublication = 0L
+
+    /** Identity of the published helper, without binding, IPC or changing policy. */
+    @Synchronized internal fun bindingEpoch(helper: IShizuWallUserService? = null): FirewallObservationFence.Epoch? {
+        val current = service ?: return null
+        if (!_availability.value || serviceVersion == null || (helper != null && current.asBinder() != helper.asBinder())) return null
+        return FirewallObservationFence.Epoch(generation.get(), bindingPublication)
+    }
     private val previousServices = CopyOnWriteArrayList<IShizuWallUserService>()
     private val _availability = MutableStateFlow(false)
     val availability: StateFlow<Boolean> = _availability
@@ -221,6 +230,7 @@ object ShizukuUserServiceManager {
     private fun publish(helper: IShizuWallUserService, expected: Long, version: Int? = serviceVersion): IShizuWallUserService {
         checkGeneration(expected)
         check(helper.asBinder().pingBinder()) { "Shizuku helper disconnected [SHIZUKU_BIND_INVALIDATED]" }
+        if (service?.asBinder() != helper.asBinder() || serviceVersion != version) bindingPublication++
         service = helper
         serviceVersion = version
         if (version == HelperMigrationPolicy.CURRENT_VERSION) migrationBlockers = emptySet()
