@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.os.Process
 import com.aistra.hail.firewall.utils.AppKey
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -34,6 +35,7 @@ object TrackerRepository {
     private val forgotten = HashSet<String>()
     private var running: Request? = null
     private var draining = false
+    private val admission = TrackerScanAdmission()
 
     private data class Request(
         val context: Context, val packageName: String, val userId: Int, val generation: Long,
@@ -63,6 +65,18 @@ object TrackerRepository {
         }
     }
 
+    /** Freeze and launch paths defer background admission, without blocking their calling thread.
+     * An already running scan may finish; explicit user scans remain available.
+     */
+    fun pauseAutomaticAdmission(): AutoCloseable = admission.pause {
+        scope.launch { synchronized(lock) { startDrainLocked() } }
+    }
+
+    internal suspend fun scanAutomatically(context: Context, packageName: String, userId: Int): TrackerScanner.ScanResult =
+        TrackerScanRetry.currentInstallation {
+            enqueue(context, packageName, userId, priority = false, force = false, useRecent = false).await()
+        }
+
     /** Explicit requests run even when automatic scanning is disabled and join any existing scan. */
     suspend fun scan(context: Context, packageName: String, userId: Int = 0, priority: Boolean = false,
         refresh: Boolean = false): TrackerScanner.ScanResult = TrackerScanRetry.currentInstallation {
@@ -82,6 +96,7 @@ object TrackerRepository {
             it.priority = it.priority || priority
             it.forced = it.forced || force
             it.refresh = it.refresh || refresh
+            startDrainLocked()
             return@synchronized it.reply
         }
         if (refresh && running?.key == key) {
@@ -99,17 +114,24 @@ object TrackerRepository {
         }
         val request = Request(context.applicationContext, packageName, userId, generation, priority, force, refresh)
         pending[key] = request
-        if (!draining) {
+        startDrainLocked()
+        request.reply
+    }
+
+    // Only an eligible request can start a worker; releasing the last pause or
+    // promoting a queued automatic request to explicit wakes the same queue.
+    private fun startDrainLocked() {
+        if (!draining && pending.values.any { admission.canStart(it.forced) }) {
             draining = true
             scope.launch { drain() }
         }
-        request.reply
     }
 
     private suspend fun drain() {
         while (true) {
             val request = synchronized(lock) {
-                val next = pending.entries.firstOrNull { it.value.priority } ?: pending.entries.firstOrNull()
+                val next = pending.entries.firstOrNull { it.value.priority && admission.canStart(it.value.forced) }
+                    ?: pending.entries.firstOrNull { admission.canStart(it.value.forced) }
                 if (next == null) {
                     running = null
                     draining = false
@@ -126,14 +148,27 @@ object TrackerRepository {
                     mustForget = forgotten.remove(request.key)
                     bypassCache = dirty.remove(request.key) || request.refresh
                 }
-                if (mustForget) TrackerScanner.invalidateDisk(request.context, request.packageName, request.userId, forget = true)
                 try {
+                    if (mustForget) TrackerScanner.invalidateDisk(request.context, request.packageName, request.userId, forget = true)
                     TrackerScanAttempt(TrackerScanner.performScan(request.context, request.packageName, request.userId, bypassCache) { persist ->
                         // The generation check and writes are atomic relative to uninstall/invalidation.
                         synchronized(lock) { if ((generations[request.key] ?: 0L) == request.generation) persist() }
                     })
                 } catch (_: TrackerScanSupersededException) {
                     TrackerScanAttempt(TrackerScanner.ScanResult.Failed, superseded = true)
+                } catch (cancelled: CancellationException) {
+                    synchronized(lock) {
+                        running = null
+                        draining = false
+                        request.reply.cancel(cancelled)
+                        startDrainLocked()
+                    }
+                    throw cancelled
+                } catch (_: Exception) {
+                    synchronized(lock) {
+                        if (mustForget) forgotten.add(request.key)
+                    }
+                    TrackerScanAttempt(TrackerScanner.ScanResult.Failed)
                 }
             } else TrackerScanAttempt(TrackerScanner.ScanResult.Failed)
             synchronized(lock) {

@@ -40,7 +40,7 @@ class TrackerScanWorker(context: Context, parameters: WorkerParameters) : Corout
                 if (SystemClock.elapsedRealtime() - started > 7 * 60_000 && runAttemptCount < 3)
                     return@withContext Result.retry()
                 val key = AppKey.of(target.userId, target.packageName)
-                val result = TrackerRepository.scan(context, target.packageName, target.userId, priority = false)
+                val result = TrackerRepository.scanAutomatically(context, target.packageName, target.userId)
                 if (result is TrackerScanner.ScanResult.Success && result.complete) {
                     var ruleTarget: Pair<Boolean, Boolean>? = null
                     // Inventory and package-event workers may finish out of order. Serialize the

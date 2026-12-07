@@ -2433,7 +2433,7 @@ class FirewallFragment : FirewallFragmentHost() {
         }
         val targetCount = state.requestedPackages.size
         val verified = state.verifiedPackages.intersect(state.requestedPackages).size
-        val pending = (state.pendingBlocks + state.pendingAllows).size
+        val pending = (state.pendingBlocks + state.pendingAllows + state.pendingScopes).size
         val label = findViewById<TextView>(R.id.hail_fw_protectionStatus)
         label.text = getString(R.string.hail_fw_status_details, getString(status), verified, targetCount, pending)
         label.setOnClickListener { showLatestProtectionReport() }
