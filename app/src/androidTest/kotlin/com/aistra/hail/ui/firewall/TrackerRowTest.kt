@@ -1,5 +1,8 @@
 package com.aistra.hail.ui.firewall
 
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.ImageSpan
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.widget.FrameLayout
@@ -53,8 +56,14 @@ class TrackerRowTest {
 
         val labels = holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_trackerLabels)
         assertEquals(View.VISIBLE, labels.visibility)
-        assertTrue(labels.text.contains(context.getString(FirewallR.string.hail_tracker_analytics)))
-        assertTrue(labels.text.contains(context.getString(FirewallR.string.hail_tracker_advertising)))
+        val compact = labels.text as Spanned
+        assertEquals(listOf("1", "1", "1"), Regex("\\d+").findAll(compact).map { it.value }.toList())
+        assertEquals(3, compact.getSpans(0, compact.length, ImageSpan::class.java).size)
+        assertEquals(3, compact.getSpans(0, compact.length, ForegroundColorSpan::class.java)
+            .map { it.foregroundColor }.distinct().size)
+        assertFalse(compact.any { it.isLetter() })
+        assertTrue(labels.contentDescription.contains(context.getString(FirewallR.string.hail_tracker_analytics)))
+        assertTrue(labels.contentDescription.contains(context.getString(FirewallR.string.hail_tracker_advertising)))
         assertTrue(labels.performClick())
         assertEquals(app.key, opened)
         assertEquals(ruleSummary, holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_packageName).text.toString())
@@ -81,9 +90,11 @@ class TrackerRowTest {
         val holder = adapter.onCreateViewHolder(FrameLayout(themed), 0)
         val labels = holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_trackerLabels)
         holder.bind(main)
-        assertTrue(labels.text.contains(context.getString(FirewallR.string.hail_tracker_analytics)))
+        assertTrue(labels.contentDescription.contains(context.getString(FirewallR.string.hail_tracker_analytics)))
         holder.bind(profile)
-        assertEquals(context.getString(FirewallR.string.hail_tracker_partial_empty), labels.text.toString())
+        assertTrue(labels.text.contains("—"))
+        assertFalse(labels.text.any { it.isDigit() || it.isLetter() })
+        assertTrue(labels.contentDescription.contains(context.getString(FirewallR.string.hail_tracker_partial_empty)))
         assertTrue("Read-only details remain available when firewall controls are unavailable", labels.performClick())
         assertEquals(profile.key, opened)
         assertFalse(holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appSwitch).isEnabled)

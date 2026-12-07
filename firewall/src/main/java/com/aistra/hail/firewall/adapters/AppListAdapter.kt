@@ -26,6 +26,7 @@ import androidx.recyclerview.widget.ListAdapter
 import com.aistra.hail.firewall.model.AppInfo
 import androidx.recyclerview.widget.RecyclerView
 import com.aistra.hail.firewall.FirewallMode
+import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.R
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.snackbar.Snackbar
@@ -416,6 +417,17 @@ class AppListAdapter(
         }
 
         private fun bindNetworkControls(app: AppInfo) {
+            // Granular network rows are root-only presentation. The UID engine still
+            // rejects unsupported independent scope writes, even when Root is selected.
+            if (WorkingMode.of(itemView.context) != WorkingMode.ROOT) {
+                networkControls.visibility = View.GONE
+                networkControls.removeAllViews()
+                networkControls.contentDescription = null
+                networkControls.isFocusable = false
+                TooltipCompat.setTooltipText(networkControls, null)
+                return
+            }
+            networkControls.visibility = View.VISIBLE
             val controls = NetworkControls.snapshot(itemView.context, app.key)
             if (networkControls.childCount != controls.size) {
                 networkControls.removeAllViews()

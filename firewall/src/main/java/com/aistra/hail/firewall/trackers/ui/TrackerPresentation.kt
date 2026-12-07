@@ -3,10 +3,12 @@ package com.aistra.hail.firewall.trackers.ui
 import android.content.Context
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.text.style.ImageSpan
 import android.view.View
 import android.widget.TextView
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.trackers.TrackerCategory
@@ -36,30 +38,71 @@ object TrackerPresentation {
 
     fun summary(context: Context, result: ScanResult?): String = parts(context, result).joinToString(" · ") { it.second }
 
+    /** Cards show only small color-coded category icons and distinct SDK counts.
+     * Keep the full localized summary for assistive technology and the detail dialog. */
     fun bind(view: TextView, context: Context, result: ScanResult?, onClick: (() -> Unit)? = null) {
         view.visibility = if (TrackerPreferences.labelsEnabled(context)) View.VISIBLE else View.GONE
-        val pieces = parts(context, result)
         val text = SpannableStringBuilder()
-        pieces.forEachIndexed { index, (category, label) ->
-            if (index > 0) text.append(" · ")
-            if (category != null) {
-                val icon = AppCompatResources.getDrawable(context, icon(category))?.mutate()
-                if (icon != null) {
-                    DrawableCompat.setTint(icon, view.currentTextColor)
-                    val size = (view.textSize * 1.1f).toInt().coerceAtLeast(1)
-                    icon.setBounds(0, 0, size, size)
-                    val start = text.length
-                    text.append("\uFFFC ")
-                    text.setSpan(ImageSpan(icon, ImageSpan.ALIGN_BASELINE), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        fun appendBadge(iconId: Int, color: Int, count: String? = null) {
+            if (text.isNotEmpty()) text.append("   ")
+            val start = text.length
+            val drawable = AppCompatResources.getDrawable(context, iconId)?.mutate()
+            if (drawable != null) {
+                DrawableCompat.setTint(drawable, color)
+                val size = (view.textSize * 1.15f).toInt().coerceAtLeast(1)
+                drawable.setBounds(0, 0, size, size)
+                text.append("\uFFFC")
+                text.setSpan(ImageSpan(drawable, ImageSpan.ALIGN_BASELINE), start, start + 1,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (count != null) {
+                if (drawable != null) text.append("\u00A0")
+                val countStart = text.length
+                text.append(count)
+                text.setSpan(ForegroundColorSpan(color), countStart, text.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        val neutral = view.currentTextColor
+        val warning = ContextCompat.getColor(context, R.color.hail_tracker_badge_warning)
+        when (result) {
+            null -> appendBadge(R.drawable.hail_fw_info_24px, neutral, "—")
+            is ScanResult.Failed -> appendBadge(R.drawable.hail_fw_ic_picon_warning, warning, "—")
+            is ScanResult.Success -> {
+                val counts = categoryCounts(result.trackers)
+                val visible = TrackerPreferences.visibleCategories(context)
+                TrackerCategory.entries.filter { it in visible }.forEach { category ->
+                    val count = counts[category] ?: 0
+                    if (count > 0) appendBadge(icon(category), ContextCompat.getColor(context,
+                        badgeColor(category)), count.toString())
+                }
+                if (text.isEmpty()) {
+                    when {
+                        !result.complete -> appendBadge(R.drawable.hail_fw_ic_picon_warning, warning, "—")
+                        result.trackers.isEmpty() -> appendBadge(R.drawable.hail_tracker_ic_tracking, neutral, "0")
+                        else -> appendBadge(R.drawable.hail_fw_info_24px, neutral, "—")
+                    }
+                } else if (!result.complete) {
+                    // A warning icon distinguishes partial evidence from a complete scan.
+                    appendBadge(R.drawable.hail_fw_ic_picon_warning, warning)
                 }
             }
-            text.append(label)
         }
         view.text = text
         view.contentDescription = context.getString(R.string.hail_tracker_tap_details, summary(context, result))
         view.isClickable = onClick != null
         view.isFocusable = onClick != null
         view.setOnClickListener(if (onClick == null) null else View.OnClickListener { onClick() })
+    }
+
+    private fun badgeColor(category: TrackerCategory): Int = when (category) {
+        TrackerCategory.TRACKING -> R.color.hail_tracker_badge_tracking
+        TrackerCategory.ANALYTICS -> R.color.hail_tracker_badge_analytics
+        TrackerCategory.ADVERTISING -> R.color.hail_tracker_badge_advertising
+        TrackerCategory.PROFILING -> R.color.hail_tracker_badge_profiling
+        TrackerCategory.LOCATION -> R.color.hail_tracker_badge_location
+        TrackerCategory.CRASH_REPORTING -> R.color.hail_tracker_badge_crash
+        TrackerCategory.PUSH -> R.color.hail_tracker_badge_push
     }
 
     private fun parts(context: Context, result: ScanResult?): List<Pair<TrackerCategory?, String>> = buildList {

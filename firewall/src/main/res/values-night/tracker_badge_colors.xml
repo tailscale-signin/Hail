@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="hail_tracker_badge_tracking">#FFB4AB</color>
+    <color name="hail_tracker_badge_analytics">#A8C7FA</color>
+    <color name="hail_tracker_badge_advertising">#FFB77D</color>
+    <color name="hail_tracker_badge_profiling">#DDB8FF</color>
+    <color name="hail_tracker_badge_location">#76D7C4</color>
+    <color name="hail_tracker_badge_crash">#C1C7D2</color>
+    <color name="hail_tracker_badge_push">#B5D99C</color>
+    <color name="hail_tracker_badge_warning">#FFD18A</color>
+</resources>

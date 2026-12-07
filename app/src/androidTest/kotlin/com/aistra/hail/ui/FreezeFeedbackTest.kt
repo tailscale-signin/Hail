@@ -2,6 +2,7 @@ package com.aistra.hail.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
@@ -17,6 +18,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.aistra.hail.R
 import com.aistra.hail.app.AppInfo
+import com.aistra.hail.app.FreezeResult
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
 import com.aistra.hail.ui.api.ApiActivity
@@ -74,7 +76,7 @@ class FreezeFeedbackTest {
     }
 
     private fun assertActionFeedback(scenario: ActivityScenario<MainActivity>, action: String,
-        frozenCount: Int? = null, unavailableCount: Int = 0,
+        frozenCount: Int? = null,
         external: Boolean = false, origin: String? = null, deepLink: Boolean = false,
         requestedPackage: String = missing, failed: Boolean = false) {
         val target = if (external) ApiActivity::class.java else InternalActionActivity::class.java
@@ -108,7 +110,7 @@ class FreezeFeedbackTest {
         }
         try {
             instrumentation.runOnMainSync { lifecycle.addLifecycleCallback(observer) }
-            val messages = captureResultToasts(instrumentation, context.packageName) {
+            val messages = captureResultToastTextElements(instrumentation, context.packageName) {
                 scenario.onActivity { it.startActivity(request) }
                 assertTrue("Valid actions execute directly without a consent prompt or result screen",
                     destroyed.await(12, TimeUnit.SECONDS))
@@ -131,16 +133,10 @@ class FreezeFeedbackTest {
             }
             assertEquals("One toast per explicit freeze; unfreeze stays silent: $messages",
                 if (frozenCount != null || failed) 1 else 0, messages.size)
-            if (failed) assertTrue("A refused freeze must not claim success: $messages",
-                messages.single().contains(context.getString(R.string.freeze_feedback_failed)))
-            if (frozenCount != null) {
-                val message = messages.single()
-                assertTrue("Only newly frozen installed apps are counted: $message",
-                    message.contains(context.resources.getQuantityString(R.plurals.apps_frozen_count,
-                        frozenCount, frozenCount)))
-                if (unavailableCount > 0) assertTrue("Unavailable packages stay visible in the outcome: $message",
-                    message.contains(context.resources.getQuantityString(R.plurals.freeze_feedback_unavailable_count,
-                        unavailableCount, unavailableCount)))
+            val expectedCount = if (failed) 0 else frozenCount
+            if (expectedCount != null) {
+                assertEquals("Only the newly frozen installed app count is displayed",
+                    expectedToast(expectedCount), messages)
             }
         } finally {
             instrumentation.runOnMainSync {
@@ -150,17 +146,41 @@ class FreezeFeedbackTest {
         }
     }
 
+    private fun expectedToast(count: Int): List<List<String>> = listOf(buildList {
+        add(context.resources.getQuantityString(R.plurals.apps_frozen_count, count, count))
+        // Android 12+ includes the system-rendered app icon label separately.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            add(context.packageManager.getApplicationLabel(context.applicationInfo).toString())
+    })
+
+    @Test fun partialResultShowsOnlySevenNewlyFrozenApps() {
+        val result = FreezeResult(
+            changed = (1..7).map { "fixture.new.$it" }.toSet() + setOf("repair", "retained"),
+            unchanged = setOf("already"),
+            missing = setOf("missing"),
+            failed = setOf("denied"),
+            notInstalled = setOf("absent"),
+            retainedSettings = setOf("retained"),
+            previouslyFrozen = setOf("repair", "already"),
+            firewallFailures = mapOf("fixture.new.1" to "unverified")
+        )
+        val messages = captureResultToastTextElements(instrumentation, context.packageName) {
+            instrumentation.runOnMainSync { FreezeFeedback.show(result) }
+        }
+        assertEquals(expectedToast(7), messages)
+    }
+
     @Test fun missingSingleFreezeShowsOneTruthfulToast() = withMissingTargets {
-        assertActionFeedback(it, HailApi.ACTION_FREEZE, frozenCount = 0, unavailableCount = 1)
+        assertActionFeedback(it, HailApi.ACTION_FREEZE, frozenCount = 0)
     }
 
     @Test fun missingBatchFreezeShowsOneTruthfulToast() = withMissingTargets {
-        assertActionFeedback(it, HailApi.ACTION_FREEZE_ALL, frozenCount = 0, unavailableCount = 2)
+        assertActionFeedback(it, HailApi.ACTION_FREEZE_ALL, frozenCount = 0)
     }
 
     @Test fun externalFreezeAndDeepLinkExecuteDirectlyAndShowOneTruthfulToast() = withMissingTargets {
-        assertActionFeedback(it, HailApi.ACTION_FREEZE, frozenCount = 0, unavailableCount = 1, external = true)
-        assertActionFeedback(it, HailApi.ACTION_FREEZE, frozenCount = 0, unavailableCount = 1,
+        assertActionFeedback(it, HailApi.ACTION_FREEZE, frozenCount = 0, external = true)
+        assertActionFeedback(it, HailApi.ACTION_FREEZE, frozenCount = 0,
             external = true, deepLink = true)
     }
 
@@ -174,19 +194,19 @@ class FreezeFeedbackTest {
         assertActionFeedback(it, HailApi.ACTION_UNFREEZE_ALL, origin = HailApi.SHORTCUT)
     }
 
-    @Test fun refusedFreezeShowsOneFailureToastAndUnfreezeStaysSilent() = withMissingTargets {
+    @Test fun refusedFreezeShowsZeroCountAndUnfreezeStaysSilent() = withMissingTargets {
         assertActionFeedback(it, HailApi.ACTION_FREEZE, requestedPackage = context.packageName, failed = true)
         assertActionFeedback(it, HailApi.ACTION_UNFREEZE, requestedPackage = context.packageName)
     }
 
     @Test fun shortcutAndNotificationFreezeShowOneTruthfulToast() = withMissingTargets {
-        assertActionFeedback(it, HailApi.ACTION_FREEZE_ALL, frozenCount = 0, unavailableCount = 2, origin = HailApi.SHORTCUT)
-        assertActionFeedback(it, HailApi.ACTION_FREEZE_NON_WHITELISTED, frozenCount = 0, unavailableCount = 2,
+        assertActionFeedback(it, HailApi.ACTION_FREEZE_ALL, frozenCount = 0, origin = HailApi.SHORTCUT)
+        assertActionFeedback(it, HailApi.ACTION_FREEZE_NON_WHITELISTED, frozenCount = 0,
             origin = HailApi.NOTIFICATION)
     }
 
     @Test fun autoFreezeExecutesWithoutConfirmationAndShowsOneCompletionToast() = withMissingTargets {
-        assertActionFeedback(it, HailApi.ACTION_FREEZE_AUTO, frozenCount = 0, unavailableCount = 2, external = true)
-        assertActionFeedback(it, HailApi.ACTION_FREEZE_AUTO, frozenCount = 0, unavailableCount = 2, external = true, deepLink = true)
+        assertActionFeedback(it, HailApi.ACTION_FREEZE_AUTO, frozenCount = 0, external = true)
+        assertActionFeedback(it, HailApi.ACTION_FREEZE_AUTO, frozenCount = 0, external = true, deepLink = true)
     }
 }

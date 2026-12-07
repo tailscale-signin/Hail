@@ -588,7 +588,9 @@ class FirewallFragment : FirewallFragmentHost() {
         if (!firewallToggleRef.isInitialized) {
             return
         }
-        if (appListAdapterRef.isInitialized) appListAdapter.refreshTrackerLabels()
+        // A backend can change in Settings without changing any app-row model.
+        // Rebind expanded/recycled rows as well as tracker badges on return.
+        if (appListAdapterRef.isInitialized) appListAdapter.refreshNetworkControls()
 
         if (pendingAutoEnable && FirewallShizukuConnection.refresh().ready) {
             pendingAutoEnable = false
