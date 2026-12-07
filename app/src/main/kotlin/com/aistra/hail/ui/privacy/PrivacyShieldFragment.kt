@@ -9,8 +9,6 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -23,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -60,11 +59,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -265,8 +260,9 @@ class PrivacyShieldFragment : MainFragment() {
                         changePreference { HailPrivacySettings.setHideFromRecents(it, enabled) }
                     }
                     PrivacySwitch(Icons.AutoMirrored.Outlined.Shortcut, R.string.privacy_recent_shortcuts,
-                        if (current.lockHail) R.string.privacy_recent_shortcuts_locked else R.string.privacy_recent_shortcuts_summary,
-                        current.recentShortcuts, enabled = !current.lockHail) { enabled ->
+                        R.string.privacy_recent_shortcuts_summary, current.recentShortcuts,
+                        enabled = !current.lockHail,
+                        unavailableReason = if (current.lockHail) R.string.privacy_recent_shortcuts_locked else null) { enabled ->
                         changePreference {
                             PreferenceManager.getDefaultSharedPreferences(it).edit()
                                 .putBoolean(HailData.RECENT_SHORTCUTS, enabled).apply()
@@ -278,27 +274,29 @@ class PrivacyShieldFragment : MainFragment() {
             item("automatic_protection") {
                 PrivacySection(R.string.privacy_automation_title) {
                     PrivacySwitch(Icons.Outlined.Shield, R.string.privacy_guard_enabled,
-                        if (firewallSupported) R.string.privacy_guard_summary else R.string.privacy_firewall_requirement,
-                        current.launchGuard, enabled = firewallSupported) { enabled ->
+                        R.string.privacy_guard_summary, current.launchGuard, enabled = firewallSupported,
+                        unavailableReason = if (!firewallSupported) R.string.privacy_firewall_requirement else null) { enabled ->
                         changePreference { PrivacyEnforcementCoordinator.setLaunchGuardEnabled(it, enabled) }
                     }
                     PrivacySwitch(Icons.Outlined.Security, R.string.privacy_guard_strict,
-                        when {
+                        R.string.privacy_guard_strict_summary, current.strictLaunch,
+                        enabled = firewallSupported && current.launchGuard,
+                        unavailableReason = when {
                             !firewallSupported -> R.string.privacy_firewall_requirement
                             !current.launchGuard -> R.string.privacy_strict_requires_launch_guard
-                            else -> R.string.privacy_guard_strict_summary
-                        },
-                        current.strictLaunch, enabled = firewallSupported && current.launchGuard) { enabled ->
+                            else -> null
+                        }) { enabled ->
                         changePreference { PrivacyEnforcementCoordinator.setStrictLaunch(it, enabled) }
                     }
                     PrivacySwitch(Icons.Outlined.Shield, R.string.privacy_firewall_frozen_apps,
-                        if (firewallSupported) R.string.privacy_firewall_frozen_apps_help else R.string.privacy_firewall_requirement,
-                        current.firewallFrozenApps,
+                        R.string.privacy_firewall_frozen_apps_help, current.firewallFrozenApps,
                         enabled = !changingFrozenAppProtection && (firewallSupported || current.firewallFrozenApps),
+                        unavailableReason = if (!firewallSupported) R.string.privacy_firewall_requirement else null,
                         change = ::setFrozenAppProtection)
                     PrivacySwitch(Icons.Outlined.AcUnit, R.string.privacy_refreeze_enabled,
-                        if (foregroundSupported) R.string.privacy_refreeze_summary else R.string.privacy_foreground_requirement,
-                        current.automation.refreezeOnLeave, enabled = foregroundSupported) { enabled ->
+                        R.string.privacy_refreeze_summary, current.automation.refreezeOnLeave,
+                        enabled = foregroundSupported,
+                        unavailableReason = if (!foregroundSupported) R.string.privacy_foreground_requirement else null) { enabled ->
                         changePreference { PrivacyRuntime.setRefreezeOnLeave(it, enabled) }
                     }
                     AnimatedVisibility(foregroundSupported && current.automation.refreezeOnLeave) {
@@ -307,22 +305,24 @@ class PrivacyShieldFragment : MainFragment() {
                         }
                     }
                     PrivacySwitch(Icons.Outlined.Lock, R.string.privacy_lockdown_enabled,
-                        if (firewallSupported) R.string.privacy_lockdown_summary else R.string.privacy_firewall_requirement,
-                        lockdownRequested,
+                        R.string.privacy_lockdown_summary, lockdownRequested,
                         enabled = !lockdownBusy && !lockdownRequestPending && (firewallSupported || lockdownRequested),
+                        unavailableReason = if (!firewallSupported) R.string.privacy_firewall_requirement else null,
                         change = ::requestLockdown)
                     PrivacySwitch(Icons.Outlined.ScreenLockPortrait, R.string.privacy_lockdown_screen_off,
-                        if (firewallSupported) R.string.privacy_lockdown_screen_off_summary else R.string.privacy_firewall_requirement,
-                        current.automation.lockdownOnScreenOff,
-                        enabled = firewallSupported || current.automation.lockdownOnScreenOff) { enabled ->
+                        R.string.privacy_lockdown_screen_off_summary, current.automation.lockdownOnScreenOff,
+                        enabled = firewallSupported || current.automation.lockdownOnScreenOff,
+                        unavailableReason = if (!firewallSupported) R.string.privacy_firewall_requirement else null) { enabled ->
                         changePreference { PrivacyRuntime.setLockdownOnScreenOff(it, enabled) }
                     }
                     PrivacySwitch(Icons.Outlined.Restore, R.string.privacy_restore_enabled,
-                        when {
+                        R.string.privacy_restore_summary, current.restoreFirewall,
+                        enabled = current.restorationSupported,
+                        unavailableReason = when {
                             !firewallSupported -> R.string.privacy_firewall_requirement
                             !current.restorationSupported -> R.string.privacy_restore_requirement
-                            else -> R.string.privacy_restore_summary
-                        }, current.restoreFirewall, enabled = current.restorationSupported) { enabled ->
+                            else -> null
+                        }) { enabled ->
                         changePreference { check(FirewallPrivacy.setAutomaticRestorationEnabled(it, enabled)) }
                     }
                 }
@@ -330,13 +330,14 @@ class PrivacyShieldFragment : MainFragment() {
             item("notifications") {
                 PrivacySection(R.string.privacy_notifications_title) {
                     PrivacySwitch(Icons.Outlined.NotificationsNone, R.string.privacy_firewall_launch_toast,
-                        if (firewallSupported) R.string.privacy_firewall_launch_toast_summary else R.string.privacy_firewall_requirement,
-                        current.launchToast, enabled = firewallSupported) { enabled ->
+                        R.string.privacy_firewall_launch_toast_summary, current.launchToast, enabled = firewallSupported,
+                        unavailableReason = if (!firewallSupported) R.string.privacy_firewall_requirement else null) { enabled ->
                         changePreference { FirewallPrivacy.setLaunchToastEnabled(it, enabled) }
                     }
                     PrivacySwitch(Icons.Outlined.VisibilityOff, R.string.privacy_hide_notification_details,
-                        if (foregroundSupported) R.string.privacy_hide_notification_details_summary else R.string.privacy_notifications_requirement,
-                        current.hideNotificationDetails, enabled = foregroundSupported) { enabled ->
+                        R.string.privacy_hide_notification_details_summary, current.hideNotificationDetails,
+                        enabled = foregroundSupported,
+                        unavailableReason = if (!foregroundSupported) R.string.privacy_notifications_requirement else null) { enabled ->
                         changePreference { FirewallNotificationPrivacy.setHideAppDetails(it, enabled) }
                     }
                 }
@@ -384,34 +385,30 @@ class PrivacyShieldFragment : MainFragment() {
     }
 }
 
-/** One accessible switch per row. Long press reveals help without changing the preference. */
-@OptIn(ExperimentalFoundationApi::class)
+/** One accessible switch per row, with a persistent compact description. */
 @Composable private fun PrivacySwitch(icon: ImageVector, @StringRes title: Int, @StringRes summary: Int,
-                                     checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    var showHelp by rememberSaveable { mutableStateOf(false) }
+                                     checked: Boolean, enabled: Boolean = true,
+                                     @StringRes unavailableReason: Int? = null, change: (Boolean) -> Unit) {
     val label = stringResource(title)
-    val helpLabel = stringResource(R.string.privacy_setting_help, label)
-    val textColor = MaterialTheme.colorScheme.onSurface.let { if (enabled) it else it.copy(alpha = 0.5f) }
-    Column {
-        Row(modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp)
-            .combinedClickable(role = Role.Switch, onClick = { if (enabled) change(!checked) else showHelp = !showHelp },
-                onLongClickLabel = helpLabel, onLongClick = { showHelp = !showHelp })
-            .semantics(mergeDescendants = true) {
-                role = Role.Switch
-                toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
-                if (!enabled) disabled()
-            }.padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp),
-                tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else textColor)
-            Text(label, modifier = Modifier.weight(1f), color = textColor, style = MaterialTheme.typography.bodyLarge)
-            Switch(checked = checked, onCheckedChange = null, enabled = enabled,
-                modifier = Modifier.clearAndSetSemantics { })
+    val textColor = MaterialTheme.colorScheme.onSurface.let { if (enabled) it else it.copy(alpha = 0.65f) }
+    Row(modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp)
+        .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = change)
+        .semantics(mergeDescendants = true) { }
+        .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp),
+            tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else textColor)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = textColor, style = MaterialTheme.typography.bodyLarge)
+            Text(stringResource(summary), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (unavailableReason != null) {
+                Text(stringResource(unavailableReason), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        AnimatedVisibility(showHelp) {
-            Text(stringResource(summary), modifier = Modifier.padding(start = 56.dp, end = 16.dp, bottom = 16.dp),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled,
+            modifier = Modifier.clearAndSetSemantics { })
     }
 }
 

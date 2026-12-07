@@ -67,26 +67,30 @@ class PrivacyShieldIntegrationTest {
                 assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
             }
             capture(scenario, "settings-access", listOf(R.string.privacy_access_title, R.string.privacy_lock_hail))
-            assertFalse("Help should not clutter the settings screen",
-                device.hasObject(By.textContains(context.getString(R.string.privacy_lock_hail_summary))))
-            awaitText(R.string.privacy_lock_hail).longClick()
             awaitText(R.string.privacy_lock_hail_summary)
-            assertFalse("Reading help must not enable authentication", HailData.biometricLogin)
-            awaitText(R.string.privacy_lock_hail).longClick()
-            waitFor("Help can be collapsed without changing the setting") {
-                !device.hasObject(By.textContains(context.getString(R.string.privacy_lock_hail_summary)))
-            }
+            assertFalse("Reading descriptions must not enable authentication", HailData.biometricLogin)
             val controls = listOf(
-                R.string.privacy_lock_hail, R.string.privacy_require_device_unlock,
-                R.string.privacy_hide_recents, R.string.privacy_recent_shortcuts,
-                R.string.privacy_guard_enabled, R.string.privacy_guard_strict, R.string.privacy_firewall_frozen_apps,
-                R.string.privacy_refreeze_enabled,
-                R.string.privacy_lockdown_enabled, R.string.privacy_lockdown_screen_off, R.string.privacy_restore_enabled,
-                R.string.privacy_firewall_launch_toast, R.string.privacy_hide_notification_details,
-                R.string.privacy_record_diagnostics, R.string.privacy_diagnostics_enabled
+                R.string.privacy_lock_hail to R.string.privacy_lock_hail_summary,
+                R.string.privacy_require_device_unlock to R.string.privacy_require_device_unlock_summary,
+                R.string.privacy_hide_recents to R.string.privacy_hide_recents_summary,
+                R.string.privacy_recent_shortcuts to R.string.privacy_recent_shortcuts_summary,
+                R.string.privacy_guard_enabled to R.string.privacy_guard_summary,
+                R.string.privacy_guard_strict to R.string.privacy_guard_strict_summary,
+                R.string.privacy_firewall_frozen_apps to R.string.privacy_firewall_frozen_apps_help,
+                R.string.privacy_refreeze_enabled to R.string.privacy_refreeze_summary,
+                R.string.privacy_lockdown_enabled to R.string.privacy_lockdown_summary,
+                R.string.privacy_lockdown_screen_off to R.string.privacy_lockdown_screen_off_summary,
+                R.string.privacy_restore_enabled to R.string.privacy_restore_summary,
+                R.string.privacy_firewall_launch_toast to R.string.privacy_firewall_launch_toast_summary,
+                R.string.privacy_hide_notification_details to R.string.privacy_hide_notification_details_summary,
+                R.string.privacy_record_diagnostics to R.string.privacy_record_diagnostics_summary,
+                R.string.privacy_diagnostics_enabled to R.string.privacy_diagnostics_summary
             )
-            for (control in controls) {
+            for ((control, summary) in controls) {
                 scrollTo(By.textContains(context.getString(control)))
+                // Compose may merge the title and the summary into one switch node.
+                assertNotNull("Each privacy toggle has an always-visible description",
+                    scrollTo(By.textContains(context.getString(summary))))
                 assertNoDashboardActions()
                 if (control == R.string.privacy_refreeze_enabled) capture(scenario, "settings-automation")
             }
@@ -111,6 +115,8 @@ class PrivacyShieldIntegrationTest {
                 if (Build.VERSION.SDK_INT < 33) {
                     scrollTo(By.textContains(context.getString(R.string.privacy_guard_enabled)))
                     assertTrue(switchMatches(R.string.privacy_guard_enabled, checked = false, enabled = false))
+                    awaitText(R.string.privacy_guard_summary)
+                    awaitText(R.string.privacy_firewall_requirement)
                     scenario.recreate()
                     scrollTo(By.textContains(context.getString(R.string.privacy_guard_enabled)))
                     assertTrue(switchMatches(R.string.privacy_guard_enabled, checked = false, enabled = false))
@@ -118,7 +124,12 @@ class PrivacyShieldIntegrationTest {
                     return@use
                 }
                 try {
-                    clickSwitch(R.string.privacy_guard_enabled, checkedBeforeClick = false)
+                    scrollTo(By.textContains(context.getString(R.string.privacy_guard_strict)))
+                    awaitText(R.string.privacy_guard_strict_summary)
+                    awaitText(R.string.privacy_strict_requires_launch_guard)
+                    assertTrue(switchMatches(R.string.privacy_guard_strict,
+                        checked = PrivacyEnforcementCoordinator.strictLaunchEnabled(context), enabled = false))
+                    clickSwitch(R.string.privacy_guard_enabled, checkedBeforeClick = false, upwards = true)
                     waitFor("The switch writes the real launch guard preference") {
                         PrivacyEnforcementCoordinator.launchGuardEnabled(context)
                     }
