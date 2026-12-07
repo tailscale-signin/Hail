@@ -57,7 +57,13 @@
                 <item
                         android:id="@+id/sort_by_update"
                         android:title="@string/sort_update"/>
+                <item
+                        android:id="@+id/sort_by_trackers"
+                        android:title="@string/app_tracker_sort_count"/>
             </group>
         </menu>
     </item>
+    <item android:id="@+id/action_tracker_scan" android:title="@string/app_tracker_scan" app:showAsAction="never" />
+    <item android:id="@+id/action_tracker_settings" android:title="@string/app_tracker_controls_settings" app:showAsAction="never" />
+    <item android:id="@+id/action_tracker_select_filtered" android:title="@string/app_tracker_bulk_select" app:showAsAction="never" />
 </menu>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hail_fw_sort_tracker_count">Tracker count (highest first)</string>
+    <string name="hail_fw_privacy_filter_title">Tracker and SDK filters</string>
+    <string name="hail_fw_privacy_scan_apps">Scan available apps</string>
+    <string name="hail_fw_privacy_select_tracker_apps">Select apps with trackers</string>
+    <string name="hail_fw_privacy_settings">Tracker labels and automatic rules</string>
+    <string name="hail_fw_privacy_scan_progress">%1$d of %2$d apps checked · %3$d complete</string>
+    <string name="hail_fw_privacy_scan_queued">Scanning available apps in the background</string>
+    <string name="hail_fw_privacy_no_tracker_targets">No additional apps with known trackers match the current filters.</string>
+    <string name="hail_fw_privacy_no_selection_targets">No eligible apps in the current filters need this selection change.</string>
+    <string name="hail_fw_privacy_filter_empty_title">No apps match this tracker filter</string>
+    <string name="hail_fw_privacy_filter_empty_message">Results appear as apps are checked. Only complete scans can report no known trackers.</string>
+    <string name="hail_fw_privacy_clear_filter">Clear tracker filter</string>
+    <string name="hail_fw_privacy_filter_active">Tracker filter: %1$s</string>
+    <string name="hail_fw_privacy_shared_uid_bulk">These rules also affect %1$d other apps that share the same Android IDs.</string>
+</resources>

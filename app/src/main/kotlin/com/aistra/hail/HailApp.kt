@@ -36,6 +36,7 @@ import com.aistra.hail.utils.AppIconCache
 import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.FirewallControlTrace
+import com.aistra.hail.firewall.trackers.TrackerRuntime
 import com.aistra.hail.utils.DecisionTrace
 import kotlinx.coroutines.flow.map
 import com.aistra.hail.widget.HomeSurfaceReceiver
@@ -53,7 +54,12 @@ class HailApp : Application() {
                 ShizukuConnection.refreshAsync()
                 scheduleMaintenanceAfterDraw(activity)
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-                scheduleFreezeFirewallReconcile()
+                // Transparent shortcut activities must not start an unrelated full UID
+                // scan on the launch path. Explicit and backend/package events still run.
+                if (activity is com.aistra.hail.ui.main.MainActivity &&
+                    resumeFirewallRecheck.admit(android.os.SystemClock.elapsedRealtime())) {
+                    scheduleFreezeFirewallReconcile()
+                }
                 PrivacyRuntime.requestRecovery(app)
                 val version = ShortcutPinStaging.recoveryVersion()
                 appScope.launch(shortcutDispatcher) {
@@ -96,6 +102,8 @@ class HailApp : Application() {
         PrivacyRuntime.initialize(this)
         appScope.launch {
             ShizukuConnection.state.collect {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions()
                 if (it.ready) {
                     scheduleFreezeFirewallReconcile()
                     PrivacyRuntime.requestRecovery(app)
@@ -117,6 +125,9 @@ class HailApp : Application() {
             override fun onReceive(context: Context, intent: Intent) {
                 MultiUserApps.invalidate()
                 AppMetadataRepository.invalidate()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions()
+                TrackerRuntime.onForeground(context, force = true)
             }
         }, IntentFilter().apply {
             addAction(Intent.ACTION_MANAGED_PROFILE_ADDED)
@@ -129,6 +140,10 @@ class HailApp : Application() {
             override fun onReceive(context: Context, intent: Intent) {
                 val pkg = intent.data?.schemeSpecificPart ?: return
                 LauncherChangeSignals.changed(pkg)
+                AppManager.invalidateAutomaticFreezeRestriction(pkg)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions(pkg)
+                TrackerRuntime.onPackageChanged(context, intent)
                 PrivacyRuntime.onPackageChanged(context, pkg,
                     intent.action == Intent.ACTION_PACKAGE_REMOVED && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false))
                 if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context))
@@ -174,6 +189,7 @@ class HailApp : Application() {
     private val firewallReconcileRequests = FreezeReconcileRequests()
     private var shortcutIconRepair: Job? = null
     private var maintenanceDraw: OneShotPreDrawListener? = null
+    private val resumeFirewallRecheck = com.aistra.hail.app.ResumeFirewallRecheck()
     private var shortcutIconRepairRequested = false
     private var startupWidgetsChecked = false
     private var lastServiceState: Pair<Boolean, Boolean>? = null
@@ -209,6 +225,8 @@ class HailApp : Application() {
 
     /** Recheck existing manual and freeze-owned intentions without creating any new policy. */
     fun recheckSavedProtection() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions()
         scheduleFreezeFirewallReconcile()
         com.aistra.hail.firewall.privacy.FirewallPrivacy.requestRestoration(this)
         PrivacyRuntime.requestRecovery(this)
@@ -251,6 +269,7 @@ class HailApp : Application() {
     }
 
     private fun runDeferredMaintenance() {
+        TrackerRuntime.onForeground(this)
         if (shortcutIconRepair?.isActive == true) return
         val repairIcons = shortcutIconRepairRequested
         shortcutIconRepairRequested = false

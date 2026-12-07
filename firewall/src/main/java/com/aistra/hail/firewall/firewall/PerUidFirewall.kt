@@ -16,6 +16,7 @@ import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.AppIds
 import com.aistra.hail.firewall.utils.AppKey
+import com.aistra.hail.firewall.utils.FirewallControlRequests
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.ShizukuPackageResolver
 import java.io.File
@@ -205,7 +206,9 @@ object PerUidFirewall {
             var outcome = applied.getOrElse(index) { RuleOutcome(false, NO_RESULT_ERROR) }
             if (outcome.success) {
                 val error = when {
-                    !readback.checked || readback.backend != observations.backend || WorkingMode.of(context) != observations.backend ->
+                    !readback.checked || readback.backend != observations.backend || !observations.current(context) ||
+                        !readback.current(context) || (observations.backend == WorkingMode.SHIZUKU &&
+                        !FirewallObservationFence.sameEpoch(observations.binding, readback.binding)) ->
                         "Backend changed during deny recovery readback [UID_READBACK_UNAVAILABLE]"
                     rule.chain == CHAIN_OEM_DENY_3 && chainError != null -> chainError
                     else -> FirewallRuleVerification.ruleError(journal.records[target], keys.first(), readback.values[index])
@@ -278,6 +281,10 @@ object PerUidFirewall {
                 if (batch.isEmpty()) return@withLock prepared.map { outcomeOf(it, emptyMap()) }
                 val journal = FirewallJournal(context)
                 val needsChain = batch.any { it.chain == CHAIN_OEM_DENY_3 }
+                val initialBinding = if (backend == WorkingMode.SHIZUKU) {
+                    val helper = ShizukuUserServiceManager.obtainForFirewall(context)
+                    checkNotNull(ShizukuUserServiceManager.bindingEpoch(helper))
+                } else null
                 val before = if (needsChain) chainEnabledResult(context) else Result.success(true)
                 val observations = readRules(context, batch)
                 val after = if (needsChain) chainEnabledResult(context) else Result.success(true)
@@ -285,14 +292,17 @@ object PerUidFirewall {
                 val values = batch.mapIndexed { index, rule ->
                     (rule.uid to rule.chain) to observations.values[index]
                 }.toMap()
-                if (WorkingMode.of(context) != backend || observations.backend != backend) {
+                if (observations.backend != backend || !observations.current(context) ||
+                    (backend == WorkingMode.SHIZUKU && !FirewallObservationFence.sameEpoch(initialBinding, observations.binding))) {
                     return@withLock keys.map { RuleOutcome(false, "Backend changed during verification [UID_READBACK_UNAVAILABLE]") }
                 }
-                prepared.map { app ->
+                val outcomes = prepared.map { app ->
                     when (app) {
                         is Prepared.Skipped -> app.outcome
                         is Prepared.Applicable -> {
-                            if (expectedUids[app.key]?.let { resolveUidChecked(context, app.key) != it } == true)
+                            val actualUid = resolveUidChecked(context, app.key)
+                            if (!FirewallObservationFence.sameUid(app.rules.first().uid, actualUid) ||
+                                (expectedUids[app.key]?.let { it != actualUid } == true))
                                 return@map RuleOutcome(false, "Installation identity changed during readback [UID_UNRESOLVED]")
                             val error = app.rules.firstNotNullOfOrNull { rule ->
                                 if (rule.chain == CHAIN_OEM_DENY_3 && chainError != null) chainError
@@ -303,6 +313,8 @@ object PerUidFirewall {
                         }
                     }
                 }
+                if (observations.current(context)) outcomes else
+                    keys.map { RuleOutcome(false, "Backend changed while confirming installation identities [UID_READBACK_UNAVAILABLE]") }
             } catch (cancelled: java.util.concurrent.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -464,7 +476,8 @@ object PerUidFirewall {
     }
 
     data class JournalStatus(val recordCount: Int, val pendingCount: Int, val verifiedCount: Int,
-        val manualCount: Int, val automaticCount: Int, val readable: Boolean, val savedBoot: Int? = null)
+        val manualCount: Int, val automaticCount: Int, val readable: Boolean, val savedBoot: Int? = null,
+        val uniqueUidCount: Int? = null, val leasedCount: Int? = null)
 
     /** Export historical counts without creating/migrating/resetting any ownership evidence. */
     suspend fun savedJournalStatus(context: Context): JournalStatus = withContext(Dispatchers.IO) {
@@ -479,7 +492,8 @@ object PerUidFirewall {
                 val records = snapshot?.records?.values.orEmpty()
                 JournalStatus(records.size, records.count { it.pending != null }, records.count { it.pending == null },
                     records.count { it.keys.any(manual::contains) }, records.count { it.keys.any(automatic::contains) },
-                    true, snapshot?.boot)
+                    true, snapshot?.boot, snapshot?.records?.keys?.map { it.first }?.toSet()?.size ?: 0,
+                    records.count { it.leased })
             } catch (cancelled: java.util.concurrent.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -558,6 +572,7 @@ object PerUidFirewall {
 
     suspend fun canTemporarilyAllow(context: Context, key: String): Boolean {
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+        if (FirewallControlRequests.pending(prefs) != null) return false
         val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty()
         val mode = FirewallMode.fromName(prefs.getString(MainActivity.KEY_FIREWALL_MODE, null))
         val modes = FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))
@@ -572,13 +587,22 @@ object PerUidFirewall {
     private suspend fun readRuleResult(context: Context, uid: Int, chain: Int): Result<Int> =
         FirewallBackendReply.capture { FirewallBackendReply.rule(backendCommand(context, "fw-uid-get $chain:$uid")) }
 
-    private data class Observations(val backend: WorkingMode, val checked: Boolean, val values: List<Result<Int>>)
+    private data class Observations(val backend: WorkingMode, val checked: Boolean, val values: List<Result<Int>>,
+        val binding: FirewallObservationFence.Epoch? = null) {
+        fun current(context: Context): Boolean = WorkingMode.of(context) == backend &&
+            (backend != WorkingMode.SHIZUKU ||
+                FirewallObservationFence.sameEpoch(binding, ShizukuUserServiceManager.bindingEpoch()))
+    }
 
     private suspend fun readRules(context: Context, rules: List<UidRule>): Observations {
         val mode = WorkingMode.of(context)
         return try {
+            var binding: FirewallObservationFence.Epoch? = null
             val checked = when (mode) {
                 WorkingMode.SHIZUKU -> ShizukuUserServiceManager.obtainForFirewall(context).let {
+                    binding = checkNotNull(ShizukuUserServiceManager.bindingEpoch(it)) {
+                        "Shizuku binding unavailable [UID_READBACK_UNAVAILABLE]"
+                    }
                     ShizukuUserServiceManager.supportsUidBatches(it)
                 }
                 else -> {
@@ -591,13 +615,20 @@ object PerUidFirewall {
             }
             val values = if (!checked) rules.map { readRuleResult(context, it.uid, it.chain) }
             else rules.chunked(MAX_RULE_BATCH).flatMap { chunk ->
-                val read = runCatching {
+                val read = FirewallBackendReply.capture {
+                    check(mode == WorkingMode.of(context) && (mode != WorkingMode.SHIZUKU ||
+                        FirewallObservationFence.sameEpoch(binding, ShizukuUserServiceManager.bindingEpoch()))) {
+                        "Backend changed during UID batch readback [UID_READBACK_UNAVAILABLE]"
+                    }
                     backendCommand(context, "fw-uid-get-batch " + chunk.joinToString(",") { "${it.chain}:${it.uid}" })
                 }
                 if (read.isSuccess) FirewallRuleBatchReply.decode(read.getOrNull(), chunk.map { it.uid to it.chain })
                 else chunk.map { Result.failure<Int>(checkNotNull(read.exceptionOrNull())) }
             }
-            Observations(mode, checked, values)
+            val observed = Observations(mode, checked, values, binding)
+            if (observed.current(context)) observed else Observations(mode, false, rules.map {
+                Result.failure<Int>(IllegalStateException("Backend changed during UID readback [UID_READBACK_UNAVAILABLE]"))
+            }, binding)
         } catch (cancelled: java.util.concurrent.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -625,7 +656,10 @@ object PerUidFirewall {
                         "Shizuku permission is not granted"
                     }
                     val service = ShizukuUserServiceManager.obtainForFirewall(context)
-                    when {
+                    val binding = checkNotNull(ShizukuUserServiceManager.bindingEpoch(service)) {
+                        "Shizuku binding unavailable [UID_READBACK_UNAVAILABLE]"
+                    }
+                    val reply = when {
                         command == "fw-snapshot" -> ShizukuShellExecutor().readFirewallSnapshot(service)
                         command == "fw-chain-get" -> service.firewallChainState
                         command.startsWith("fw-uid-get ") -> command.substringAfter(' ').split(':').let {
@@ -646,6 +680,13 @@ object PerUidFirewall {
                         command.startsWith("$DAEMON_CHAIN_COMMAND ") -> service.setFirewallChainEnabled(command.endsWith(" 1"))
                         else -> error("Unsupported firewall helper command")
                     }
+                    val changeCode = if (command.startsWith("$DAEMON_CHAIN_COMMAND ")) "UID_WRITE_REPLY_UNCERTAIN"
+                        else "UID_READBACK_UNAVAILABLE"
+                    check(WorkingMode.of(context) == mode &&
+                        FirewallObservationFence.sameEpoch(binding, ShizukuUserServiceManager.bindingEpoch(service))) {
+                        "Shizuku binding changed during helper command [$changeCode]"
+                    }
+                    reply
                 }
                 WorkingMode.LADB -> PersistentDaemonManager(context).executeCommand(command)
                 WorkingMode.ROOT -> RootUidFirewallSession.execute(extractHelperDex(context).absolutePath, command)
@@ -667,6 +708,14 @@ object PerUidFirewall {
             val outcomes = mutableMapOf<Pair<Int, Int>, RuleOutcome>()
             val pending = mutableListOf<UidRule>()
             val observations = readRules(context, batch)
+            // Cache fresh identity checks only within this transaction. A shared UID
+            // is not safe to mutate if an intended alias changed or became unavailable.
+            val identities = mutableMapOf<String, Int?>()
+            suspend fun currentUid(key: String): Int? {
+                if (key !in identities) identities[key] = resolveUidChecked(context, key)
+                return identities[key]
+            }
+            val previous = mutableMapOf<Pair<Int, Int>, FirewallOwnership.Record?>()
             for ((index, rule) in batch.withIndex()) {
                 val target = rule.uid to rule.chain
                 val read = observations.values[index]
@@ -676,17 +725,50 @@ object PerUidFirewall {
                     continue
                 }
                 val record = journal.records[target]
+                val intended = keys[target].orEmpty()
+                if (intended.isEmpty() || intended.any { !FirewallObservationFence.sameUid(rule.uid, currentUid(it)) }) {
+                    outcomes[target] = RuleOutcome(false, "Installation identity changed before UID mutation [UID_UNRESOLVED]")
+                    continue
+                }
+                // A named old row cannot be silently adopted by a completely different
+                // installation reusing its UID. Known live siblings remain eligible.
+                if (record != null && record.keys.isNotEmpty() &&
+                    record.keys.none { FirewallObservationFence.sameUid(rule.uid, currentUid(it)) }) {
+                    outcomes[target] = RuleOutcome(false, "Recorded UID ownership no longer matches an installed app [UID_RULE_CONFLICT]")
+                    continue
+                }
                 val error = FirewallOwnership.error(record, observed, rule.rule)
                 if (error != null) { outcomes[target] = RuleOutcome(false, error); continue }
                 if (temporary && rule.rule != RULE_DEFAULT) { outcomes[target] = RuleOutcome(false, "Only allow rules may be leased"); continue }
                 if (record == null && rule.rule == RULE_DEFAULT && !temporary) { outcomes[target] = OK; continue }
+                previous[target] = record
                 journal.records[target] = (record ?: FirewallOwnership.Record(observed, observed))
-                    .copy(pending = rule.rule, leased = temporary || record?.leased == true, keys = record?.keys.orEmpty() + keys[target].orEmpty())
+                    .copy(pending = rule.rule, leased = temporary || record?.leased == true, keys = record?.keys.orEmpty() + intended)
                 pending += rule.copy(expected = observed)
             }
             journal.save() // Durable recovery data precedes every mutation.
-            val applied = dispatch(context, pending, expectedTask, observations)
-            pending.forEachIndexed { index, rule ->
+            // A journal commit may suspend the transaction behind storage I/O.
+            // Re-resolve intended identities before dispatch; only undispatched rows
+            // can be rolled back to their prior journal record.
+            identities.clear()
+            val admitted = pending.filter { rule ->
+                val target = rule.uid to rule.chain
+                val original = previous[target]
+                val stillValid = observations.current(context) &&
+                    keys[target].orEmpty().all { FirewallObservationFence.sameUid(rule.uid, currentUid(it)) } &&
+                    (original == null || original.keys.isEmpty() ||
+                        original.keys.any { FirewallObservationFence.sameUid(rule.uid, currentUid(it)) })
+                if (!stillValid) {
+                    if (original == null) journal.records.remove(target) else journal.records[target] = original
+                    outcomes[target] = RuleOutcome(false, if (observations.current(context))
+                        "Installation identity changed before UID dispatch [UID_UNRESOLVED]"
+                        else "Backend changed before UID dispatch [UID_READBACK_UNAVAILABLE]")
+                }
+                stillValid
+            }
+            if (admitted.size != pending.size) journal.save()
+            val applied = dispatch(context, admitted, expectedTask, observations)
+            admitted.forEachIndexed { index, rule ->
                 val target = rule.uid to rule.chain
                 val outcome = applied.getOrElse(index) { RuleOutcome(false, NO_RESULT_ERROR) }
                 outcomes[target] = outcome
@@ -802,11 +884,13 @@ object PerUidFirewall {
     private suspend fun dispatch(context: Context, batch: List<UidRule>, expectedTask: String? = null,
         observations: Observations): List<RuleOutcome> {
         if (batch.isEmpty()) return emptyList()
-        if (WorkingMode.of(context) != observations.backend) return batch.map { RuleOutcome(false, "Firewall backend changed after preflight") }
+        if (!observations.current(context)) return batch.map {
+            RuleOutcome(false, "Firewall backend changed after preflight [UID_READBACK_UNAVAILABLE]")
+        }
         val lease = expectedTask?.let { ForegroundLease(it, SystemClock.elapsedRealtime() + 10_000L) }
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         return when (WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))) {
-            WorkingMode.SHIZUKU -> applyViaShizuku(context, batch, lease, observations.checked)
+            WorkingMode.SHIZUKU -> applyViaShizuku(context, batch, lease, observations)
             WorkingMode.LADB -> applyViaDaemon(context, batch, lease, observations.checked)
             WorkingMode.ROOT -> applyViaRoot(context, batch, lease, observations.checked)
         }
@@ -843,14 +927,25 @@ object PerUidFirewall {
             .getOrDefault(false)
     }
 
-    private suspend fun applyViaShizuku(context: Context, rules: List<UidRule>, lease: ForegroundLease?, checked: Boolean): List<RuleOutcome> {
+    private suspend fun applyViaShizuku(context: Context, rules: List<UidRule>, lease: ForegroundLease?, observations: Observations): List<RuleOutcome> {
         return try {
             if (!Shizuku.pingBinder()) return rules.map { RuleOutcome(false, "Shizuku is not running") }
             val service = ShizukuUserServiceManager.obtainForFirewall(context)
-            if (checked && lease == null) {
+            fun bindingCurrent(): Boolean = observations.current(context) &&
+                FirewallObservationFence.sameEpoch(observations.binding, ShizukuUserServiceManager.bindingEpoch(service))
+            if (!bindingCurrent()) return rules.map {
+                RuleOutcome(false, "Shizuku helper changed before UID dispatch [UID_READBACK_UNAVAILABLE]")
+            }
+            if (observations.checked && lease == null) {
                 check(ShizukuUserServiceManager.supportsUidBatches(service)) { "Firewall helper changed after preflight" }
                 val results = ArrayList<RuleOutcome>(rules.size)
                 for (chunk in rules.chunked(MAX_RULE_BATCH)) {
+                    if (!bindingCurrent()) {
+                        repeat(rules.size - results.size) {
+                            results += RuleOutcome(false, "Shizuku helper changed before UID dispatch [UID_READBACK_UNAVAILABLE]")
+                        }
+                        break
+                    }
                     val reply = try {
                         service.setUidFirewallRulesChecked(chunk.map { it.chain }.toIntArray(), chunk.map { it.uid }.toIntArray(),
                             chunk.map { checkNotNull(it.expected) }.toIntArray(), chunk.map { it.rule }.toIntArray())
@@ -863,7 +958,9 @@ object PerUidFirewall {
                         }
                         break
                     }
-                    val outcomes = parseCheckedResponse(reply, chunk)
+                    val outcomes = if (bindingCurrent()) parseCheckedResponse(reply, chunk) else chunk.map {
+                        RuleOutcome(false, "Shizuku helper changed during UID dispatch [SHIZUKU_REPLY_UNCERTAIN]")
+                    }
                     results += outcomes
                     if (outcomes.any { uncertainOutcome(it.error) }) {
                         repeat(rules.size - results.size) { results += RuleOutcome(false, "Earlier UID batch outcome is uncertain [UID_BATCH_REPLY_UNCERTAIN]") }
@@ -873,18 +970,26 @@ object PerUidFirewall {
                 return results
             }
             val outcomes = HashMap<UidRule, RuleOutcome>(rules.size)
+            var interrupted = false
             rules.groupBy { it.chain }.flatMap { (chain, group) -> group.chunked(MAX_RULE_BATCH).map { chain to it } }.forEach { (chain, group) ->
+                if (interrupted || !bindingCurrent()) {
+                    group.forEach { outcomes[it] = RuleOutcome(false, "Shizuku helper changed or prior dispatch is uncertain [SHIZUKU_REPLY_UNCERTAIN]") }
+                    interrupted = true
+                    return@forEach
+                }
                 val uids = IntArray(group.size) { group[it].uid }
                 val values = IntArray(group.size) { group[it].rule }
                 val errors = if (lease != null) service.setForegroundUidLeases(chain, uids, lease.task, lease.expiresAt)
                     else service.setUidFirewallRules(chain, uids, values)
+                if (!bindingCurrent() || errors.size != group.size) interrupted = true
                 group.forEachIndexed { index, rule ->
                     outcomes[rule] = when {
-                        index >= errors.size -> RuleOutcome(false, NO_RESULT_ERROR)
+                        interrupted -> RuleOutcome(false, "Shizuku UID reply is uncertain [SHIZUKU_REPLY_UNCERTAIN]")
                         errors[index].isNullOrBlank() -> OK
                         else -> RuleOutcome(false, errors[index])
                     }
                 }
+                if (group.any { uncertainOutcome(outcomes.getValue(it).error) }) interrupted = true
             }
             rules.map { outcomes.getValue(it) }
         } catch (t: Throwable) {

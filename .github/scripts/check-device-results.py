@@ -6,6 +6,12 @@ import sys
 import xml.etree.ElementTree as ET
 
 expected = {
+    ("TrackerScanIntegrationTest", "installedDexAndManifestInspectionRemainReadOnlyAndShared"),
+    ("TrackerScanIntegrationTest", "packageUpdateKeepsCompleteHistoryAndProfilesDoNotBorrowResults"),
+    ("TrackerLabelsTest", "privacyPayloadAndCategoryVisibilityPreserveFreezeRiskAndRowSelection"),
+    ("TrackerLabelsTest", "incompleteAndUnreadableRowsNeverClaimNoKnownTrackers"),
+    ("TrackerRowTest", "scanPayloadLeavesExpandedRuleControlsAndSelectionIntact"),
+    ("TrackerRowTest", "recycledRowsUseProfileKeysAndDoNotClaimIncompleteScansAreClean"),
     ("FirewallPrivacyLaunchTest", "staleManualDenyIsRepairedBeforeShortcutTrafficCanEscape"),
     ("FirewallPrivacyLaunchTest", "unavailableBackendStopsStrictLaunchBeforeUnfreezing"),
     ("FirewallPrivacyLaunchTest", "cachedSecondaryUidCannotAuthorizeRuleEditsWithoutLiveIdentity"),
@@ -27,7 +33,8 @@ expected = {
     ("WorkingModeMigrationTest", "supportedBackendCleanupDoesNotDisableExistingProtection"),
     ("BackupSettingsTest", "privacyOptionsRoundTripWithoutActiveLockdownOrEvidence"),
     ("FirewallPrivacyLaunchTest", "externalLaunchShowsOneExactToastWithoutIdlePolling"),
-    ("FirewallPrivacyLaunchTest", "hailShortcutThawPreservesManualProtectionAndNotifiesAgain"),
+    ("FirewallPrivacyLaunchTest", "hailShortcutThawPreservesManualProtectionAndSuppressesRapidRepeat"),
+    ("FirewallPrivacyLaunchTest", "homeRoleSuppressesToastEvenWithVerifiedManualAlwaysBlock"),
     ("FirewallPrivacyLaunchTest", "optOutAndStaleKernelRulesSuppressProtectionToasts"),
     ("FirewallPrivacyLaunchTest", "conditionalPoliciesStaySilentEvenWithVerifiedAllNetworkLockdown"),
     ("FirewallPrivacyLaunchTest", "meteredOnlyChoiceStaysSilentEvenWithAllNetworkLockdown"),

@@ -1,50 +1,62 @@
-# Tracker Data License
+# Tracker identification data
 
-ShizuWall's source code is licensed under **GPLv3** (see [LICENSE.md](LICENSE.md)).
-The tracker signature data shipped with the app is **not** code and is covered by
-a separate license, documented here.
+Hail's firewall source is GPLv3. Bundled SDK identification data has separate
+licenses. No installed app list, package metadata or scan result leaves the device.
 
-## Covered files
+## Exodus Privacy
 
-| File | Origin |
-|---|---|
-| `firewall/src/main/assets/trackers.json` | Derived from the Exodus Privacy tracker database |
+`src/main/assets/trackers.json` is a trimmed Exodus Privacy tracker database:
+https://reports.exodus-privacy.eu.org/api/trackers
 
-## License
+The database is licensed under the Open Database License (ODbL) 1.0:
+https://opendatacommons.org/licenses/odbl/1-0/
 
-The Exodus Privacy database is published under the
-[Open Database License (ODbL) v1.0](https://opendatacommons.org/licenses/odbl/1-0/).
-Rights in the individual contents of the database are licensed under the
-[Database Contents License (DbCL) v1.0](https://opendatacommons.org/licenses/dbcl/1-0/).
+Individual database contents are under the Database Contents License (DbCL) 1.0:
+https://opendatacommons.org/licenses/dbcl/1-0/
 
-The database file above are distributed under those same terms.
+Attribution: Tracker definitions are derived from the Exodus Privacy database,
+licensed under ODbL 1.0. https://exodus-privacy.eu.org/
 
-## Attribution
+The trimmed asset retains tracker IDs, names, categories, websites and literal
+code signatures; descriptions and documentation are omitted. Rebuild with
+`python firewall/tools/refresh_trackers.py --dry-run` then review and run without
+`--dry-run`. A saved API response can be supplied with `--input FILE` for an offline,
+reproducible update. Metadata changes, including categories, are included in the diff.
 
-> Tracker definitions are derived from the [Exodus Privacy](https://exodus-privacy.eu.org/)
-> database, licensed under ODbL v1.0.
+## Blocker catalog supplement
 
-Exodus Privacy is a French non-profit association. ShizuWall is not affiliated
-with, endorsed by, or connected to Exodus Privacy in any way — their data is
-simply used under the terms its license grants to everyone.
+`src/main/assets/tracker_components.json` contains a reviewed selection of SDK
+identities and exact component names derived from Blocker catalog contributors:
+https://github.com/lihenggui/blocker-catalog
 
-Consider supporting their work: <https://exodus-privacy.eu.org/en/page/contribute/>
+Pinned catalog source commit: `958042cb5b5a8c53cd84cce6e98baf3aad308e76`.
+Pinned published seed: `lihenggui/blocker` commit
+`4b1854353f53ee4ce8b072cd3b51fbf3d5bb5581`.
 
-## What was changed
+The catalog's local material is Apache License 2.0. The full upstream license is
+bundled in `src/main/assets/hail_firewall_licenses/BLOCKER-CATALOG-APACHE-2.0.txt`.
+Linked Exodus material retains the ODbL/DbCL terms above. Contributor attribution,
+source commits and source-file SHA-256 digests are preserved in the derived asset
+and `BLOCKER-CATALOG-NOTICE.txt`.
 
-`trackers.json` is a **trimmed** copy of the upstream database, not the raw one.
-Long-form descriptions and documentation fields were dropped and the tracker
-signature strings were split into a list, reducing 572 KB to 62 KB. Tracker ids,
-names, categories and websites are unchanged. The transformation is reproducible
-with [`tools/refresh_trackers.py`](tools/refresh_trackers.py).
+Hail changed the data by selecting 15 reviewed push/messaging identities and 171
+component names; retaining literal names; converting selected SDK signatures to
+package boundaries; and explicitly linking four existing Exodus identities so
+they are counted once. Eleven additional functional push identities are not
+classified as trackers merely because they provide push messaging. Hail does not
+import Blocker's blocking recommendations, descriptions, icons or executable code.
 
-No definitions are added, removed or edited by hand: the Exodus Privacy database
-is the sole source, so what ShizuWall reports is exactly what upstream states.
+Reproduce with `python firewall/tools/refresh_tracker_components.py --check`.
+To run offline, pass `--input-dir DIR` containing the pinned `rules.json` and
+`components.jsonl`; the updater verifies their SHA-256 digests before use. Updating
+the source pin, selected definitions or classifications requires a reviewed diff.
 
-## No runtime API access
+## Offline runtime and interpretation
 
-ShizuWall never contacts the Exodus Privacy API. The data ships as an asset and
-is refreshed manually before a release. This is deliberate: it keeps the app
-offline-only, and it respects the Exodus Privacy
-[API documentation](https://github.com/Exodus-Privacy/exodus/blob/v1/doc/api.md),
-which asks that end-user products not use their API in production.
+The two assets feed one shared scanner. Hail never calls the Exodus or Blocker
+API at runtime and does not download definitions on devices. Scans identify
+packaged classes and declared manifest components. They do not establish actual
+network traffic, execution, maliciousness, or whether a library is used. Category
+counts overlap; the same SDK can be analytics, advertising and tracking.
+
+Hail is not affiliated with or endorsed by Exodus Privacy or Blocker.

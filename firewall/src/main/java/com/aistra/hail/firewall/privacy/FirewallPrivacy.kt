@@ -2,6 +2,8 @@ package com.aistra.hail.firewall.privacy
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -169,6 +171,19 @@ object FirewallPrivacy {
         context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
             context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
+    private fun isNonLauncher(context: Context, key: String): Boolean {
+        // Discover actual HOME handlers, not packages with "launcher" in their
+        // names or the ordinary CATEGORY_LAUNCHER activities that all apps use.
+        // Resolve only this package. Missing role evidence suppresses feedback.
+        val homePackages = runCatching {
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .setPackage(AppKey.packageOf(key))
+            context.packageManager.queryIntentActivities(home, PackageManager.MATCH_ALL)
+                .map { it.activityInfo.packageName }.toSet()
+        }.getOrNull()
+        return FirewallLaunchPolicy.isNonLauncher(key, homePackages)
+    }
+
     private fun hasAlwaysProtection(context: Context, key: String): Boolean {
         val prefs = prefs(context)
         val perCopy = MultiUserApps.isEnabled(context)
@@ -180,8 +195,8 @@ object FirewallPrivacy {
                 prefs.getString(MainActivity.KEY_APP_MODES, "{}"), policyKey,
                 FirewallTargets.isMobileOnly(PerUidFirewall.mobileOnlyKeys(context), key, perCopy))) return false
         if (key !in FreezeFirewall.activeKeys(context)) return false
-        if (key in PrivacyEnforcementCoordinator.lockdownKeys(context)) return true
-        if (key in FreezeFirewall.owners(context) && key !in FreezeFirewall.retryKeys(context)) return true
+        // This notification describes the manually selected Always-on firewall,
+        // not a separate temporary freeze/lockdown owner of the same kernel rule.
         return ManualFirewallState.intent(prefs) && FirewallUtils.loadFirewallEnabled(prefs) &&
             !FirewallControlRequests.hasPendingProfile(prefs) && key in ManualFirewallState.requestedKeys(prefs) &&
             key !in ManualFirewallState.pendingBlocks(prefs) && key !in ManualFirewallState.pendingAllows(prefs) &&
@@ -190,21 +205,23 @@ object FirewallPrivacy {
 
     private suspend fun showIfProtected(observation: Observation) {
         val (context, ticket) = observation
-        if (!launches.isCurrent(ticket) || !launchToastEnabled(context) || !unlocked(context)) return
+        if (!launches.canDisplay(ticket, SystemClock.elapsedRealtime()) ||
+            !launchToastEnabled(context) || !unlocked(context) || !isNonLauncher(context, ticket.key)) return
         val verified = FirewallUtils.stateLock.withLock {
             if (!launches.isCurrent(ticket) || !hasAlwaysProtection(context, ticket.key)) return@withLock false
             PrivacyEnforcementCoordinator.verifyExistingAllNetworkBlock(context, ticket.key)
         }
         if (!verified || !launches.isCurrent(ticket)) return
         // A task callback can arrive after the user already switched away. Read once, never poll.
-        val foreground = ForegroundTaskProbe.query(context)
+        val foreground = ForegroundTaskProbe.observe(context)
         withContext(Dispatchers.Main.immediate) {
             val now = SystemClock.elapsedRealtime()
             // A successful user-requested Hail launch is usable when the backend cannot
             // inspect tasks. Its evidence expires quickly and any
             // observed switch away invalidates the ticket. External events require readback.
-            val matching = foreground == ticket.key || (foreground == null &&
-                observation.trustedLaunchUntil >= 0 && now <= observation.trustedLaunchUntil)
+            val matching = (foreground as? ForegroundTaskProbe.Observation.Focused)?.key == ticket.key ||
+                (foreground == ForegroundTaskProbe.Observation.Unavailable &&
+                    observation.trustedLaunchUntil >= 0 && now <= observation.trustedLaunchUntil)
             if (FirewallLaunchPolicy.mayShow(launchToastEnabled(context), launches.isCurrent(ticket),
                     hasAlwaysProtection(context, ticket.key), verified,
                     matching, unlocked(context)) && launches.takeForDisplay(ticket, now)) {

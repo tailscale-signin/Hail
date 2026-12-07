@@ -38,11 +38,19 @@ object AppManager {
         }
 
     private val mutations = PriorityMutationGate()
+    private val automaticFreezeRestrictions = AutomaticFreezeRestrictions()
+
+    internal fun invalidateAutomaticFreezeRestriction(packageName: String) =
+        automaticFreezeRestrictions.invalidate(packageName)
+
+    internal fun automaticFreezeRestriction(packageName: String, mode: String): String? =
+        automaticFreezeRestrictions.reason(packageName, mode, android.os.SystemClock.elapsedRealtime())
     private val changed = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val changes = changed.asSharedFlow()
 
     /** Backend reconnects invalidate package availability just like a completed package change. */
     internal fun backendChanged() {
+        automaticFreezeRestrictions.clear()
         AppMetadataRepository.invalidate()
         changed.tryEmit(Unit)
     }
@@ -131,9 +139,12 @@ object AppManager {
         val touched = linkedSetOf<String>()
         val refreshPackages = linkedSetOf<String>()
         var labelInfo: ApplicationInfo? = null
+        val trackerPause = com.aistra.hail.firewall.trackers.TrackerRepository.pauseAutomaticAdmission()
+        val queuedAt = android.os.SystemClock.elapsedRealtime()
         return try {
             val result = mutations.withLock(PriorityMutationGate.priority(source, frozen, packages.size), packages.toSet()) {
-                trace?.event("mutation_started", null, "packages" to packages.size)
+                trace?.event("mutation_started", null, "packages" to packages.size,
+                    "lockWaitMs" to (android.os.SystemClock.elapsedRealtime() - queuedAt).coerceAtLeast(0))
                 withContext(Dispatchers.IO) {
                     if (refreshAdmission?.invoke() == false || admissionCheck?.invoke() == false) {
                         trace?.skipped(null, "Automatic freeze trigger expired while queued")
@@ -164,6 +175,8 @@ object AppManager {
                         HLog.e(error)
                         val cause = (error as? InvocationTargetException)?.targetException ?: error
                         failureReasons[pkg] = (cause.message?.lineSequence()?.firstOrNull() ?: cause.javaClass.simpleName).take(350)
+                        if (frozen && shellDisable) automaticFreezeRestrictions.record(pkg, mode,
+                            cause, android.os.SystemClock.elapsedRealtime())
                     }
                     val scanned = FreezeBatch.run(packages, BuildConfig.APPLICATION_ID, frozen,
                         state = packageState@{ pkg ->
@@ -318,6 +331,7 @@ object AppManager {
             trace?.error("operation_failed", null, e)
             throw e
         } finally {
+            trackerPause.close()
             // Cancellation or an uncertain backend response can still leave Android changed.
             refreshPackages.addAll(touched)
             if (refreshPackages.isNotEmpty()) {
@@ -337,19 +351,23 @@ object AppManager {
         val trace = DecisionLog.begin("freeze_firewall", "reconcile")
         trace?.event("queued", null, "full" to (request.packages == null),
             "requestedPackages" to request.packages?.size)
+        val queuedAt = android.os.SystemClock.elapsedRealtime()
         return try {
             mutations.withLock {
-                trace?.event("mutation_started")
+                trace?.event("mutation_started", null,
+                    "lockWaitMs" to (android.os.SystemClock.elapsedRealtime() - queuedAt).coerceAtLeast(0))
                 withContext(Dispatchers.IO) {
                     val tracked = FreezeFirewall.tracked(app)
                     // Pending and unverified rules remain retryable even when a different
                     // tracked package triggered this scan. Never acquire an untracked rule.
                     val retry = if (!includePending || request.packages == null || tracked.isEmpty()) emptySet()
                         else FreezeFirewall.retryKeys(app)
-                    val targets = request.targets(tracked, retry)
+                    val candidates = request.targets(tracked, retry)
+                    val deferred = FreezeFirewall.deferredUnsupported(app, candidates, request.packages.orEmpty())
+                    val targets = candidates - deferred
                     trace?.event("reconcile_scope", null, "tracked" to tracked.size,
-                        "packages" to targets.size,
-                        "retryPackages" to retry.intersect(tracked).size.takeIf { request.packages != null })
+                        "packages" to targets.size, "deferredUnsupported" to deferred.size,
+                        "retryPackages" to retry.intersect(targets).size.takeIf { request.packages != null })
                     if (targets.isEmpty()) {
                         trace?.event("reconcile_complete", null, "packages" to 0)
                         return@withContext null
@@ -381,8 +399,9 @@ object AppManager {
                     trace?.event("reconcile_readback_complete", null, "frozen" to frozen.size,
                         "thawed" to thawed.size, "unconfirmed" to targets.size - frozen.size - thawed.size)
                     val result = FreezeFirewall.reconcile(app, frozen, thawed, targets - frozen - thawed)
-                    FirewallDebugSnapshot.recordAutomatic(app, result)
+                    FirewallDebugSnapshot.recordAutomatic(app, result, deferred.size)
                     trace?.event("reconcile_complete", null, "packages" to targets.size,
+                        "deferredUnsupported" to deferred.size, "totalPending" to FreezeFirewall.retryKeys(app).size,
                         "networkChecked" to result.checked, "networkVerified" to result.verified,
                         "networkPending" to result.pending, "released" to result.released,
                         "failures" to result.errors.size, "categories" to result.categories.joinToString(","))
@@ -461,59 +480,64 @@ object AppManager {
                               trace: DecisionTrace? = DecisionLog.begin("app_manager", "launch", mode, pkg),
                               onUnfrozen: suspend (Int) -> Unit = {},
                               beforeUnfreeze: suspend () -> Unit = {}): Intent? {
-        val hasLauncher = withContext(Dispatchers.IO) {
-            val record = PackageLookup(mode, trace).find(pkg)
-            if (record?.installed != true) throw PackageManager.NameNotFoundException(app.getString(R.string.app_not_installed))
-            HPackages.hasLauncherActivity(pkg, trace)
-        }
-        // A background system component is still installed and can be managed. A simple launch
-        // tap has nothing to open, so it must not thaw the component or an associated tag.
-        if (hasLauncher == false) {
-            trace?.skipped(pkg, "Installed package has no launcher activity; no launch changes requested")
-            return null
-        }
-        com.aistra.hail.privacy.ProtectedLaunchGuard.verify(pkg)
-        beforeUnfreeze()
-        var thawed = false
-        // Launching is the Android operation that clears a force-stop.
-        if (mode.endsWith(HailData.STOP)) {
-            trace?.event("launch_policy", pkg, "reason" to "Android clears force-stop when the app starts")
-            mutations.withLock(PriorityMutationGate.priority("launch", false, 1), setOf(pkg)) {
-                withContext(Dispatchers.IO) {
-                    com.aistra.hail.privacy.PrivacyRuntime.onFreezeRequest(app, setOf(pkg), "launch")
+        val trackerPause = com.aistra.hail.firewall.trackers.TrackerRepository.pauseAutomaticAdmission()
+        try {
+            val hasLauncher = withContext(Dispatchers.IO) {
+                val record = PackageLookup(mode, trace).find(pkg)
+                if (record?.installed != true) throw PackageManager.NameNotFoundException(app.getString(R.string.app_not_installed))
+                HPackages.hasLauncherActivity(pkg, trace)
+            }
+            // A background system component is still installed and can be managed. A simple launch
+            // tap has nothing to open, so it must not thaw the component or an associated tag.
+            if (hasLauncher == false) {
+                trace?.skipped(pkg, "Installed package has no launcher activity; no launch changes requested")
+                return null
+            }
+            com.aistra.hail.privacy.ProtectedLaunchGuard.verify(pkg)
+            beforeUnfreeze()
+            var thawed = false
+            // Launching is the Android operation that clears a force-stop.
+            if (mode.endsWith(HailData.STOP)) {
+                trace?.event("launch_policy", pkg, "reason" to "Android clears force-stop when the app starts")
+                mutations.withLock(PriorityMutationGate.priority("launch", false, 1), setOf(pkg)) {
+                    withContext(Dispatchers.IO) {
+                        com.aistra.hail.privacy.PrivacyRuntime.onFreezeRequest(app, setOf(pkg), "launch")
+                    }
                 }
-            }
-        } else {
-            trace?.event("launch_policy", pkg, "reason" to "Unfreeze before looking for a launcher activity")
-            val result = try {
-                changeFrozen(listOf(pkg), false, includeLabel = false, mode = mode, source = "launch", trace = trace)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                throw FreezeActionException(e.message ?: app.getString(R.string.permission_denied), e)
-            }
-            if (pkg in result.missing || pkg in result.notInstalled || pkg in result.retainedSettings)
-                throw PackageManager.NameNotFoundException(app.getString(R.string.app_not_installed))
-            if (pkg in result.failed) throw FreezeActionException(resultMessage(result, false))
-            thawed = pkg in result.changed
-            if (thawed) onUnfrozen(1)
-        }
-        val launchIntent = withContext(Dispatchers.IO) {
-            var intent = app.packageManager.getLaunchIntentForPackage(pkg)
-            trace?.event("launcher_lookup", pkg, "found" to (intent != null))
-            if (intent == null && (thawed || mode == HailData.MODE_ISLAND_HIDE)) {
-                for (waitMs in listOf(20L, 40L, 70L, 120L, 250L)) {
-                    LauncherChangeSignals.await(pkg, waitMs)
-                    intent = app.packageManager.getLaunchIntentForPackage(pkg)
-                    trace?.event("launcher_retry", pkg, "delayMs" to waitMs, "found" to (intent != null))
-                    if (intent != null) break
+            } else {
+                trace?.event("launch_policy", pkg, "reason" to "Unfreeze before looking for a launcher activity")
+                val result = try {
+                    changeFrozen(listOf(pkg), false, includeLabel = false, mode = mode, source = "launch", trace = trace)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw FreezeActionException(e.message ?: app.getString(R.string.permission_denied), e)
                 }
+                if (pkg in result.missing || pkg in result.notInstalled || pkg in result.retainedSettings)
+                    throw PackageManager.NameNotFoundException(app.getString(R.string.app_not_installed))
+                if (pkg in result.failed) throw FreezeActionException(resultMessage(result, false))
+                thawed = pkg in result.changed
+                if (thawed) onUnfrozen(1)
             }
-            trace?.event("launch_ready", pkg, "launcherAvailable" to (intent != null))
-            intent ?: throw ActivityNotFoundException(app.getString(R.string.activity_not_found))
+            val launchIntent = withContext(Dispatchers.IO) {
+                var intent = app.packageManager.getLaunchIntentForPackage(pkg)
+                trace?.event("launcher_lookup", pkg, "found" to (intent != null))
+                if (intent == null && (thawed || mode == HailData.MODE_ISLAND_HIDE)) {
+                    for (waitMs in listOf(20L, 40L, 70L, 120L, 250L)) {
+                        LauncherChangeSignals.await(pkg, waitMs)
+                        intent = app.packageManager.getLaunchIntentForPackage(pkg)
+                        trace?.event("launcher_retry", pkg, "delayMs" to waitMs, "found" to (intent != null))
+                        if (intent != null) break
+                    }
+                }
+                trace?.event("launch_ready", pkg, "launcherAvailable" to (intent != null))
+                intent ?: throw ActivityNotFoundException(app.getString(R.string.activity_not_found))
+            }
+            com.aistra.hail.privacy.ProtectedLaunchGuard.verify(pkg, notifyFailure = true)
+            return launchIntent
+        } finally {
+            trackerPause.close()
         }
-        com.aistra.hail.privacy.ProtectedLaunchGuard.verify(pkg, notifyFailure = true)
-        return launchIntent
     }
 
     private fun setAppFrozen(packageName: String, frozen: Boolean, mode: String, trace: DecisionTrace?): Boolean {

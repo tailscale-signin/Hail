@@ -9,6 +9,7 @@ import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
@@ -21,7 +22,7 @@ import org.json.JSONObject
 object FirewallDebugSnapshot {
     private const val KEY_AUTOMATIC_REPORT = "firewall_automatic_diagnostic_v1"
 
-    fun recordAutomatic(context: Context, result: FreezeFirewallReconcileResult) {
+    fun recordAutomatic(context: Context, result: FreezeFirewallReconcileResult, deferredUnsupported: Int = 0) {
         // Diagnostics are best effort and cannot change a completed firewall outcome.
         runCatching {
             val report = JSONObject().apply {
@@ -30,6 +31,7 @@ object FirewallDebugSnapshot {
                 put("pending", result.pending)
                 put("released", result.released)
                 put("failures", result.errors.size)
+                put("deferredUnsupported", deferredUnsupported.coerceAtLeast(0))
                 put("categories", JSONArray(result.categories.toList().sorted()))
                 put("elapsedRealtimeMs", SystemClock.elapsedRealtime())
                 put("boot", Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1))
@@ -81,6 +83,8 @@ object FirewallDebugSnapshot {
                                 put("pendingRetryable", pendingEvidence.retryableTargets)
                                 put("pendingWithoutAutomaticRetry", (pendingTargets.size - pendingEvidence.retryableTargets).coerceAtLeast(0))
                                 put("pendingUnclassified", pendingEvidence.unclassifiedTargets)
+                                put("pendingCapabilityUpgrade", pendingEvidence.capabilityUpgradeTargets)
+                                put("pendingUnsupportedUid", pendingEvidence.unsupportedTargets)
                                 put("pendingLastFailureCategories", JSONArray(FirewallFailureCategories.sanitize(pendingEvidence.pendingCategories).toList()))
                                 put("outstandingFailureRecords", pendingEvidence.outstandingFailures)
                                 put("outstandingFailureCategories", JSONArray(FirewallFailureCategories.sanitize(pendingEvidence.outstandingCategories).toList()))
@@ -90,17 +94,31 @@ object FirewallDebugSnapshot {
                                 put("tracked", FreezeFirewall.tracked(context).size)
                                 put("owners", FreezeFirewall.owners(prefs).size)
                                 put("verified", FreezeFirewall.verifiedKeys(context, prefs).intersect(FreezeFirewall.owners(prefs)).size)
-                                put("pending", FreezeFirewall.retryKeys(context).size)
+                                val pending = FreezeFirewall.retryKeys(context)
+                                put("pending", pending.size)
+                                put("deferredUnsupported", FreezeFirewall.deferredUnsupported(context, pending).size)
                             })
                             put("journal", JSONObject().apply {
                                 put("readable", journal.readable)
                                 put("savedBoot", journal.savedBoot ?: JSONObject.NULL)
                                 put("currentBoot", boot >= 0 && journal.savedBoot == boot)
                                 put("records", journal.recordCount.takeIf { it >= 0 } ?: JSONObject.NULL)
+                                put("uniqueUids", journal.uniqueUidCount ?: JSONObject.NULL)
+                                put("leasedRecords", journal.leasedCount ?: JSONObject.NULL)
                                 put("pending", journal.pendingCount.takeIf { it >= 0 } ?: JSONObject.NULL)
                                 put("manual", journal.manualCount.takeIf { it >= 0 } ?: JSONObject.NULL)
                                 put("automatic", journal.automaticCount.takeIf { it >= 0 } ?: JSONObject.NULL)
                             })
+                            if (WorkingMode.of(context) == WorkingMode.SHIZUKU) {
+                                val helper = ShizukuUserServiceManager.cachedStatus()
+                                put("helper", JSONObject().apply {
+                                    put("source", "CACHED_BINDING")
+                                    put("expectedProtocol", helper.expectedVersion)
+                                    put("observedProtocol", helper.observedVersion ?: JSONObject.NULL)
+                                    put("available", helper.available)
+                                    put("migrationBlockers", JSONArray(helper.blockers.sorted()))
+                                })
+                            }
                             put("watcher", JSONObject().apply {
                                 put("active", ForegroundTaskWatcher.isActive)
                                 put("stale", ForegroundTaskWatcher.isStale(now))
@@ -134,7 +152,7 @@ object FirewallDebugSnapshot {
                                         put("currentBoot", currentBoot)
                                         val at = report.optLong("elapsedRealtimeMs", -1)
                                         put("ageMs", if (currentBoot && at in 0L..now) now - at else JSONObject.NULL)
-                                        listOf("checked", "verified", "pending", "released", "failures").forEach { key ->
+                                        listOf("checked", "verified", "pending", "released", "failures", "deferredUnsupported").forEach { key ->
                                             put(key, report.optInt(key, -1).takeIf { it >= 0 } ?: JSONObject.NULL)
                                         }
                                         val categories = report.optJSONArray("categories")

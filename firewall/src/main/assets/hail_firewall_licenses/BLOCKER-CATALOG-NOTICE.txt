@@ -1,0 +1,18 @@
+Blocker catalog identification data
+https://github.com/lihenggui/blocker-catalog
+Copyright: Blocker catalog contributors; original contribution names are retained
+per definition in tracker_components.json.
+
+Derived from catalog source commit 958042cb5b5a8c53cd84cce6e98baf3aad308e76,
+published seed in lihenggui/blocker commit 4b1854353f53ee4ce8b072cd3b51fbf3d5bb5581.
+Local catalog data is Apache-2.0; linked Exodus material retains ODbL-1.0/DbCL-1.0.
+See BLOCKER-CATALOG-APACHE-2.0.txt and TRACKER-DATA.txt.
+
+Hail modifications: selected 15 SDK identities and 171 exact component names;
+literal package-boundary matching; explicit deduplication with four Exodus IDs;
+functional Push category separated from tracker status. No blocking advice,
+component descriptions, icons, or catalog executable code is included.
+
+Source checksums:
+rules.json: 9d0864a0c7fc11cde76a53cd9b797f5cc3d4eb16f56d12186cd74252e12cc1de
+components.jsonl: 90c74890652e0c2c849ff21086d5bef152354d2fd7f540ead3634a3d6700c461

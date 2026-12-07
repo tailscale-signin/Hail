@@ -6,19 +6,13 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
-import android.view.LayoutInflater
-import android.view.View
-import android.widget.ImageView
-import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.shell.ShellExecutorProvider
-import com.aistra.hail.firewall.trackers.TrackerScanner
+import com.aistra.hail.firewall.trackers.ui.TrackerDetailsDialog
 import com.aistra.hail.firewall.utils.AppIds
-import com.aistra.hail.firewall.utils.CrossUserAppInfo
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,54 +22,17 @@ import java.util.Date
 object AppInfoDialog {
 
     fun show(context: Context, owner: LifecycleOwner, packageName: String, appName: String, userId: Int = 0) {
-        val view = LayoutInflater.from(context).inflate(R.layout.hail_fw_dialog_app_info, null)
-
-        val iconView = view.findViewById<ImageView>(R.id.hail_fw_infoAppIcon)
-        val nameView = view.findViewById<TextView>(R.id.hail_fw_infoAppName)
-        val packageView = view.findViewById<TextView>(R.id.hail_fw_infoPackageName)
-        val metaView = view.findViewById<TextView>(R.id.hail_fw_infoMeta)
-        val loadingView = view.findViewById<View>(R.id.hail_fw_infoTrackerLoading)
-        val summaryView = view.findViewById<TextView>(R.id.hail_fw_infoTrackerSummary)
-        val listView = view.findViewById<TextView>(R.id.hail_fw_infoTrackerList)
-        val noteView = view.findViewById<TextView>(R.id.hail_fw_infoTrackerNote)
-
-        val pm = context.packageManager
-        val packageInfo: PackageInfo? = try {
-            pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        }
-
-        nameView.text = appName
-        packageView.text = packageName
-        iconView.setImageDrawable(CrossUserAppInfo.icon(context, packageName, userId))
-        metaView.text = buildMeta(context, packageInfo)
-
-        val cachedResult = TrackerScanner.cachedResult(context, packageName, userId)
-        if (cachedResult != null) {
-            renderTrackers(context, cachedResult, loadingView, summaryView, listView, noteView)
-        }
-
-        val dialog = FirewallDialogBuilder(context, owner)
-            .setView(view)
-            .setPositiveButton(R.string.hail_fw_close, null)
-            .setNeutralButton(R.string.hail_fw_app_info_open_settings) { _, _ ->
-                openDetails(context, owner, packageName, userId)
-            }
-            .create()
-        dialog.show()
-
-        if (cachedResult != null) return
-
-        owner.lifecycleScope.launch {
-            val result = TrackerScanner.scan(context, packageName, userId)
-            if (!dialog.isShowing) return@launch
-            renderTrackers(context, result, loadingView, summaryView, listView, noteView)
-        }
+        // PackageManager metadata here is valid only for Hail's own Android user.
+        val packageInfo = if (userId == android.os.Process.myUid() / 100000) runCatching {
+            context.packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+        }.getOrNull() else null
+        TrackerDetailsDialog.show(context, packageName, userId, appName, owner = owner,
+            extraInfo = packageInfo?.let { buildMeta(context, it) },
+            onOpenSettings = { openDetails(context, owner, packageName, userId) })
     }
 
     private fun openDetails(context: Context, owner: LifecycleOwner, packageName: String, userId: Int) {
-        if (userId == 0) {
+        if (userId == android.os.Process.myUid() / 100000) {
             try {
                 context.startActivity(
                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
@@ -95,47 +52,6 @@ object AppInfoDialog {
             }
             if (result?.success != true || result.stdout.contains("Error")) {
                 Toast.makeText(context, R.string.hail_fw_app_info_unavailable, Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private fun renderTrackers(
-        context: Context,
-        result: TrackerScanner.ScanResult,
-        loadingView: View,
-        summaryView: TextView,
-        listView: TextView,
-        noteView: TextView
-    ) {
-        loadingView.visibility = View.GONE
-        summaryView.visibility = View.VISIBLE
-
-        when (result) {
-            is TrackerScanner.ScanResult.Failed -> {
-                summaryView.text = context.getString(R.string.hail_fw_app_info_trackers_failed)
-            }
-
-            is TrackerScanner.ScanResult.Success -> {
-                val trackers = result.trackers
-                if (trackers.isEmpty()) {
-                    summaryView.text = context.getString(R.string.hail_fw_app_info_trackers_none)
-                } else {
-                    summaryView.text =
-                        context.getString(R.string.hail_fw_app_info_trackers_count, trackers.size)
-                    listView.text = trackers.joinToString("\n") { tracker ->
-                        if (tracker.categories.isEmpty()) {
-                            "• ${tracker.name}"
-                        } else {
-                            "• ${tracker.name} (${tracker.categories.joinToString(", ")})"
-                        }
-                    }
-                    listView.visibility = View.VISIBLE
-                }
-                noteView.text = listOfNotNull(
-                    context.getString(R.string.hail_fw_app_info_trackers_note).takeIf { trackers.isNotEmpty() },
-                    context.getString(R.string.hail_fw_tracker_data_attribution)
-                ).joinToString("\n")
-                noteView.visibility = View.VISIBLE
             }
         }
     }

@@ -1,0 +1,480 @@
+{
+  "version": 1,
+  "source_name": "Blocker catalog",
+  "source": "https://github.com/lihenggui/blocker-catalog",
+  "source_commit": "958042cb5b5a8c53cd84cce6e98baf3aad308e76",
+  "seed_commit": "4b1854353f53ee4ce8b072cd3b51fbf3d5bb5581",
+  "license": "Apache-2.0; ODbL-1.0 for linked Exodus data",
+  "license_file": "hail_firewall_licenses/BLOCKER-CATALOG-APACHE-2.0.txt",
+  "attribution": "Derived from Blocker catalog contributors; see BLOCKER-CATALOG-NOTICE.txt.",
+  "modifications": "Selected push identities and exact component names; literal signature conversion; explicit Exodus links; no blocking recommendations, descriptions, icons, or runtime downloads.",
+  "source_sha256": {
+    "rules.json": "9d0864a0c7fc11cde76a53cd9b797f5cc3d4eb16f56d12186cd74252e12cc1de",
+    "components.jsonl": "90c74890652e0c2c849ff21086d5bef152354d2fd7f540ead3634a3d6700c461"
+  },
+  "trackers": [
+    {
+      "id": 1000006,
+      "name": "Ali Mobile push",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [
+        "com.alibaba.sdk.android.push",
+        "com.taobao.accs",
+        "com.taobao.agoo",
+        "org.android.agoo.accs"
+      ],
+      "component_signatures": [
+        "com.taobao.accs.ChannelService",
+        "com.taobao.accs.ChannelService$KernelService",
+        "com.taobao.accs.EventReceiver",
+        "com.taobao.accs.ServiceReceiver",
+        "com.taobao.accs.data.MsgDistributeService",
+        "com.taobao.accs.internal.AccsJobService",
+        "com.taobao.agoo.AgooCommondReceiver",
+        "org.android.agoo.accs.AgooService"
+      ],
+      "source_rule_id": 6,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ]
+    },
+    {
+      "id": 1000007,
+      "name": "Umeng Push Platform",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [
+        "com.umeng.message"
+      ],
+      "component_signatures": [
+        "com.umeng.message.NotificationProxyBroadcastReceiver",
+        "com.umeng.message.UMessageNotifyActivity",
+        "com.umeng.message.UmengDownloadResourceService",
+        "com.umeng.message.UmengIntentService",
+        "com.umeng.message.UmengMessageCallbackHandlerService",
+        "com.umeng.message.UmengMessageIntentReceiverService",
+        "com.umeng.message.XiaomiIntentService",
+        "com.umeng.message.component.UmengIntentService",
+        "com.umeng.message.component.UmengMessageHandlerService",
+        "com.umeng.message.component.UmengMessageProvider",
+        "com.umeng.message.component.UmengMessageReceiverService",
+        "com.umeng.message.component.UmengNotificationClickActivity",
+        "com.umeng.message.component.UmengNotificationReceiver",
+        "com.umeng.message.notify.UPushMessageNotifyActivity",
+        "com.umeng.message.provider.MessageProvider"
+      ],
+      "source_rule_id": 7,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ]
+    },
+    {
+      "id": 1000009,
+      "name": "Tencent Mobile Push",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [
+        "com.tencent.android.tpush",
+        "com.tencent.tpns"
+      ],
+      "component_signatures": [
+        "com.tencent.android.tpush.InnerTpnsActivity",
+        "com.tencent.android.tpush.SettingsContentProvider",
+        "com.tencent.android.tpush.TpnsActivity",
+        "com.tencent.android.tpush.XGPushProvider",
+        "com.tencent.android.tpush.XGPushReceiver",
+        "com.tencent.android.tpush.XGVipPushKAProvider",
+        "com.tencent.android.tpush.honor.HonorMessageService",
+        "com.tencent.android.tpush.inappmessage.InAppMessageActivity",
+        "com.tencent.android.tpush.rpc.XGRemoteService",
+        "com.tencent.android.tpush.service.XGVipPushService",
+        "com.tencent.tpns.baseapi.base.SettingsContentProvider",
+        "com.tencent.tpns.mqttchannel.services.MqttService"
+      ],
+      "source_rule_id": 9,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ]
+    },
+    {
+      "id": 1000015,
+      "name": "Aurora Push",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [
+        "cn.jpush.android"
+      ],
+      "component_signatures": [
+        "cn.jpush.android.asus.AsusPushMessageReceiver",
+        "cn.jpush.android.floatmessage.activity.FloatMessageActivity",
+        "cn.jpush.android.scenarios.service.SmartFenceService",
+        "cn.jpush.android.service.AlarmReceiver",
+        "cn.jpush.android.service.DActivity",
+        "cn.jpush.android.service.DaemonService",
+        "cn.jpush.android.service.DataProvider",
+        "cn.jpush.android.service.DownloadProvider",
+        "cn.jpush.android.service.DownloadService",
+        "cn.jpush.android.service.InitProvider",
+        "cn.jpush.android.service.JHonorService",
+        "cn.jpush.android.service.JLocalNotifyActivity",
+        "cn.jpush.android.service.JNotifyActivity",
+        "cn.jpush.android.service.MessagingIntentService",
+        "cn.jpush.android.service.OPCallkitPushMessageService",
+        "cn.jpush.android.service.PluginFCMMessagingService",
+        "cn.jpush.android.service.PluginHuaweiPlatformsService",
+        "cn.jpush.android.service.PluginMeizuPlatformsReceiver",
+        "cn.jpush.android.service.PluginOppoPushService",
+        "cn.jpush.android.service.PluginVivoMessageReceiver",
+        "cn.jpush.android.service.PluginXiaomiPlatformsReceiver",
+        "cn.jpush.android.service.PushReceiver",
+        "cn.jpush.android.service.PushService",
+        "cn.jpush.android.service.SchedulerReceiver",
+        "cn.jpush.android.ui.PopWinActivity",
+        "cn.jpush.android.ui.PushActivity"
+      ],
+      "source_rule_id": 15,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ],
+      "exodus_id": 343
+    },
+    {
+      "id": 1000020,
+      "name": "Baidu Cloud Push",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [
+        "com.baidu.android.pushservice"
+      ],
+      "component_signatures": [
+        "com.baidu.android.pushservice.CommandService",
+        "com.baidu.android.pushservice.PushInfoProvider",
+        "com.baidu.android.pushservice.PushService",
+        "com.baidu.android.pushservice.PushServiceReceiver",
+        "com.baidu.android.pushservice.RegistrationReceiver"
+      ],
+      "source_rule_id": 20,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ]
+    },
+    {
+      "id": 1000028,
+      "name": "Rongyun push",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [
+        "io.rong.push"
+      ],
+      "component_signatures": [
+        "io.rong.push.notification.RongBridgeActivity",
+        "io.rong.push.rongpush.PushReceiver",
+        "io.rong.push.rongpush.PushService"
+      ],
+      "source_rule_id": 28,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ]
+    },
+    {
+      "id": 1000031,
+      "name": "Xiaomi Push",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [
+        "com.xiaomi.channel"
+      ],
+      "component_signatures": [
+        "com.xiaomi.channel.commonutils.android.MIPushProvider",
+        "com.xiaomi.mipush.sdk.MessageHandleService",
+        "com.xiaomi.mipush.sdk.NotificationClickedActivity",
+        "com.xiaomi.mipush.sdk.PushMessageHandler",
+        "com.xiaomi.push.service.UploadLogSDKService",
+        "com.xiaomi.push.service.XMJobService",
+        "com.xiaomi.push.service.XMPushService",
+        "com.xiaomi.push.service.logupload.LogUploadFileProvider",
+        "com.xiaomi.push.service.receivers.NetworkStatusReceiver",
+        "com.xiaomi.push.service.receivers.PingReceiver"
+      ],
+      "source_rule_id": 31,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ]
+    },
+    {
+      "id": 1000033,
+      "name": "Meizu message push service",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [],
+      "component_signatures": [
+        "com.meizu.cloud.pushsdk.MzPushSystemReceiver",
+        "com.meizu.cloud.pushsdk.NotificationService",
+        "com.meizu.cloud.pushsdk.SystemReceiver"
+      ],
+      "source_rule_id": 33,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ]
+    },
+    {
+      "id": 1000034,
+      "name": "Vivo message push service",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [
+        "com.vivo.push.sdk"
+      ],
+      "component_signatures": [
+        "com.vivo.push.sdk.LinkProxyClientActivity",
+        "com.vivo.push.sdk.service.CommandClientService"
+      ],
+      "source_rule_id": 34,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ]
+    },
+    {
+      "id": 1000036,
+      "name": "Oppo Push Service",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "",
+      "signatures": [],
+      "component_signatures": [
+        "com.coloros.mcssdk.PushService",
+        "com.heytap.mcssdk.AppPushService",
+        "com.heytap.mcssdk.PushService",
+        "com.heytap.msp.push.service.CompatibleDataMessageCallbackService",
+        "com.heytap.msp.push.service.DataMessageCallbackService"
+      ],
+      "source_rule_id": 36,
+      "contributors": [
+        "Mercury",
+        "blocker-component-index",
+        "溯澜染汐"
+      ]
+    },
+    {
+      "id": 1000070,
+      "name": "Pushwoosh",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "https://www.pushwoosh.com/",
+      "signatures": [
+        "com.pushwoosh"
+      ],
+      "component_signatures": [
+        "com.pushwoosh.BootReceiver",
+        "com.pushwoosh.FcmRegistrationService",
+        "com.pushwoosh.GcmRegistrationService",
+        "com.pushwoosh.NotificationOpenReceiver",
+        "com.pushwoosh.NotificationUpdateReceiver",
+        "com.pushwoosh.PushAmazonHandlerJob",
+        "com.pushwoosh.PushAmazonIntentService",
+        "com.pushwoosh.PushAmazonReceiver",
+        "com.pushwoosh.PushFcmIntentService",
+        "com.pushwoosh.PushGcmIntentService",
+        "com.pushwoosh.PushwooshInitProvider",
+        "com.pushwoosh.PushwooshService",
+        "com.pushwoosh.PushwooshSharedDataProvider",
+        "com.pushwoosh.amazon.AmazonInitProvider",
+        "com.pushwoosh.baidu.BaiduInitProvider",
+        "com.pushwoosh.baidu.BaiduPushMessageReceiver",
+        "com.pushwoosh.baidu.internal.utils.BaiduPermissionActivity",
+        "com.pushwoosh.beacon.PushBeaconService",
+        "com.pushwoosh.firebase.FirebaseInitProvider",
+        "com.pushwoosh.firebase.PushFcmIntentService",
+        "com.pushwoosh.gcm.GcmInitProvider",
+        "com.pushwoosh.huawei.HuaweiInitProvider",
+        "com.pushwoosh.huawei.PushwooshHmsMessagingService",
+        "com.pushwoosh.inapp.InAppRetrieverService",
+        "com.pushwoosh.inapp.view.RemoteUrlActivity",
+        "com.pushwoosh.inapp.view.RichMediaWebActivity",
+        "com.pushwoosh.inbox.ui.presentation.view.activity.AttachmentActivity",
+        "com.pushwoosh.inbox.ui.presentation.view.activity.InboxActivity",
+        "com.pushwoosh.inbox.ui.presentation.view.activity.InboxVideoActivity",
+        "com.pushwoosh.internal.fileprovider.PWFileProvider",
+        "com.pushwoosh.internal.utils.LockScreenService",
+        "com.pushwoosh.internal.utils.NotificationPermissionActivity",
+        "com.pushwoosh.internal.utils.PermissionActivity",
+        "com.pushwoosh.location.foregroundservice.ForegroundService",
+        "com.pushwoosh.location.geofencer.GeofenceReceiver",
+        "com.pushwoosh.location.internal.utils.LocationPermissionActivity",
+        "com.pushwoosh.location.internal.utils.ResolutionActivity",
+        "com.pushwoosh.location.network.GeoLocationServiceApi16",
+        "com.pushwoosh.location.network.GeoLocationServiceApi21",
+        "com.pushwoosh.notification.LocalNotificationReceiver",
+        "com.pushwoosh.notification.NotificationOpenActivity",
+        "com.pushwoosh.ratemyapp.RateMyAppInitProvider",
+        "com.pushwoosh.thirdparty.radiusnetworks.ibeacon.IBeaconIntentProcessor",
+        "com.pushwoosh.thirdparty.radiusnetworks.ibeacon.service.IBeaconService",
+        "com.pushwoosh.xiaomi.PushwooshXiaomiMessageReceiver",
+        "com.pushwoosh.xiaomi.XiaomiInitProvider"
+      ],
+      "source_rule_id": 70,
+      "contributors": [
+        "Exodus Tracker Investigation Platform",
+        "blocker-component-index"
+      ],
+      "exodus_id": 39
+    },
+    {
+      "id": 1000212,
+      "name": "OneSignal",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "https://onesignal.com/",
+      "signatures": [
+        "com.onesignal"
+      ],
+      "component_signatures": [
+        "com.onesignal.BootUpReceiver",
+        "com.onesignal.GcmBroadcastReceiver",
+        "com.onesignal.GcmIntentJobService",
+        "com.onesignal.GcmIntentService",
+        "com.onesignal.NotificationOpenedActivityHMS",
+        "com.onesignal.NotificationOpenedReceiver",
+        "com.onesignal.NotificationRestoreService",
+        "com.onesignal.PermissionsActivity",
+        "com.onesignal.RestoreJobService",
+        "com.onesignal.RestoreKickoffJobService",
+        "com.onesignal.SyncJobService",
+        "com.onesignal.SyncService",
+        "com.onesignal.UpgradeReceiver",
+        "com.onesignal.core.activities.PermissionsActivity",
+        "com.onesignal.core.services.SyncJobService",
+        "com.onesignal.notifications.activities.NotificationOpenedActivity",
+        "com.onesignal.notifications.activities.NotificationOpenedActivityAndroid22AndOlder",
+        "com.onesignal.notifications.receivers.BootUpReceiver",
+        "com.onesignal.notifications.receivers.FCMBroadcastReceiver",
+        "com.onesignal.notifications.receivers.NotificationDismissReceiver",
+        "com.onesignal.notifications.receivers.UpgradeReceiver",
+        "com.onesignal.notifications.services.HmsMessageServiceOneSignal"
+      ],
+      "source_rule_id": 212,
+      "contributors": [
+        "Exodus Tracker Investigation Platform",
+        "blocker-component-index"
+      ],
+      "exodus_id": 193
+    },
+    {
+      "id": 1000241,
+      "name": "Pusher",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "https://pusher.com/",
+      "signatures": [
+        "com.pusher.client"
+      ],
+      "component_signatures": [],
+      "source_rule_id": 241,
+      "contributors": [
+        "Exodus Tracker Investigation Platform"
+      ],
+      "exodus_id": 223
+    },
+    {
+      "id": 1000499,
+      "name": "EngageLab",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "https://www.engagelab.com/",
+      "signatures": [
+        "com.engagelab"
+      ],
+      "component_signatures": [
+        "com.engagelab.privates.common.component.MTCommonActivity",
+        "com.engagelab.privates.common.component.MTCommonProvider",
+        "com.engagelab.privates.inapp.business.ma.MTMAInAppMessageBridge",
+        "com.engagelab.privates.push.business.ma.MTMAMessageBridge",
+        "com.engagelab.privates.push.platform.google.callback.MTGoogleCallback",
+        "com.engagelab.privates.push.platform.honor.callback.MTHonorCallback",
+        "com.engagelab.privates.push.platform.huawei.callback.MTHuaweiCallback",
+        "com.engagelab.privates.push.platform.meizu.callback.MTMeizuCallback",
+        "com.engagelab.privates.push.platform.mi.callback.MTMiCallback",
+        "com.engagelab.privates.push.platform.mi.global.callback.MTMiCallback",
+        "com.engagelab.privates.push.platform.oppo.callback.MTOppoVoipService",
+        "com.engagelab.privates.push.platform.vivo.callback.MTVivoCallback"
+      ],
+      "source_rule_id": 499,
+      "contributors": [
+        "blocker-component-index"
+      ]
+    },
+    {
+      "id": 2000001,
+      "name": "Firebase Cloud Messaging",
+      "categories": [
+        "Push"
+      ],
+      "is_tracker": false,
+      "website": "https://firebase.google.com/docs/cloud-messaging",
+      "signatures": [],
+      "component_signatures": [
+        "com.google.firebase.messaging.FirebaseMessagingService",
+        "com.google.firebase.messaging.directboot.FirebaseMessagingDirectBootReceiver"
+      ],
+      "contributors": [
+        "blocker-component-index"
+      ]
+    }
+  ]
+}

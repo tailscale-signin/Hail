@@ -117,7 +117,7 @@ internal object FirewallFailureCategories {
     }
 
     fun of(errors: Collection<String>): Set<String> = errors.flatMap { error ->
-        val codes = codePattern.findAll(error).map { it.groupValues[1] }.filter { it in knownCodes }.toList()
+        val codes = codePattern.findAll(error).map { it.groupValues[1] }.filter { it in knownCodes || it in fallbackCodes }.toList()
         if (codes.isNotEmpty()) codes else listOf(classify(error))
     }.toSortedSet()
 

@@ -10,11 +10,13 @@ import com.aistra.hail.firewall.ui.MainActivity
 internal object FirewallControlPresentation {
     fun state(context: Context, prefs: SharedPreferences): FirewallControlState {
         val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
-        val sameBoot = boot >= 0 && prefs.getInt(ManualFirewallState.KEY_BOOT, -2) == boot
+        val savedBoot = prefs.getInt(ManualFirewallState.KEY_BOOT, -2)
         val intent = ManualFirewallState.intent(prefs)
-        return FirewallControlState(intent, FirewallOperations.state.value.busy,
-            if (intent && !sameBoot) FirewallProtectionState.RECOVERING else ManualFirewallState.protection(prefs),
-            if (sameBoot) ManualFirewallState.verifiedKeys(prefs).intersect(ManualFirewallState.requestedKeys(prefs)).size else 0,
+        val pendingControl = FirewallControlRequests.pending(prefs) != null
+        return FirewallControlState(intent, FirewallOperations.state.value.busy || pendingControl,
+            FirewallEvidencePresentation.status(intent, boot, savedBoot, pendingControl, ManualFirewallState.protection(prefs)),
+            FirewallEvidencePresentation.currentBootKeys(boot, savedBoot, ManualFirewallState.verifiedKeys(prefs))
+                .intersect(ManualFirewallState.requestedKeys(prefs)).size,
             (ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs) +
                 ManualFirewallState.pendingScopes(prefs)).size,
             ManualFirewallState.pendingChain(prefs).isNotEmpty(),

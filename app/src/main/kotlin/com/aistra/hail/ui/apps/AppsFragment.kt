@@ -17,6 +17,7 @@ import androidx.fragment.app.viewModels
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.navigation.fragment.findNavController
 import androidx.recyclerview.widget.GridLayoutManager
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
@@ -25,6 +26,10 @@ import com.aistra.hail.app.AppMetadataRepository
 import com.aistra.hail.app.AppRiskFilter
 import com.aistra.hail.app.HailData
 import com.aistra.hail.databinding.FragmentAppsBinding
+import com.aistra.hail.firewall.trackers.TrackerScanner
+import com.aistra.hail.firewall.trackers.ui.TrackerDetailsDialog
+import com.aistra.hail.firewall.trackers.ui.TrackerDisplaySettings
+import com.aistra.hail.firewall.trackers.ui.TrackerFilter
 import com.aistra.hail.extensions.*
 import com.aistra.hail.ui.home.PackageStatusDialog
 import com.aistra.hail.ui.main.MainFragment
@@ -57,7 +62,8 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         HailData.SORT_RISK_RECOMMENDED to R.string.app_sort_risk_recommended,
         HailData.SORT_RISK_UNSAFE to R.string.app_sort_risk_unsafe,
         HailData.SORT_INSTALL to R.string.sort_install,
-        HailData.SORT_UPDATE to R.string.sort_update
+        HailData.SORT_UPDATE to R.string.sort_update,
+        HailData.SORT_TRACKERS to R.string.app_tracker_sort_count
     )
 
     private var contextApp: ApplicationInfo? = null
@@ -97,6 +103,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         appsAdapter = AppsAdapter().apply {
             onItemClickListener = this@AppsFragment
             onItemCheckedChangeListener = this@AppsFragment
+            onTrackerClick = ::showPrivacyDetails
         }
         binding.refresh.apply {
             setOnRefreshListener { model.updateAppList(forceRefresh = true) }
@@ -111,12 +118,15 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         }
         configureSortControls()
         configureRiskFilterControls()
+        configurePrivacyControls()
 
         model.isRefreshing.observe(viewLifecycleOwner) {
             binding.refresh.isRefreshing = it
         }
         model.displayApps.observe(viewLifecycleOwner) {
             appsAdapter.submitList(it)
+            binding.appsPrivacyCount.text = getString(R.string.app_tracker_visible_count, it.size,
+                it.count { row -> (row.trackerResult as? TrackerScanner.ScanResult.Success)?.complete == true })
         }
         childFragmentManager.setFragmentResultListener(PackageStatusDialog.RESULT, viewLifecycleOwner) { _, result ->
             result.getString(PackageStatusDialog.REMOVE)?.let { HailData.removeCheckedApp(it) }
@@ -191,6 +201,57 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         _binding?.appsRiskFilter?.let {
             if (it.selectedItemPosition != position) it.setSelection(position, false)
         }
+    }
+
+    private fun configurePrivacyControls() {
+        binding.appsPrivacyFilterControls.applyDefaultInsetter {
+            marginRelative(isRtl, start = !isLandscape, end = true)
+        }
+        binding.appsPrivacyCount.applyDefaultInsetter {
+            marginRelative(isRtl, start = !isLandscape, end = true)
+        }
+        binding.appsPrivacyFilter.adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_item,
+            TrackerFilter.entries.map { it.label(requireContext()) }).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        binding.appsPrivacyFilter.setSelection(model.trackerFilter.ordinal, false)
+        binding.appsPrivacyFilter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                TrackerFilter.entries.getOrNull(position)?.let(model::setTrackerFilter)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        binding.appsPrivacySettings.setOnClickListener { showPrivacySettings() }
+    }
+
+    private fun showPrivacySettings() {
+        TrackerDisplaySettings.show(requireContext()) { model.updateDisplayAppList() }
+    }
+
+    private fun showPrivacyDetails(row: InstalledRow) {
+        TrackerDetailsDialog.show(requireContext(), row.info.packageName, HPackages.myUserId, row.label,
+            onFreeze = { addToHome(listOf(row.info.packageName)) },
+            onFirewall = { findNavController().navigate(R.id.nav_firewall) }, owner = viewLifecycleOwner)
+    }
+
+    private fun selectFilteredApps() {
+        // Capture the visible set once; scans or package updates cannot broaden an accepted selection.
+        val packages = appsAdapter.currentList.map { it.info.packageName }.distinct()
+        if (packages.isEmpty()) {
+            binding.root.showActionFeedback(getString(R.string.app_tracker_empty_selection))
+            return
+        }
+        PrivateDialogBuilder(activity).setTitle(R.string.app_tracker_bulk_select)
+            .setMessage(getString(R.string.app_tracker_bulk_review, packages.size))
+            .setPositiveButton(R.string.app_tracker_add_home) { _, _ -> addToHome(packages) }
+            .setNegativeButton(android.R.string.cancel, null).show()
+    }
+
+    private fun addToHome(packages: Collection<String>) {
+        packages.forEach { HailData.addCheckedApp(it, saveApps = false) }
+        HailData.saveApps()
+        model.updateDisplayAppList()
+        findNavController().navigate(R.id.nav_home)
     }
 
     override fun onItemClick(buttonView: CompoundButton) {
@@ -351,6 +412,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
                 HailData.SORT_UPDATE -> R.id.sort_by_update
                 HailData.SORT_RISK_RECOMMENDED -> R.id.sort_by_risk_recommended
                 HailData.SORT_RISK_UNSAFE -> R.id.sort_by_risk_unsafe
+                HailData.SORT_TRACKERS -> R.id.sort_by_trackers
                 else -> R.id.sort_by_name
             }
         ).isChecked = true
@@ -370,6 +432,13 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             R.id.sort_by_update -> changeAppsSort(HailData.SORT_UPDATE, item)
             R.id.sort_by_risk_recommended -> changeAppsSort(HailData.SORT_RISK_RECOMMENDED, item)
             R.id.sort_by_risk_unsafe -> changeAppsSort(HailData.SORT_RISK_UNSAFE, item)
+            R.id.sort_by_trackers -> changeAppsSort(HailData.SORT_TRACKERS, item)
+            R.id.action_tracker_settings -> showPrivacySettings()
+            R.id.action_tracker_scan -> {
+                model.scanApps()
+                binding.root.showActionFeedback(getString(R.string.app_tracker_scan_requested))
+            }
+            R.id.action_tracker_select_filtered -> selectFilteredApps()
             R.id.filter_user_apps -> changeAppsFilter(HailData.FILTER_USER_APPS, item)
             R.id.filter_system_apps -> changeAppsFilter(HailData.FILTER_SYSTEM_APPS, item)
 
@@ -423,6 +492,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         contextApp = null
         binding.appsSort.onItemSelectedListener = null
         binding.appsRiskFilter.onItemSelectedListener = null
+        binding.appsPrivacyFilter.onItemSelectedListener = null
         binding.recyclerView.adapter = null
         _binding = null
         super.onDestroyView()

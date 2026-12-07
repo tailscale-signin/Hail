@@ -223,9 +223,9 @@ object ForegroundTaskWatcher {
         if (!health.isCurrent(expectedGeneration)) return
         val value = line?.trim().orEmpty()
         if (value.isEmpty() || value == KEEPALIVE) return
-        if (observationOnly && value.startsWith("Error (code 2)")) {
-            // No visible task is a valid empty observation (for example, screen-off),
-            // not a lost event subscription. Later task-stack callbacks remain usable.
+        if (value.startsWith("Error (code 2):")) {
+            // A focus transition is a healthy empty sample in both modes. Revoke
+            // temporary access immediately without restarting the subscription.
             if (health.sample(expectedGeneration, SystemClock.elapsedRealtime())) onTask("")
             return
         }

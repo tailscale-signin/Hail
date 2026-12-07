@@ -43,8 +43,19 @@ object FirewallReconciler {
             ForegroundDetectionService.sync(app)
             ScreenLockMonitorService.sync(app)
             request(app)
+            // A compatible helper can be published without changing the host server
+            // generation. Reopen only saved authorized debt.
+            scope.launch {
+                ShizukuUserServiceManager.availability.collect { available ->
+                    if (available && WorkingMode.of(app) == WorkingMode.SHIZUKU &&
+                        ManualFirewallState.hasHelperUpgradeDebt(prefs)) request(app)
+                }
+            }
             FirewallShizukuConnection.states().map { it.ready to it.generation }.distinctUntilChanged().collect { (ready, _) ->
-                if (ready && WorkingMode.of(app) == WorkingMode.SHIZUKU) request(app)
+                if (ready && WorkingMode.of(app) == WorkingMode.SHIZUKU) {
+                    FirewallUtils.stateLock.withLock { ManualFirewallState.recordBackendReady(prefs) }
+                    request(app)
+                }
             }
         }
     }
@@ -71,7 +82,7 @@ object FirewallReconciler {
                         val helper = ShizukuUserServiceManager.obtain(app)
                         if (helper != null) FirewallUtils.stateLock.withLock {
                             if (WorkingMode.of(app) == WorkingMode.SHIZUKU &&
-                                ShizukuUserServiceManager.protocolVersion(helper) == HelperMigrationPolicy.CURRENT_VERSION &&
+                                HelperMigrationPolicy.supportsSystemUidRules(ShizukuUserServiceManager.protocolVersion(helper)) &&
                                 FirewallShizukuConnection.refresh().ready) {
                                 ManualFirewallState.rearmHelperUpgradeRetries(prefs)
                             }

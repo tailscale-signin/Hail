@@ -202,6 +202,7 @@ object DecisionLog {
                 put("exportedUtc", utc.format(Date()))
                 put("version", BuildConfig.VERSION_NAME)
                 put("build", BuildConfig.VERSION_CODE)
+                put("buildCommit", BuildConfig.GIT_COMMIT_SHA)
                 put("manufacturer", Build.MANUFACTURER)
                 put("model", Build.MODEL)
                 put("sdk", Build.VERSION.SDK_INT)

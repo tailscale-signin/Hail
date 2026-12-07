@@ -9,6 +9,12 @@ import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.AppMetadataRepository
 import com.aistra.hail.app.AppRisk
 import com.aistra.hail.app.HailData
+import com.aistra.hail.firewall.trackers.TrackerPreferences
+import com.aistra.hail.firewall.trackers.TrackerRepository
+import com.aistra.hail.firewall.trackers.TrackerScanner
+import com.aistra.hail.firewall.trackers.ui.TrackerFilter
+import com.aistra.hail.firewall.trackers.ui.TrackerPresentation
+import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.utils.AppSearchIndex
 import com.aistra.hail.utils.AppIconCache
 import com.aistra.hail.utils.HLog
@@ -17,7 +23,8 @@ import kotlinx.coroutines.*
 
 data class InstalledRow(val info: ApplicationInfo, val label: String, val frozen: Boolean, val installed: Boolean,
                         val checked: Boolean, val grayscale: Boolean, val sortTime: Long,
-                        val risk: AppRisk = AppRisk(), val iconVersion: Long = 0)
+                        val risk: AppRisk = AppRisk(), val iconVersion: Long = 0,
+                        val trackerResult: TrackerScanner.ScanResult? = null, val trackerRevision: Long = 0)
 
 class AppsViewModel(application: Application) : AndroidViewModel(application) {
     val isRefreshing = MutableLiveData(false)
@@ -29,6 +36,36 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
     private var queryJob: Job? = null
     private var forceRefreshRequested = false
     private var rolesRefreshRequested = false
+    private val trackerListPreferences = application.getSharedPreferences("HailTrackerAppList", Application.MODE_PRIVATE)
+    var trackerFilter: TrackerFilter = TrackerFilter.entries.firstOrNull {
+        it.name == trackerListPreferences.getString("filter", null)
+    } ?: TrackerFilter.ALL
+        private set
+
+    init {
+        viewModelScope.launch {
+            TrackerRepository.results.collect { updateDisplayAppList() }
+        }
+        viewModelScope.launch {
+            TrackerPreferences.changes.collect { updateDisplayAppList() }
+        }
+    }
+
+    fun setTrackerFilter(filter: TrackerFilter) {
+        if (filter == trackerFilter) return
+        trackerFilter = filter
+        trackerListPreferences.edit().putString("filter", filter.name).apply()
+        updateDisplayAppList()
+    }
+
+    fun scanApps() {
+        viewModelScope.launch {
+            val source = applications ?: return@launch
+            val targets = source.sorted(HailData.SORT_NAME).filter { it.record.installed }
+                .map { it.info.packageName to HPackages.myUserId }
+            TrackerRepository.requestAll(getApplication<Application>(), targets, force = true)
+        }
+    }
 
     fun postQuery(text: String, delayTime: Long = 150L) {
         queryJob?.cancel()
@@ -79,8 +116,11 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
         val unfrozenApps = HailData.filterUnfrozenApps
         val riskFilter = HailData.appRiskFilter
         val gray = HailData.grayscaleIcon
+        val privacyFilter = trackerFilter
+        val trackerResults = TrackerRepository.results.value
+        val trackerRevision = TrackerPreferences.changes.value
         filterJob = viewModelScope.launch {
-            val sorted = source.sorted(sort)
+            val sorted = source.sorted(if (sort == HailData.SORT_TRACKERS) HailData.SORT_NAME else sort)
             // Date sorting need not have materialized labels yet. Resolve lazy Android metadata on IO.
             val filtered = withContext(Dispatchers.IO) {
                 sorted.mapNotNull { entry ->
@@ -89,17 +129,23 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
                     if (!(if (HPackages.isSystemApp(entry.info)) system else users)) return@mapNotNull null
                     val frozen = entry.state == AppInfo.State.FROZEN
                     if (!(if (frozen) frozenApps else unfrozenApps) || !entry.search.matches(search)) return@mapNotNull null
+                    val trackerResult = trackerResults[AppKey.of(HPackages.myUserId, entry.info.packageName)]
+                    if (!privacyFilter.matches(trackerResult)) return@mapNotNull null
                     val timestamp = when (sort) {
                         HailData.SORT_INSTALL -> entry.firstInstallTime
                         HailData.SORT_UPDATE -> entry.lastUpdateTime
                         else -> 0L
                     }
                     InstalledRow(entry.info, entry.label, frozen, entry.record.installed,
-                        false, gray, timestamp, entry.risk, maxOf(entry.iconVersion, AppIconCache.displayVersion(entry.info.packageName)))
+                        false, gray, timestamp, entry.risk, maxOf(entry.iconVersion, AppIconCache.displayVersion(entry.info.packageName)),
+                        trackerResult, trackerRevision)
                 }
             }
             val checked = HailData.checkedList.mapTo(hashSetOf()) { it.packageName }
-            displayApps.value = filtered.map { if (it.info.packageName in checked) it.copy(checked = true) else it }
+            val ordered = if (sort == HailData.SORT_TRACKERS) filtered.sortedByDescending {
+                TrackerPresentation.trackerCount(it.trackerResult)
+            } else filtered
+            displayApps.value = ordered.map { if (it.info.packageName in checked) it.copy(checked = true) else it }
             isRefreshing.value = false
         }
     }

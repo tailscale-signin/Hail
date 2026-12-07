@@ -12,12 +12,15 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.aistra.hail.R
 import com.aistra.hail.databinding.ItemAppsBinding
+import com.aistra.hail.firewall.trackers.TrackerPreferences
+import com.aistra.hail.firewall.trackers.TrackerRepository
+import com.aistra.hail.firewall.trackers.ui.TrackerPresentation
 import com.aistra.hail.utils.AppIconCache
 import com.aistra.hail.utils.HPackages
 import kotlinx.coroutines.Job
 
 class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
-    data class Changes(val selection: Boolean, val appearance: Boolean)
+    data class Changes(val selection: Boolean, val appearance: Boolean, val privacy: Boolean = false)
 
     companion object {
         val DIFF = object : DiffUtil.ItemCallback<InstalledRow>() {
@@ -31,9 +34,11 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
             override fun getChangePayload(oldItem: InstalledRow, newItem: InstalledRow): Any? {
                 if (!sameIconSource(oldItem, newItem)) return null
                 if (oldItem.copy(info = newItem.info, checked = newItem.checked,
-                        frozen = newItem.frozen, grayscale = newItem.grayscale) != newItem) return null
+                        frozen = newItem.frozen, grayscale = newItem.grayscale,
+                        trackerResult = newItem.trackerResult, trackerRevision = newItem.trackerRevision) != newItem) return null
                 return Changes(oldItem.checked != newItem.checked,
-                    oldItem.frozen != newItem.frozen || oldItem.grayscale != newItem.grayscale)
+                    oldItem.frozen != newItem.frozen || oldItem.grayscale != newItem.grayscale,
+                    oldItem.trackerResult != newItem.trackerResult || oldItem.trackerRevision != newItem.trackerRevision)
             }
         }
 
@@ -43,6 +48,7 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
 
     lateinit var onItemClickListener: OnItemClickListener
     lateinit var onItemCheckedChangeListener: OnItemCheckedChangeListener
+    var onTrackerClick: ((InstalledRow) -> Unit)? = null
     private val expandedGuidance = mutableSetOf<String>()
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder = ViewHolder(
@@ -57,7 +63,7 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
         val changes = payloads.filterIsInstance<Changes>()
         if (changes.size != payloads.size || changes.isEmpty()) return onBindViewHolder(holder, position)
-        holder.bindChanges(getItem(position), Changes(changes.any { it.selection }, changes.any { it.appearance }))
+        holder.bindChanges(getItem(position), Changes(changes.any { it.selection }, changes.any { it.appearance }, changes.any { it.privacy }))
     }
 
     override fun onViewRecycled(holder: ViewHolder) {
@@ -95,6 +101,7 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
                 bindAppearance(row)
             }
             if (changes.selection) binding.appStar.isChecked = row.checked
+            if (changes.privacy) bindPrivacy(row)
             updating = false
         }
 
@@ -112,6 +119,14 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
             }
         }
 
+        private fun bindPrivacy(row: InstalledRow) {
+            val context = binding.root.context
+            TrackerPresentation.bind(binding.appPrivacyLabels, context, row.trackerResult) { onTrackerClick?.invoke(row) }
+            if (row.trackerResult == null && TrackerPreferences.automaticScanning(context)) {
+                TrackerRepository.request(context, pkg, HPackages.myUserId, priority = true)
+            }
+        }
+
         fun bindInfo(row: InstalledRow) {
             updating = true
             info = row.info
@@ -124,6 +139,7 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
                 )
             }
             bindAppearance(row)
+            bindPrivacy(row)
             binding.appRisk.apply {
                 text = AppRiskPresentation.label(context, row.risk)
                 setTextColor(AppRiskPresentation.colors(context, row.risk.level, riskColors))

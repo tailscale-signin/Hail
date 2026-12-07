@@ -10,6 +10,10 @@ android {
         workingDir = rootDir
         commandLine = "git rev-parse --short HEAD".split(" ")
     }.standardOutput.asText.get().trim()
+    val fullCommitHash = providers.exec {
+        workingDir = rootDir
+        commandLine = listOf("git", "rev-parse", "HEAD")
+    }.standardOutput.asText.get().trim()
     val commitSubject = providers.exec {
         workingDir = rootDir
         commandLine = "git log -1 --pretty=%s".split(" ")
@@ -25,8 +29,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 23
         targetSdk = 37
-        versionCode = 65
-        versionName = "1.13.28"
+        versionCode = 66
+        versionName = "1.13.29"
+        buildConfigField("String", "GIT_COMMIT_SHA", "\"$fullCommitHash\"")
     }
 
     buildTypes {

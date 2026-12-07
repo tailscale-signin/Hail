@@ -392,8 +392,9 @@ class PrivacyShieldIntegrationTest {
 
     private fun capture(scenario: ActivityScenario<MainActivity>, name: String, readableText: List<Int> = emptyList()) {
         val directory = File(requireNotNull(context.getExternalFilesDir(null)), "verification-privacy").apply { mkdirs() }
-        // Semantic text bounds avoid fixed coordinates and work with wrapping, density and locale.
-        val textBounds = readableText.associateWith { Rect(awaitText(it).visibleBounds) }
+        // A semantic node may exist while its text is clipped below the LazyColumn viewport.
+        // Settle the full raw bounds before capturing; never retry a failed contrast assertion.
+        val textBounds = settledReadableBounds(scenario, readableText)
         scenario.onActivity { activity ->
             val view = activity.window.decorView
             assertTrue(view.width > 0 && view.height > 0)
@@ -405,8 +406,12 @@ class PrivacyShieldIntegrationTest {
                 File(directory, "api-${Build.VERSION.SDK_INT}-$name.png").outputStream().use {
                     assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
+                // Preserve the actual screen even when the requested text could not be positioned.
+                assertTrue("Requested text must be fully visible and settled: " +
+                    readableText.joinToString { "${context.getString(it)}=${textBounds.bounds[it]}" } +
+                    "; content viewport=${textBounds.viewport}", textBounds.settled)
                 val location = IntArray(2).also(view::getLocationOnScreen)
-                for ((resource, screenBounds) in textBounds) {
+                for ((resource, screenBounds) in textBounds.bounds) {
                     val bounds = Rect(screenBounds).apply { offset(-location[0], -location[1]) }
                     assertTrue("Text must be inside the captured view", bounds.intersect(0, 0, bitmap.width, bitmap.height))
                     assertReadableText(bitmap, bounds, context.getString(resource))
@@ -414,6 +419,83 @@ class PrivacyShieldIntegrationTest {
             } finally {
                 bitmap.recycle()
             }
+        }
+    }
+
+    private data class ReadableCaptureBounds(val viewport: Rect, val bounds: Map<Int, Rect>, val settled: Boolean)
+
+    private fun settledReadableBounds(
+        scenario: ActivityScenario<MainActivity>, resources: List<Int>
+    ): ReadableCaptureBounds {
+        if (resources.isEmpty()) return ReadableCaptureBounds(Rect(), emptyMap(), true)
+        val labels = resources.associateWith(context::getString)
+        val deadline = SystemClock.elapsedRealtime() + 15_000
+        var previous: Pair<Rect, Map<Int, Rect>>? = null
+        var settledSamples = 0
+        var last = ReadableCaptureBounds(Rect(), emptyMap(), false)
+        do {
+            val viewport = Rect()
+            scenario.onActivity { activity ->
+                activity.findViewById<android.view.View>(R.id.nav_host_fragment).getGlobalVisibleRect(viewport)
+            }
+            val bounds = rawTextBounds(labels)
+            last = ReadableCaptureBounds(viewport, bounds, false)
+            val fullyVisible = !viewport.isEmpty && resources.all { id ->
+                bounds[id]?.let { !it.isEmpty && viewport.contains(it) } == true
+            }
+            if (fullyVisible) {
+                val geometry = viewport to bounds
+                settledSamples = if (previous == geometry) settledSamples + 1 else 1
+                if (settledSamples >= 3) return last.copy(settled = true)
+                previous = geometry
+            } else {
+                previous = null
+                settledSamples = 0
+                if (!viewport.isEmpty) {
+                    // The actual content viewport excludes the app bar and bottom navigation.
+                    val upwards = bounds.values.any { it.top < viewport.top }
+                    val high = viewport.top + viewport.height() / 4
+                    val low = viewport.bottom - viewport.height() / 4
+                    device.swipe(viewport.centerX(), if (upwards) high else low,
+                        viewport.centerX(), if (upwards) low else high, 20)
+                }
+            }
+            instrumentation.waitForIdleSync()
+            // Sample across rendered frames; a single accessibility lookup can precede scrolling.
+            SystemClock.sleep(75)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        return last
+    }
+
+    @Suppress("DEPRECATION")
+    private fun rawTextBounds(labels: Map<Int, String>): Map<Int, Rect> {
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return emptyMap()
+        val nodes = mutableListOf(root)
+        val bounds = mutableMapOf<Int, Rect>()
+        try {
+            if (root.packageName?.toString() != context.packageName) return emptyMap()
+            var index = 0
+            var childReads = 0
+            while (index < nodes.size) {
+                val node = nodes[index++]
+                // A clipped node can be marked invisible but still tells us which way to scroll.
+                val text = node.text?.toString().orEmpty()
+                for ((id, label) in labels) if (text.contains(label)) {
+                    val raw = Rect().also(node::getBoundsInScreen)
+                    val existing = bounds[id]
+                    if (!raw.isEmpty && (existing == null ||
+                        raw.width().toLong() * raw.height() < existing.width().toLong() * existing.height())) {
+                        bounds[id] = raw
+                    }
+                }
+                val count = node.childCount
+                if (childReads + count > 1_024) return emptyMap()
+                childReads += count
+                repeat(count) { node.getChild(it)?.let(nodes::add) }
+            }
+            return bounds
+        } finally {
+            nodes.forEach { it.recycle() }
         }
     }
 

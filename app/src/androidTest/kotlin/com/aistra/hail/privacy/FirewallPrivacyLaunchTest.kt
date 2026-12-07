@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -73,15 +74,17 @@ class FirewallPrivacyLaunchTest {
         })
 
     @Test fun externalLaunchShowsOneExactToastWithoutIdlePolling() = runBlocking {
-        fixtureSession {
-            enable(network)
+        fixtureSession(toastEnabled = true) {
+            // Use the distinct control fixture so this positive toast is independent
+            // of the conditional-policy test's per-app cooldown.
+            enable(control)
             await("The event-only observer is connected") {
                 ForegroundTaskWatcher.isActive && ForegroundTaskWatcher.observationOnly
             }
-            val messages = captureResultToastTextElements(instrumentation, context.packageName) { launchNetwork() }
+            val messages = captureResultToastTextElements(instrumentation, context.packageName) { launchNetwork(control) }
             assertEquals("One toast with the exact message and the app icon's label", expectedFirewallToast, messages)
-            assertEquals(2, PerUidFirewall.readRule(context, uid(network), 9))
-            await("Observer received the visible fixture") { ForegroundTaskProbe.query(context) == network }
+            assertEquals(2, PerUidFirewall.readRule(context, uid(control), 9))
+            await("Observer received the visible fixture") { ForegroundTaskProbe.query(context) == control }
             val sample = ForegroundTaskWatcher.lastSampleAt
             assertTrue(sample > 0)
             // The old lease watcher emits every three seconds. A toast-only observer must
@@ -93,8 +96,8 @@ class FirewallPrivacyLaunchTest {
         }
     }
 
-    @Test fun hailShortcutThawPreservesManualProtectionAndNotifiesAgain() = runBlocking {
-        fixtureSession {
+    @Test fun hailShortcutThawPreservesManualProtectionAndSuppressesRapidRepeat() = runBlocking {
+        fixtureSession(toastEnabled = true) {
             enable(launcher)
             val frozen = AppManager.changeFrozen(listOf(launcher), true, mode = HailData.MODE_SHIZUKU_DISABLE)
             assertTrue(frozen.toString(), frozen.reachedTarget(launcher, true) && frozen.firewallFailures.isEmpty())
@@ -110,13 +113,49 @@ class FirewallPrivacyLaunchTest {
 
             openHail()
             val reopened = captureResultToastTextElements(instrumentation, context.packageName) { launchThroughHail() }
-            assertEquals("A later shortcut launch is neither lost nor duplicated by its task callback",
-                expectedFirewallToast, reopened)
+            assertTrue("A repeat launch inside one minute must stay silent: $reopened", reopened.isEmpty())
+            assertEquals("Cooldown never changes the existing manual firewall", 2,
+                PerUidFirewall.readRule(context, uid(launcher), 9))
+        }
+    }
+
+    @Test fun homeRoleSuppressesToastEvenWithVerifiedManualAlwaysBlock() = runBlocking {
+        val homePackage = "com.aistra.hail.testfixture.home"
+        val homeComponent = ComponentName(homePackage, "$homePackage.HomeActivity")
+        fixtureSession(toastEnabled = true, extraFixtures = setOf(homePackage)) {
+            assertTrue("Shell component changes require this dedicated fixture to be test-only",
+                pm.getApplicationInfo(homePackage, 0).flags and ApplicationInfo.FLAG_TEST_ONLY != 0)
+            assertEquals("The HOME alias must begin at its disabled manifest default",
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, pm.getComponentEnabledSetting(homeComponent))
+            try {
+                // This is a disposable alternative HOME handler, never the default
+                // launcher. Enable its dedicated alias only for this test.
+                val enabled = shell("pm enable --user ${HPackages.myUserId} ${homeComponent.flattenToShortString()}")
+                assertEquals("The HOME alias enable must succeed: $enabled",
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED, pm.getComponentEnabledSetting(homeComponent))
+                val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(homePackage)
+                assertTrue("The fixture must actually advertise HOME",
+                    pm.queryIntentActivities(home, PackageManager.MATCH_ALL).any { it.activityInfo.packageName == homePackage })
+                enable(homePackage)
+                await("The launch observer is connected") {
+                    ForegroundTaskWatcher.isActive && ForegroundTaskWatcher.observationOnly
+                }
+                val messages = captureResultToastTextElements(instrumentation, context.packageName) {
+                    launchThroughHail(homePackage)
+                }
+                assertTrue("A real HOME handler must never show the blanket toast: $messages", messages.isEmpty())
+                assertEquals("Suppressing a toast must not remove the verified deny", 2,
+                    PerUidFirewall.readRule(context, uid(homePackage), 9))
+            } finally {
+                val restored = shell("pm default-state --user ${HPackages.myUserId} ${homeComponent.flattenToShortString()}")
+                assertEquals("Cleanup must restore the HOME alias manifest default: $restored",
+                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, pm.getComponentEnabledSetting(homeComponent))
+            }
         }
     }
 
     @Test fun optOutAndStaleKernelRulesSuppressProtectionToasts() = runBlocking {
-        fixtureSession {
+        fixtureSession(toastEnabled = true) {
             enable(network)
             // Deliver every admission/cancellation on the service's main-thread
             // control path, before Android can deliver another start callback.
@@ -151,7 +190,7 @@ class FirewallPrivacyLaunchTest {
     }
 
     @Test fun conditionalPoliciesStaySilentEvenWithVerifiedAllNetworkLockdown() = runBlocking {
-        fixtureSession {
+        fixtureSession(toastEnabled = true) {
             enable(network)
             assertFalse("The disposable fixture starts without an app-owned lockdown operation",
                 PrivacyLockdownStore.hasRecord(context))
@@ -217,7 +256,7 @@ class FirewallPrivacyLaunchTest {
     }
 
     @Test fun meteredOnlyChoiceStaysSilentEvenWithAllNetworkLockdown() = runBlocking {
-        fixtureSession {
+        fixtureSession(toastEnabled = true) {
             enable(network)
             try {
                 prefs.edit().putStringSet(FirewallSettings.KEY_MOBILE_ONLY_APPS, setOf(network)).commit()
@@ -486,10 +525,10 @@ class FirewallPrivacyLaunchTest {
         assertEquals(2, PerUidFirewall.readRule(context, uid(pkg), 9))
     }
 
-    private fun launchNetwork() {
-        context.startActivity(Intent().setComponent(ComponentName(network,
+    private fun launchNetwork(pkg: String = network) {
+        context.startActivity(Intent().setComponent(ComponentName(pkg,
             "com.aistra.hail.testfixture.network.ProbeActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        assertTrue("The external fixture is visible", device.wait(Until.hasObject(By.pkg(network)), 10_000))
+        assertTrue("The external fixture is visible", device.wait(Until.hasObject(By.pkg(pkg)), 10_000))
     }
 
     private fun launchThroughHail(pkg: String = launcher) {
@@ -506,14 +545,15 @@ class FirewallPrivacyLaunchTest {
         assertTrue(device.wait(Until.hasObject(By.pkg(context.packageName)), 10_000))
     }
 
-    private suspend fun fixtureSession(block: suspend () -> Unit) {
+    private suspend fun fixtureSession(toastEnabled: Boolean = false, extraFixtures: Set<String> = emptySet(),
+                                       block: suspend () -> Unit) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
         assertEquals("com.aistra.hail.debug", context.packageName)
         assertTrue("Kernel policy fixtures require a disposable emulator",
             shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
         val original = prefs.all.toMap()
         val originalHail = hailPrefs.all.toMap()
-        val enabled = listOf(network, launcher, control).associateWith(pm::getApplicationEnabledSetting)
+        val enabled = (listOf(network, launcher, control) + extraFixtures).associateWith(pm::getApplicationEnabledSetting)
         var originalChain: Boolean? = null
         var fixtureStarted = false
         hailPrefs.edit().putString(HailData.WORKING_MODE, HailData.MODE_SHIZUKU_DISABLE)
@@ -530,7 +570,7 @@ class FirewallPrivacyLaunchTest {
             }
             prefs.edit().clear().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name)
                 .putString(FirewallSettings.KEY_FIREWALL_MODE, FirewallMode.DEFAULT.name)
-                .putBoolean(FirewallPrivacy.KEY_LAUNCH_TOAST, true).commit()
+                .putBoolean(FirewallPrivacy.KEY_LAUNCH_TOAST, toastEnabled).commit()
             try {
                 originalChain = PerUidFirewall.chainEnabled(context)
                 assertNotNull("Live kernel readback must be available", originalChain)

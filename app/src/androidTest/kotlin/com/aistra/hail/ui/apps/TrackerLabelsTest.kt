@@ -1,0 +1,90 @@
+package com.aistra.hail.ui.apps
+
+import android.content.pm.ApplicationInfo
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.aistra.hail.R
+import com.aistra.hail.app.AppRisk
+import com.aistra.hail.app.RiskLevel
+import com.aistra.hail.firewall.trackers.Tracker
+import com.aistra.hail.firewall.trackers.TrackerCategory
+import com.aistra.hail.firewall.trackers.TrackerPreferences
+import com.aistra.hail.firewall.trackers.TrackerScanner.ScanResult
+import com.aistra.hail.firewall.trackers.ui.TrackerPresentation
+import com.aistra.hail.ui.main.MainActivity
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class TrackerLabelsTest {
+    @Test fun privacyPayloadAndCategoryVisibilityPreserveFreezeRiskAndRowSelection() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val labels = TrackerPreferences.labelsEnabled(context)
+        val automatic = TrackerPreferences.automaticScanning(context)
+        val categories = TrackerPreferences.visibleCategories(context)
+        TrackerPreferences.setAutomaticScanning(context, false)
+        TrackerPreferences.setLabelsEnabled(context, true)
+        TrackerPreferences.setVisibleCategories(context, TrackerCategory.entries.toSet())
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { host ->
+                    val adapter = AppsAdapter()
+                    var tapped: String? = null
+                    adapter.onTrackerClick = { tapped = it.info.packageName }
+                    val holder = adapter.onCreateViewHolder(FrameLayout(host), 0)
+                    val badge = holder.itemView.findViewById<TextView>(R.id.app_risk)
+                    val name = holder.itemView.findViewById<TextView>(R.id.app_name)
+                    val privacy = holder.itemView.findViewById<TextView>(R.id.app_privacy_labels)
+                    val info = ApplicationInfo(host.applicationInfo).apply { packageName = "example.sdk.app" }
+                    val initial = InstalledRow(info, "Example", frozen = false, installed = true, checked = false,
+                        grayscale = false, sortTime = 0, risk = AppRisk(RiskLevel.UNSAFE, system = true))
+                    holder.bindInfo(initial)
+                    val riskText = badge.text.toString()
+                    val riskColor = badge.currentTextColor
+                    val nameColor = name.currentTextColor
+                    val result = ScanResult.Success(listOf(Tracker(7, "Example SDK", listOf("analytics", "advertising"), "", listOf("example.sdk"))))
+                    val updated = initial.copy(trackerResult = result)
+                    val payload = AppsAdapter.DIFF.getChangePayload(initial, updated) as AppsAdapter.Changes
+                    assertEquals(AppsAdapter.Changes(false, false, true), payload)
+                    holder.bindChanges(updated, payload)
+                    assertTrue(privacy.text.contains("Analytics"))
+                    assertTrue(privacy.text.contains("Advertising"))
+                    assertTrue(privacy.text.contains("1 known SDK"))
+                    privacy.performClick()
+                    assertEquals(info.packageName, tapped)
+                    assertEquals(riskText, badge.text.toString())
+                    assertEquals(riskColor, badge.currentTextColor)
+                    assertEquals(nameColor, name.currentTextColor)
+                    TrackerPreferences.setVisibleCategories(host, setOf(TrackerCategory.ADVERTISING))
+                    holder.bindChanges(updated, AppsAdapter.Changes(false, false, true))
+                    assertFalse(privacy.text.contains("Analytics"))
+                    assertTrue(privacy.text.contains("Advertising"))
+                    assertEquals(riskText, badge.text.toString())
+                    TrackerPreferences.setLabelsEnabled(host, false)
+                    holder.bindChanges(updated, AppsAdapter.Changes(false, false, true))
+                    assertEquals(View.GONE, privacy.visibility)
+                    assertEquals(View.VISIBLE, badge.visibility)
+                    adapter.onViewRecycled(holder)
+                }
+            }
+        } finally {
+            TrackerPreferences.setAutomaticScanning(context, automatic)
+            TrackerPreferences.setVisibleCategories(context, categories)
+            TrackerPreferences.setLabelsEnabled(context, labels)
+        }
+    }
+
+    @Test fun incompleteAndUnreadableRowsNeverClaimNoKnownTrackers() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val clean = context.getString(com.aistra.hail.firewall.R.string.hail_tracker_no_known)
+        assertEquals(clean, TrackerPresentation.summary(context, ScanResult.Success(emptyList(), complete = true)))
+        assertNotEquals(clean, TrackerPresentation.summary(context, ScanResult.Success(emptyList(), complete = false)))
+        assertNotEquals(clean, TrackerPresentation.summary(context, ScanResult.Failed))
+        assertNotEquals(clean, TrackerPresentation.summary(context, null))
+    }
+}

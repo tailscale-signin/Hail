@@ -1767,6 +1767,7 @@ public class SystemDaemon {
     }
 
     private static Object fieldValue(Object target, String name) {
+        if (target == null) return null;
         Class<?> type = target.getClass();
         while (type != null) {
             try {
@@ -1780,20 +1781,58 @@ public class SystemDaemon {
         return null;
     }
 
-    private static Object[] taskQueryArgs(Class<?>[] types) {
+    // getTasks' boolean arguments are filterOnlyVisibleRecents and keepIntentExtra.
+    // Neither is appropriate here: foreground apps can be excluded from Recents.
+    private static final int FOREGROUND_TASK_LIMIT = 32;
+
+    static Object[] taskQueryArgs(Class<?>[] types, int displayId) {
+        if (types.length < 1 || types.length > 4 || types[0] != int.class) return null;
         Object[] args = new Object[types.length];
-        int intIndex = 0;
-        int boolIndex = 0;
-        for (int i = 0; i < types.length; i++) {
-            if (types[i] == int.class || types[i] == Integer.class) {
-                args[i] = (intIndex++ == 0) ? Integer.valueOf(1) : Integer.valueOf(0);
-            } else if (types[i] == boolean.class || types[i] == Boolean.class) {
-                args[i] = Boolean.valueOf(boolIndex++ == 0);
-            } else {
-                args[i] = null;
-            }
+        args[0] = FOREGROUND_TASK_LIMIT;
+        for (int i = 1; i < types.length; i++) {
+            if (i == 3 && types[i] == int.class) args[i] = displayId;
+            else if (i < 3 && types[i] == boolean.class) args[i] = false;
+            else return null;
         }
         return args;
+    }
+
+    /**
+     * Select a focused, actually visible leaf task, not the first recent task.
+     * Never infer user zero, or choose between distinct focused identities.
+     * TaskInfo fields are reflected for OEM/API compatibility and host tests.
+     */
+    static String selectForegroundTask(List<?> tasks, int displayId) throws Exception {
+        String selected = null;
+        for (Object task : tasks) {
+            if (task == null) continue;
+            Object taskDisplay = fieldValue(task, "displayId");
+            if (displayId >= 0 && !Integer.valueOf(displayId).equals(taskDisplay)) continue;
+            if (!Boolean.TRUE.equals(fieldValue(task, "isFocused"))
+                    || !Boolean.TRUE.equals(fieldValue(task, "isVisible"))
+                    || Boolean.TRUE.equals(fieldValue(task, "isSleeping"))
+                    || Boolean.TRUE.equals(fieldValue(task, "isTopActivityNoDisplay"))) continue;
+            Object component = fieldValue(task, "topActivity");
+            Object userId = fieldValue(task, "userId");
+            if (component == null || !(userId instanceof Integer) || (Integer) userId < 0) return null;
+            String packageName = (String) component.getClass().getMethod("getPackageName").invoke(component);
+            if (packageName == null || !packageName.matches("android|[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")) return null;
+            // A cross-profile activity may sit inside a task belonging to a different
+            // user. Prefer the actual top activity's application identity when present.
+            Object activityInfo = fieldValue(task, "topActivityInfo");
+            Object applicationInfo = fieldValue(activityInfo, "applicationInfo");
+            Object activityUid = fieldValue(applicationInfo, "uid");
+            int user = (Integer) userId;
+            if (activityUid instanceof Integer && (Integer) activityUid >= 0) {
+                Object activityPackage = fieldValue(activityInfo, "packageName");
+                if (activityPackage != null && !packageName.equals(activityPackage)) return null;
+                user = (Integer) activityUid / 100000;
+            }
+            String candidate = user + ":" + packageName;
+            if (selected != null && !selected.equals(candidate)) return null;
+            selected = candidate;
+        }
+        return selected;
     }
 
     public static String foregroundTask() {
@@ -1810,35 +1849,34 @@ public class SystemDaemon {
             if (atm == null) {
                 return "Error (code 1): IActivityTaskManager unavailable";
             }
+            Class<?> taskManager = Class.forName("android.app.IActivityTaskManager");
+            // Anchor to Android's top-focused display. RootTaskInfo itself is not
+            // a leaf identity: its user can be the current user rather than the
+            // work-profile activity's user. On OEMs without this API, require a
+            // unique focused leaf across all displays instead.
+            int displayId = -1;
+            try {
+                Object root = taskManager.getMethod("getFocusedRootTaskInfo").invoke(atm);
+                if (root == null) return "Error (code 2): no focused root task";
+                Object display = fieldValue(root, "displayId");
+                if (display instanceof Integer && (Integer) display >= 0) displayId = (Integer) display;
+            } catch (ReflectiveOperationException | SecurityException ignored) {
+                // The running-task API remains available on some OEM shell builds.
+            }
             Method getTasks = null;
-            for (Method method : Class.forName("android.app.IActivityTaskManager").getMethods()) {
-                if (!"getTasks".equals(method.getName())) continue;
-                if (getTasks == null
-                        || method.getParameterTypes().length > getTasks.getParameterTypes().length) {
+            for (Method method : taskManager.getMethods()) {
+                if (!"getTasks".equals(method.getName()) || taskQueryArgs(method.getParameterTypes(), displayId) == null) continue;
+                if (getTasks == null || method.getParameterTypes().length > getTasks.getParameterTypes().length) {
                     getTasks = method;
                 }
             }
             if (getTasks == null) {
                 return "Error (code 1): getTasks unavailable";
             }
-            Object raw = getTasks.invoke(atm, taskQueryArgs(getTasks.getParameterTypes()));
-            if (!(raw instanceof List) || ((List<?>) raw).isEmpty()) {
-                return "Error (code 2): no visible task";
-            }
-            Object task = ((List<?>) raw).get(0);
-            Object component = fieldValue(task, "topActivity");
-            if (component == null) {
-                return "Error (code 2): task has no activity";
-            }
-            String packageName = (String) component.getClass()
-                    .getMethod("getPackageName")
-                    .invoke(component);
-            if (packageName == null || packageName.isEmpty()) {
-                return "Error (code 2): task has no package";
-            }
-            Object userId = fieldValue(task, "userId");
-            int user = (userId instanceof Integer) ? (Integer) userId : 0;
-            return user + ":" + packageName;
+            Object raw = getTasks.invoke(atm, taskQueryArgs(getTasks.getParameterTypes(), displayId));
+            if (!(raw instanceof List)) return "Error (code 1): unexpected running task reply";
+            String selected = selectForegroundTask((List<?>) raw, displayId);
+            return selected != null ? selected : "Error (code 2): no uniquely focused visible task";
         } catch (Throwable t) {
             Throwable cause = (t.getCause() != null) ? t.getCause() : t;
             return "Error (code 1): " + cause;

@@ -25,6 +25,9 @@ internal object FirewallControlRequests {
         val source: FirewallControlTrace.Source?, val toggle: Boolean,
         val profileId: String? = null, val profileJson: String? = null)
 
+    /** Admission and completion both change this identity, even when On stays On. */
+    fun changed(key: String?): Boolean = key == KEY_ID
+
     @Synchronized fun pending(prefs: SharedPreferences): Request? {
         val id = prefs.getLong(KEY_ID, 0)
         if (id <= 0 || !prefs.contains(KEY_ENABLED)) return null

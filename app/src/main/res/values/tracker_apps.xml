@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_tracker_filter">Privacy</string>
+    <string name="app_tracker_sort_count">Tracker count</string>
+    <string name="app_tracker_scan">Scan installed apps</string>
+    <string name="app_tracker_scan_requested">Scan requested. Cached results are reused; open an app’s privacy labels to rescan it.</string>
+    <string name="app_tracker_bulk_select">Select filtered apps for freezing</string>
+    <string name="app_tracker_bulk_review">Add the %1$d currently visible apps to your Home selection? You can review and freeze them there using your existing working mode.</string>
+    <string name="app_tracker_add_home">Add to Home</string>
+    <string name="app_tracker_empty_selection">No apps match the current filters.</string>
+    <string name="app_tracker_visible_count">%1$d apps · %2$d fully scanned</string>
+    <string name="app_tracker_controls_settings">Privacy label settings</string>
+</resources>
