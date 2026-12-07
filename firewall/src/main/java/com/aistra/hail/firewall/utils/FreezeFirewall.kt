@@ -154,6 +154,8 @@ object FreezeFirewall {
     fun owners(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_OWNERS, emptySet()).orEmpty().toSet()
     private fun pending(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_PENDING, emptySet()).orEmpty().toSet()
     private fun releases(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_RELEASES, emptySet()).orEmpty().toSet()
+    internal fun hasPendingReleases(prefs: SharedPreferences): Boolean =
+        releases(prefs).isNotEmpty() || automaticReleases(prefs).isNotEmpty()
     fun tracked(context: Context): Set<String> = prefs(context).let {
         owners(it) + pending(it) + releases(it) + automaticReleases(it)
     }

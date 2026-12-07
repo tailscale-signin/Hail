@@ -52,6 +52,9 @@ object ManualFirewallState {
     fun retryableKeys(prefs: SharedPreferences): Set<String> = keys(prefs, KEY_RETRYABLE)
     fun pendingChain(prefs: SharedPreferences): String = prefs.getString(KEY_PENDING_CHAIN, "").orEmpty()
         .takeIf { it == "ENABLE" || it == "DISABLE" }.orEmpty()
+    internal fun hasInFlightMutation(prefs: SharedPreferences): Boolean =
+        keys(prefs, KEY_IN_FLIGHT).isNotEmpty() || prefs.getBoolean(KEY_CHAIN_IN_FLIGHT, false)
+
     fun hasPending(prefs: SharedPreferences): Boolean = pendingBlocks(prefs).isNotEmpty() ||
         pendingAllows(prefs).isNotEmpty() || pendingChain(prefs).isNotEmpty()
     fun protection(prefs: SharedPreferences): FirewallProtectionState {

@@ -174,9 +174,15 @@ class ForegroundDetectionService : Service() {
     private val samples = Channel<Sample>(Channel.CONFLATED)
     private val foregroundStateLock = kotlinx.coroutines.sync.Mutex()
     private val sampleGeneration = java.util.concurrent.atomic.AtomicLong()
-    private fun offerSample(key: String, generation: Long = sampleGeneration.get()) {
-        samples.trySend(Sample(generation, key))
-    }
+    private val sampleSequence = java.util.concurrent.atomic.AtomicLong()
+    private val sampleOfferLock = Any()
+    private fun offerSample(key: String, generation: Long = sampleGeneration.get(), expectedSequence: Long? = null): Boolean =
+        synchronized(sampleOfferLock) {
+            if (generation != sampleGeneration.get() || (expectedSequence != null && expectedSequence != sampleSequence.get()))
+                return@synchronized false
+            sampleSequence.incrementAndGet()
+            samples.trySend(Sample(generation, key)).isSuccess
+        }
     @Volatile private var lastWatchSampleAt = -1L
     @Volatile private var lastWatchAttemptAt = -1L
     @Volatile private var lastFallbackSampleAt = -1L
@@ -605,12 +611,15 @@ class ForegroundDetectionService : Service() {
                             else lastFallbackSampleAt
                         if (ForegroundMonitorPolicy.taskProbeDue(watcherHealthy, lastEvidenceAt, now)) {
                             val generation = sampleGeneration.get()
-                            val sample = ForegroundTaskProbe.query(applicationContext)
-                            if (generation == sampleGeneration.get()) {
-                                if (sample == null) protectionError("The foreground app could not be verified; temporary access is being restored to blocked.")
-                                offerSample(sample.orEmpty(), generation)
-                                lastFallbackSampleAt = SystemClock.elapsedRealtime()
+                            val sequence = sampleSequence.get()
+                            val observation = ForegroundTaskProbe.observe(applicationContext)
+                            val key = (observation as? ForegroundTaskProbe.Observation.Focused)?.key.orEmpty()
+                            // A newer callback that arrived while this query ran wins. Do not
+                            // overwrite it with a stale fallback result or stale error.
+                            if (offerSample(key, generation, sequence) && observation == ForegroundTaskProbe.Observation.Unavailable) {
+                                protectionError("The foreground app could not be verified; temporary access is being restored to blocked.")
                             }
+                            if (generation == sampleGeneration.get()) lastFallbackSampleAt = SystemClock.elapsedRealtime()
                         }
                     } catch (e: CancellationException) {
                         throw e

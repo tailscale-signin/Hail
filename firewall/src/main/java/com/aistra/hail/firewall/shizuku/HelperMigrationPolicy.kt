@@ -20,6 +20,19 @@ internal object HelperMigrationPolicy {
     fun mayReplace(observedVersion: Int, recoveryPending: Boolean, previouslyExposed: Boolean): Boolean =
         replacementBlockers(observedVersion, recoveryPending, previouslyExposed).isEmpty()
 
+    /** Only known recent legacy helpers with proven settled static ownership may
+     * hand off at cold start. Active leases, unknown identities and issued writes
+     * are never made replaceable by a pending policy request alone.
+     */
+    data class SettledEvidence(val journalBoot: Int, val currentBoot: Int, val namedRows: Int,
+        val totalRows: Int, val unsettledRows: Int, val busy: Boolean)
+
+    fun mayHandoffSettled(observedVersion: Int, previouslyExposed: Boolean, evidence: SettledEvidence?): Boolean =
+        observedVersion in setOf(4710, 4711, 4712) && isKnownLegacy(observedVersion) &&
+            !previouslyExposed && evidence != null && evidence.currentBoot >= 0 &&
+            evidence.journalBoot == evidence.currentBoot && evidence.totalRows > 0 &&
+            evidence.namedRows == evidence.totalRows && evidence.unsettledRows == 0 && !evidence.busy
+
     fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, 4710, 4711, 4712, CURRENT_VERSION)
     fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion in setOf(4710, 4711, 4712, CURRENT_VERSION)
     fun supportsForegroundObserver(observedVersion: Int?): Boolean = observedVersion in setOf(4712, CURRENT_VERSION)

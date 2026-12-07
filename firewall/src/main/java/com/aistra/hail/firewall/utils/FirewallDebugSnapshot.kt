@@ -9,6 +9,7 @@ import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
@@ -81,6 +82,8 @@ object FirewallDebugSnapshot {
                                 put("pendingRetryable", pendingEvidence.retryableTargets)
                                 put("pendingWithoutAutomaticRetry", (pendingTargets.size - pendingEvidence.retryableTargets).coerceAtLeast(0))
                                 put("pendingUnclassified", pendingEvidence.unclassifiedTargets)
+                                put("pendingCapabilityUpgrade", pendingEvidence.capabilityUpgradeTargets)
+                                put("pendingUnsupportedUid", pendingEvidence.unsupportedTargets)
                                 put("pendingLastFailureCategories", JSONArray(FirewallFailureCategories.sanitize(pendingEvidence.pendingCategories).toList()))
                                 put("outstandingFailureRecords", pendingEvidence.outstandingFailures)
                                 put("outstandingFailureCategories", JSONArray(FirewallFailureCategories.sanitize(pendingEvidence.outstandingCategories).toList()))
@@ -97,10 +100,22 @@ object FirewallDebugSnapshot {
                                 put("savedBoot", journal.savedBoot ?: JSONObject.NULL)
                                 put("currentBoot", boot >= 0 && journal.savedBoot == boot)
                                 put("records", journal.recordCount.takeIf { it >= 0 } ?: JSONObject.NULL)
+                                put("uniqueUids", journal.uniqueUidCount ?: JSONObject.NULL)
+                                put("leasedRecords", journal.leasedCount ?: JSONObject.NULL)
                                 put("pending", journal.pendingCount.takeIf { it >= 0 } ?: JSONObject.NULL)
                                 put("manual", journal.manualCount.takeIf { it >= 0 } ?: JSONObject.NULL)
                                 put("automatic", journal.automaticCount.takeIf { it >= 0 } ?: JSONObject.NULL)
                             })
+                            if (WorkingMode.of(context) == WorkingMode.SHIZUKU) {
+                                val helper = ShizukuUserServiceManager.cachedStatus()
+                                put("helper", JSONObject().apply {
+                                    put("source", "CACHED_BINDING")
+                                    put("expectedProtocol", helper.expectedVersion)
+                                    put("observedProtocol", helper.observedVersion ?: JSONObject.NULL)
+                                    put("available", helper.available)
+                                    put("migrationBlockers", JSONArray(helper.blockers.sorted()))
+                                })
+                            }
                             put("watcher", JSONObject().apply {
                                 put("active", ForegroundTaskWatcher.isActive)
                                 put("stale", ForegroundTaskWatcher.isStale(now))

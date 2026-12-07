@@ -11,6 +11,8 @@ import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.AppKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 
@@ -19,6 +21,13 @@ object ForegroundTaskProbe {
     private const val TAG = "ForegroundTaskProbe"
     private const val COMMAND = "fg-task"
     private const val FAILURE_BACKOFF_MS = 1_000L
+    private val shizukuProbe = BoundedDiagnosticProbe<String?>(CoroutineScope(SupervisorJob() + Dispatchers.IO), 1_500L)
+
+    internal sealed interface Observation {
+        data class Focused(val key: String) : Observation
+        data object NoFocusedTask : Observation
+        data object Unavailable : Observation
+    }
 
     @Volatile
     var isAvailable = false
@@ -27,14 +36,25 @@ object ForegroundTaskProbe {
     @Volatile
     private var retryAt = 0L
 
-    suspend fun query(context: Context): String? = withContext(Dispatchers.IO) {
-        if (!isAvailable && SystemClock.elapsedRealtime() < retryAt) return@withContext null
+    suspend fun query(context: Context): String? = (observe(context) as? Observation.Focused)?.key
+
+    internal suspend fun observe(context: Context): Observation = withContext(Dispatchers.IO) {
+        if (!isAvailable && SystemClock.elapsedRealtime() < retryAt) return@withContext Observation.Unavailable
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+        val backend = WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))
         val raw = try {
-            when (WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))) {
-                WorkingMode.SHIZUKU ->
-                    if (!Shizuku.pingBinder()) null
-                    else ShizukuUserServiceManager.obtain(context)?.foregroundTask
+            when (backend) {
+                WorkingMode.SHIZUKU -> when (val sample = shizukuProbe.sample {
+                    if (!Shizuku.pingBinder()) null else {
+                        val helper = ShizukuUserServiceManager.obtain(context)
+                        val reply = helper?.foregroundTask
+                        // A late reply from a retired helper is not current evidence.
+                        reply.takeIf { helper != null && ShizukuUserServiceManager.protocolVersion(helper) != null }
+                    }
+                }) {
+                    is DiagnosticSample.Value -> sample.value
+                    DiagnosticSample.Busy, DiagnosticSample.TimedOut -> null
+                }
                 WorkingMode.LADB -> PersistentDaemonManager(context).executeCommand(COMMAND)
                 WorkingMode.ROOT -> RootUidFirewallSession.execute(
                     PerUidFirewall.extractHelperDex(context).absolutePath,
@@ -47,19 +67,22 @@ object ForegroundTaskProbe {
             Log.d(TAG, "Foreground task query failed", t)
             null
         }
+        val observation = if (WorkingMode.of(context) == backend) classify(raw) else Observation.Unavailable
+        // A valid empty observation is not a transport failure or permission refusal.
+        isAvailable = observation != Observation.Unavailable
+        retryAt = if (isAvailable) 0L else SystemClock.elapsedRealtime() + FAILURE_BACKOFF_MS
+        if (!isAvailable) Log.d(TAG, "Foreground task helper returned unavailable or invalid evidence")
+        observation
+    }
+
+    internal fun classify(raw: String?): Observation {
         val value = raw?.trim().orEmpty()
         val task = parse(value)
-        // A valid empty observation is not a dead helper. Malformed payloads
-        // and transport errors must not advertise a healthy foreground probe.
-        if (task != null || value.startsWith("Error (code 2):")) {
-            isAvailable = true
-            retryAt = 0L
-            return@withContext task
+        return when {
+            task != null -> Observation.Focused(task)
+            value.startsWith("Error (code 2):") -> Observation.NoFocusedTask
+            else -> Observation.Unavailable
         }
-        isAvailable = false
-        retryAt = SystemClock.elapsedRealtime() + FAILURE_BACKOFF_MS
-        Log.d(TAG, "Foreground task helper returned unavailable or invalid evidence")
-        null
     }
 
     internal fun parse(value: String): String? {

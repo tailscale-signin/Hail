@@ -464,7 +464,8 @@ object PerUidFirewall {
     }
 
     data class JournalStatus(val recordCount: Int, val pendingCount: Int, val verifiedCount: Int,
-        val manualCount: Int, val automaticCount: Int, val readable: Boolean, val savedBoot: Int? = null)
+        val manualCount: Int, val automaticCount: Int, val readable: Boolean, val savedBoot: Int? = null,
+        val uniqueUidCount: Int? = null, val leasedCount: Int? = null)
 
     /** Export historical counts without creating/migrating/resetting any ownership evidence. */
     suspend fun savedJournalStatus(context: Context): JournalStatus = withContext(Dispatchers.IO) {
@@ -479,7 +480,8 @@ object PerUidFirewall {
                 val records = snapshot?.records?.values.orEmpty()
                 JournalStatus(records.size, records.count { it.pending != null }, records.count { it.pending == null },
                     records.count { it.keys.any(manual::contains) }, records.count { it.keys.any(automatic::contains) },
-                    true, snapshot?.boot)
+                    true, snapshot?.boot, snapshot?.records?.keys?.map { it.first }?.toSet()?.size ?: 0,
+                    records.count { it.leased })
             } catch (cancelled: java.util.concurrent.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

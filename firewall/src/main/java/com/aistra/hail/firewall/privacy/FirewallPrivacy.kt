@@ -213,14 +213,15 @@ object FirewallPrivacy {
         }
         if (!verified || !launches.isCurrent(ticket)) return
         // A task callback can arrive after the user already switched away. Read once, never poll.
-        val foreground = ForegroundTaskProbe.query(context)
+        val foreground = ForegroundTaskProbe.observe(context)
         withContext(Dispatchers.Main.immediate) {
             val now = SystemClock.elapsedRealtime()
             // A successful user-requested Hail launch is usable when the backend cannot
             // inspect tasks. Its evidence expires quickly and any
             // observed switch away invalidates the ticket. External events require readback.
-            val matching = foreground == ticket.key || (foreground == null &&
-                observation.trustedLaunchUntil >= 0 && now <= observation.trustedLaunchUntil)
+            val matching = (foreground as? ForegroundTaskProbe.Observation.Focused)?.key == ticket.key ||
+                (foreground == ForegroundTaskProbe.Observation.Unavailable &&
+                    observation.trustedLaunchUntil >= 0 && now <= observation.trustedLaunchUntil)
             if (FirewallLaunchPolicy.mayShow(launchToastEnabled(context), launches.isCurrent(ticket),
                     hasAlwaysProtection(context, ticket.key), verified,
                     matching, unlocked(context)) && launches.takeForDisplay(ticket, now)) {
