@@ -47,6 +47,7 @@ import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.utils.FirewallReconciler
 import com.aistra.hail.firewall.utils.FirewallControlPresentation
+import com.aistra.hail.firewall.utils.FirewallControlRequests
 import com.aistra.hail.firewall.utils.FirewallNotificationControls
 import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.utils.MultiUserApps
@@ -186,6 +187,7 @@ class ForegroundDetectionService : Service() {
     @Volatile private var lastWatchSampleAt = -1L
     @Volatile private var lastWatchAttemptAt = -1L
     @Volatile private var lastFallbackSampleAt = -1L
+    private var lastSmartPolicyRevision = -1L
     @Volatile private var lastRecoveryAt = -1L
     @Volatile private var recoveryRequested = true
     @Volatile private var lastLeaseRenewedAt = -1L
@@ -596,12 +598,9 @@ class ForegroundDetectionService : Service() {
                         val now = SystemClock.elapsedRealtime()
                         if (recoveryRequested || lastRecoveryAt < 0 || now - lastRecoveryAt >= ForegroundMonitorPolicy.RECOVERY_MS) {
                             recoveryRequested = false
-                            val executor = getShellExecutor()
-                            val state = executor.exec("cmd connectivity get-chain3-enabled")
-                            if (!state.success || !state.stdout.trim().equals("true", ignoreCase = true)) {
-                                val enabled = executor.exec(FirewallCommands.CHAIN3_ENABLE)
-                                if (!enabled.success) throw IllegalStateException(enabled.stderr.ifBlank { enabled.stdout })
-                            }
+                            // Use the same state lock and live policy as explicit controls.
+                            // A delayed watcher iteration cannot re-enable a chain after Off.
+                            recoverForegroundChain()
                             lastRecoveryAt = SystemClock.elapsedRealtime()
                         }
                         val watcherHealthy = ForegroundTaskWatcher.isActiveFor(watchOwner) &&
@@ -644,6 +643,21 @@ class ForegroundDetectionService : Service() {
         }
     }
 
+    private suspend fun recoverForegroundChain() {
+        whileIn(FirewallMode.entries.filter { it.requiresForegroundDetection() }.toSet(), Unit) {
+            if (FirewallControlRequests.pending(sharedPreferences) != null) return@whileIn
+            when (ForegroundPolicy.chainAction(true, PerUidFirewall.chainEnabled(this))) {
+                ForegroundPolicy.ChainAction.KEEP, ForegroundPolicy.ChainAction.SKIP -> Unit
+                ForegroundPolicy.ChainAction.UNVERIFIED ->
+                    throw IllegalStateException("Foreground chain could not be read [UID_CHAIN_READBACK]")
+                ForegroundPolicy.ChainAction.RESTORE -> {
+                    val outcome = PerUidFirewall.setChainEnabledOutcome(this, true)
+                    check(outcome.success) { outcome.error.ifBlank { "Foreground chain recovery failed [UID_CHAIN_READBACK]" } }
+                }
+            }
+        }
+    }
+
     private suspend fun onForegroundSample(packageName: String) {
         if (packageName.isBlank() || !deviceUnlocked()) {
             revokeTemporaryAccess()
@@ -659,7 +673,8 @@ class ForegroundDetectionService : Service() {
             return
         }
 
-        if (packageName == currentForegroundPackage) {
+        if (!ForegroundPolicy.needsPolicyReevaluation(currentForegroundPackage, packageName,
+                lastSmartPolicyRevision, focusRevision.get())) {
             if (lastManagedPackage != null && lastManagedPackage != packageName) {
                 revokeTemporaryAccess()
                 processPackageChange(packageName)
@@ -678,7 +693,8 @@ class ForegroundDetectionService : Service() {
             revokeTemporaryAccess()
             return
         }
-        if (confirm == currentForegroundPackage) healBlockedForegroundApp(confirm)
+        if (!ForegroundPolicy.needsPolicyReevaluation(currentForegroundPackage, confirm,
+                lastSmartPolicyRevision, focusRevision.get())) healBlockedForegroundApp(confirm)
         else processPackageChange(confirm)
     }
 
@@ -734,30 +750,34 @@ class ForegroundDetectionService : Service() {
                 lastFocusRevision = revision
                 lastFocusAppliedAt = SystemClock.elapsedRealtime()
             }
+            if (!applied && temporaryKeys().isNotEmpty()) revokeTemporaryAccess()
             Log.d(TAG, "ShizuWall Focused: $focused")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Focus Tracker rule update failed", e)
+            protectionError(e.message ?: "Focus Tracker recovery is pending")
+            revokeTemporaryAccess()
         }
     }
 
     private suspend fun processPackageChange(newPackage: String) {
         if (cachedFirewallMode !in SMART_MODES || !cachedFirewallEnabled) return
-        if (newPackage == currentForegroundPackage) return
+        val revision = focusRevision.get()
+        if (!ForegroundPolicy.needsPolicyReevaluation(currentForegroundPackage, newPackage,
+                lastSmartPolicyRevision, revision)) return
+        lastSmartPolicyRevision = revision
 
         val isPlatformSkip = shouldAlwaysSkipPackage(newPackage)
         val shouldManage = !isPlatformSkip && PerUidFirewall.canTemporarilyAllow(this, newPackage)
 
         if (!shouldManage) {
-            currentForegroundPackage = newPackage
-            val previous = lastManagedPackage
-            if (previous != null) {
-                if (blockPackage(previous)) lastManagedPackage = null
-            }
-
-            if (sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty().isEmpty() &&
-                PerUidFirewall.chainEnabled(this) == true) protectionError("")
+            // Restore all outstanding temporary rules, not merely the last remembered
+            // app. A failed allow can leave debt without setting lastManagedPackage.
+            if (lastManagedPackage != null || temporaryKeys().isNotEmpty()) revokeTemporaryAccess()
+            val settled = lastManagedPackage == null && temporaryKeys().isEmpty()
+            currentForegroundPackage = newPackage.takeIf { settled }
+            if (settled && PerUidFirewall.chainEnabled(this) == true) protectionError("")
 
             return
         }
@@ -835,13 +855,9 @@ class ForegroundDetectionService : Service() {
 
             updateNotification(newPackage)
         } else {
-            if (previousPackage != null && isPackageSelected(previousPackage) && !shouldAlwaysSkipPackage(previousPackage)) {
-                lastManagedPackage = previousPackage
-                currentForegroundPackage = previousPackage
-            } else {
-                lastManagedPackage = null
-                currentForegroundPackage = null
-            }
+            // The previous deny may already have succeeded and the new allow may
+            // have lost its reply. Never infer either outcome from the old task.
+            revokeTemporaryAccess()
         }
     }
 
@@ -869,15 +885,7 @@ class ForegroundDetectionService : Service() {
                     return@whileIn false
                 }
 
-                val currentActive = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet())?.toMutableSet() ?: mutableSetOf()
-                if (block) currentActive.addAll(group.filter { isPackageSelected(it) }.ifEmpty { listOf(packageName) })
-                else currentActive.removeAll(group.toSet())
-
-                sharedPreferences.edit()
-                    .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, currentActive)
-                    .putString(MainActivity.KEY_SMART_FOREGROUND_APP, "")
-                    .putStringSet(KEY_TEMPORARY_PACKAGES, sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty() - packageName)
-                    .apply()
+                saveRestoredTemporary(packageName, group, block)
 
                 withContext(Dispatchers.Main) { updateNotification(null) }
                 true
@@ -902,7 +910,30 @@ class ForegroundDetectionService : Service() {
         currentForegroundPackage = null
     }
 
+    private fun temporaryKeys(): Set<String> =
+        sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty().toSet()
+
+    /** Persist completion before another UID can receive an exception. Caller holds stateLock. */
+    private fun saveRestoredTemporary(key: String, group: Collection<String>, block: Boolean) {
+        val active = sharedPreferences.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet()).orEmpty().toMutableSet()
+        if (block) active.addAll(group.filter { isPackageSelected(it) }.ifEmpty { listOf(key) })
+        else active.removeAll(group.toSet())
+        check(sharedPreferences.edit()
+            .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active)
+            .putStringSet(KEY_TEMPORARY_PACKAGES, temporaryKeys() - key)
+            .apply {
+                if (sharedPreferences.getString(MainActivity.KEY_SMART_FOREGROUND_APP, null) == key)
+                    putString(MainActivity.KEY_SMART_FOREGROUND_APP, "")
+            }.commit()) { "Could not persist restored foreground rule [POLICY_STORE_FAILED]" }
+    }
+
     private suspend fun recordTemporary(keys: Collection<String>) {
+        check(FirewallControlRequests.pending(sharedPreferences) == null) {
+            "An explicit firewall control must finish before temporary access [UID_RULE_UNCERTAIN]"
+        }
+        check(ForegroundPolicy.mayGrantWithPending(temporaryKeys(), keys.toSet())) {
+            "An earlier foreground exception requires verified restoration [UID_RULE_UNCERTAIN]"
+        }
         val aliases = keys.flatMap { PerUidFirewall.foregroundGroup(this, it).ifEmpty { listOf(it) } }.toSet()
         check(aliases.intersect(ManualFirewallState.pendingScopes(sharedPreferences)).isEmpty()) {
             "A scope transition must finish before temporary access [UID_RULE_UNCERTAIN]"
@@ -1060,6 +1091,7 @@ class ForegroundDetectionService : Service() {
                     beginDynamicChange(claims, block)
                     execWithRetry(executor, FirewallCommands.networking(previousPackage, !block)).also { result ->
                         finishDynamicChange(claims.toList(), block, claims.map { result })
+                        if (result.success) saveRestoredTemporary(previousPackage, group, block)
                     }
                 } else {
                     null

@@ -16,6 +16,7 @@ import com.aistra.hail.firewall.shizuku.ShizukuShellExecutor
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.AppIds
 import com.aistra.hail.firewall.utils.AppKey
+import com.aistra.hail.firewall.utils.FirewallControlRequests
 import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.ShizukuPackageResolver
 import java.io.File
@@ -560,6 +561,7 @@ object PerUidFirewall {
 
     suspend fun canTemporarilyAllow(context: Context, key: String): Boolean {
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+        if (FirewallControlRequests.pending(prefs) != null) return false
         val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty()
         val mode = FirewallMode.fromName(prefs.getString(MainActivity.KEY_FIREWALL_MODE, null))
         val modes = FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))

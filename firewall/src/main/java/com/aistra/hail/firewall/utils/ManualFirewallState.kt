@@ -194,8 +194,14 @@ object ManualFirewallState {
     }
 
     internal fun recordBackendReady(prefs: SharedPreferences) {
-        if ("_backend" !in keys(prefs, KEY_FAILURE_KEYS)) return
-        check(writeFailures(prefs.edit(), failures(prefs).complete(setOf("_backend"))).commit()) {
+        val ledger = failures(prefs)
+        val pending = pendingAllows(prefs) + (if (intent(prefs))
+            pendingBlocks(prefs).intersect(requestedKeys(prefs)) else emptySet()) +
+            (if (pendingChain(prefs).isNotEmpty()) setOf("_chain3") else emptySet())
+        val rearmed = ledger.transientTargets(pending) - retryableKeys(prefs)
+        if ("_backend" !in keys(prefs, KEY_FAILURE_KEYS) && rearmed.isEmpty()) return
+        check(writeFailures(prefs.edit().putStringSet(KEY_RETRYABLE, retryableKeys(prefs) + rearmed),
+            ledger.complete(setOf("_backend"))).commit()) {
             "Could not persist backend recovery [POLICY_STORE_FAILED]"
         }
     }

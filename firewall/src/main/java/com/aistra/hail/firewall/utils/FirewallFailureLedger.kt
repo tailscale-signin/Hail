@@ -23,6 +23,13 @@ internal data class FirewallFailureLedger(
             }
     }.keys
 
+    /** Reopen only existing requests whose saved categories are all safe transient
+     * failures. A backend transition cannot make an ownership conflict safe.
+     */
+    fun transientTargets(pending: Set<String>): Set<String> = failures.filter { (key, categories) ->
+        key in pending && FirewallRetryPolicy.mayRetry(categories.map { "[$it]" })
+    }.keys
+
     fun diagnostics(pending: Set<String>, retryable: Set<String>): FirewallPendingDiagnostics {
         val unknown = pending.count { key -> failures[key].isNullOrEmpty() || failures[key] == setOf("UNCLASSIFIED") }
         return FirewallPendingDiagnostics(

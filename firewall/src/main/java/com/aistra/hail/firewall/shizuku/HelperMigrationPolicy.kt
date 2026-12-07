@@ -36,6 +36,7 @@ internal object HelperMigrationPolicy {
     fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, 4710, 4711, 4712, CURRENT_VERSION)
     fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion in setOf(4710, 4711, 4712, CURRENT_VERSION)
     fun supportsForegroundObserver(observedVersion: Int?): Boolean = observedVersion in setOf(4712, CURRENT_VERSION)
+    fun supportsSystemUidRules(observedVersion: Int?): Boolean = observedVersion in setOf(4711, 4712, CURRENT_VERSION)
 
     /** An older live helper is retained until its ownership and leases are safely recovered. */
     fun describeUidReply(observedVersion: Int?, uid: Int, reply: String): String {
