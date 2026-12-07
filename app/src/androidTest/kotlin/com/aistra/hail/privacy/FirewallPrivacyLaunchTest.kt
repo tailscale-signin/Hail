@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -119,13 +120,19 @@ class FirewallPrivacyLaunchTest {
     }
 
     @Test fun homeRoleSuppressesToastEvenWithVerifiedManualAlwaysBlock() = runBlocking {
-        val homePackage = "com.aistra.hail.testfixture.two"
-        val homeComponent = "$homePackage/.HomeActivity"
+        val homePackage = "com.aistra.hail.testfixture.home"
+        val homeComponent = ComponentName(homePackage, "$homePackage.HomeActivity")
         fixtureSession(toastEnabled = true, extraFixtures = setOf(homePackage)) {
+            assertTrue("Shell component changes require this dedicated fixture to be test-only",
+                pm.getApplicationInfo(homePackage, 0).flags and ApplicationInfo.FLAG_TEST_ONLY != 0)
+            assertEquals("The HOME alias must begin at its disabled manifest default",
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, pm.getComponentEnabledSetting(homeComponent))
             try {
                 // This is a disposable alternative HOME handler, never the default
                 // launcher. Enable its dedicated alias only for this test.
-                shell("pm enable --user ${HPackages.myUserId} $homeComponent")
+                val enabled = shell("pm enable --user ${HPackages.myUserId} ${homeComponent.flattenToShortString()}")
+                assertEquals("The HOME alias enable must succeed: $enabled",
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED, pm.getComponentEnabledSetting(homeComponent))
                 val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(homePackage)
                 assertTrue("The fixture must actually advertise HOME",
                     pm.queryIntentActivities(home, PackageManager.MATCH_ALL).any { it.activityInfo.packageName == homePackage })
@@ -140,7 +147,9 @@ class FirewallPrivacyLaunchTest {
                 assertEquals("Suppressing a toast must not remove the verified deny", 2,
                     PerUidFirewall.readRule(context, uid(homePackage), 9))
             } finally {
-                shell("pm default-state --user ${HPackages.myUserId} $homeComponent")
+                val restored = shell("pm default-state --user ${HPackages.myUserId} ${homeComponent.flattenToShortString()}")
+                assertEquals("Cleanup must restore the HOME alias manifest default: $restored",
+                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, pm.getComponentEnabledSetting(homeComponent))
             }
         }
     }

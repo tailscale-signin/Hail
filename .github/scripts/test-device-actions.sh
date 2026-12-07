@@ -48,14 +48,19 @@ adb shell -T 'run-as com.aistra.hail.debug sh -c "cat > files/v1/tags.json"' <<'
 JSON
 install_fixture() {
     local name="$1" enabled="${2:-true}" label="${3:-Hail fixture $1}"
-    local home_filter=""
-    if [[ "$name" == two ]]; then
+    local home_filter="" test_only=""
+    local -a install_options=(--no-incremental --no-streaming -r)
+    if [[ "$name" == home ]]; then
+        # Android permits shell component-state changes only for test-only apps.
+        # Keep the normal package-action fixtures outside that exception.
+        test_only='android:testOnly="true"'
+        install_options+=(-t)
         home_filter='<activity-alias android:name=".HomeActivity" android:targetActivity="android.app.Activity" android:enabled="false" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /><category android:name="android.intent.category.DEFAULT" /></intent-filter></activity-alias>'
     fi
     cat > "$fixture_dir/AndroidManifest.xml" <<XML
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.aistra.hail.testfixture.$name" android:versionCode="1" android:versionName="1">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="36" />
-    <application android:hasCode="false" android:label="$label" android:enabled="$enabled">
+    <application android:hasCode="false" android:label="$label" android:enabled="$enabled" $test_only>
         <activity android:name="android.app.Activity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -68,10 +73,11 @@ install_fixture() {
 XML
     "$sdk_tools/aapt2" link -I "$ANDROID_HOME/platforms/android-37.2/android.jar" --manifest "$fixture_dir/AndroidManifest.xml" -o "$fixture_dir/$name.apk"
     "$sdk_tools/apksigner" sign --ks "$fixture_dir/test.p12" --ks-pass pass:android --ks-key-alias fixture "$fixture_dir/$name.apk"
-    adb install --no-incremental --no-streaming -r "$fixture_dir/$name.apk"
+    adb install "${install_options[@]}" "$fixture_dir/$name.apk"
 }
 for name in one two; do install_fixture "$name"; done
 install_fixture dormant false
+install_fixture home
 bash .github/scripts/install-network-fixture.sh
 bash .github/scripts/install-tracker-fixtures.sh
 python3 .github/scripts/firewall-echo-server.py > "$report/firewall-echo.log" 2>&1 &
