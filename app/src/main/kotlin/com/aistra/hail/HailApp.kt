@@ -102,6 +102,8 @@ class HailApp : Application() {
         PrivacyRuntime.initialize(this)
         appScope.launch {
             ShizukuConnection.state.collect {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions()
                 if (it.ready) {
                     scheduleFreezeFirewallReconcile()
                     PrivacyRuntime.requestRecovery(app)
@@ -123,6 +125,8 @@ class HailApp : Application() {
             override fun onReceive(context: Context, intent: Intent) {
                 MultiUserApps.invalidate()
                 AppMetadataRepository.invalidate()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions()
                 TrackerRuntime.onForeground(context, force = true)
             }
         }, IntentFilter().apply {
@@ -137,6 +141,8 @@ class HailApp : Application() {
                 val pkg = intent.data?.schemeSpecificPart ?: return
                 LauncherChangeSignals.changed(pkg)
                 AppManager.invalidateAutomaticFreezeRestriction(pkg)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions(pkg)
                 TrackerRuntime.onPackageChanged(context, intent)
                 PrivacyRuntime.onPackageChanged(context, pkg,
                     intent.action == Intent.ACTION_PACKAGE_REMOVED && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false))
@@ -219,6 +225,8 @@ class HailApp : Application() {
 
     /** Recheck existing manual and freeze-owned intentions without creating any new policy. */
     fun recheckSavedProtection() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions()
         scheduleFreezeFirewallReconcile()
         com.aistra.hail.firewall.privacy.FirewallPrivacy.requestRestoration(this)
         PrivacyRuntime.requestRecovery(this)

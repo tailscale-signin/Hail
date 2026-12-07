@@ -3,6 +3,7 @@ package com.aistra.hail.firewall.utils
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import com.aistra.hail.firewall.FirewallMode
@@ -38,6 +39,7 @@ object FreezeFirewall {
     private const val KEY_BOOT = "freeze_firewall_verified_boot"
     private const val KEY_VERIFIED = "freeze_firewall_verified_keys"
     private const val TAG = "FreezeFirewall"
+    private val unsupportedBackoff = AutomaticUnsupportedBackoff()
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cleanupRequests = Channel<Context>(Channel.CONFLATED)
     private val cleanupWorker by lazy {
@@ -147,6 +149,7 @@ object FreezeFirewall {
                 }
             }.commit()
         }
+        if (saved) unsupportedBackoff.clear()
         return saved
     }
 
@@ -170,6 +173,28 @@ object FreezeFirewall {
         val prefs = prefs(context)
         return FreezeFirewallPolicy.retryKeys(owners(prefs), pending(prefs), verifiedKeys(context, prefs)) +
             releases(prefs) + automaticCleanupTargets(prefs)
+    }
+
+    /**
+     * A refusal is not protection and does not erase a pending request. Suppress
+     * only unowned acquisitions until the next identity/backend event or bounded
+     * expiration. Never suppress ownership verification or cleanup.
+     */
+    fun deferredUnsupported(context: Context, candidates: Set<String>, explicitlyRequested: Set<String> = emptySet()): Set<String> {
+        val prefs = prefs(context)
+        val unowned = pending(prefs) - owners(prefs) - releases(prefs) - automaticCleanupTargets(prefs)
+        return unsupportedBackoff.deferred(candidates.intersect(unowned), explicitlyRequested, SystemClock.elapsedRealtime())
+    }
+
+    fun invalidateUnsupportedAcquisitions(packageName: String? = null) {
+        if (packageName == null) unsupportedBackoff.clear()
+        else unsupportedBackoff.invalidate { AppKey.packageOf(it) == packageName }
+    }
+
+    private fun recordUnsupported(prefs: SharedPreferences, examined: Set<String>, errors: Map<String, String>) {
+        val unowned = pending(prefs) - owners(prefs) - releases(prefs) - automaticCleanupTargets(prefs)
+        val refused = errors.filterValues { FirewallFailureCategories.of(listOf(it)) == setOf("UID_NOT_BLOCKABLE") }.keys
+        unsupportedBackoff.record(examined, refused.intersect(unowned), SystemClock.elapsedRealtime())
     }
 
     private fun boot(context: Context): Int = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
@@ -341,7 +366,11 @@ object FreezeFirewall {
                     transitionErrors + currentPackages.associateWith { e.message ?: e.javaClass.simpleName }
                 }
             }
-            releaseErrors + changes
+            val result = releaseErrors + changes
+            // Direct transitions always reach current eligibility checks; a successful
+            // thaw or a changed failure category removes any earlier refusal.
+            FirewallUtils.stateLock.withLock { recordUnsupported(prefs(context), packages, result) }
+            result
         }
     }
 
@@ -627,6 +656,7 @@ object FreezeFirewall {
             val verified = fresh.intersect(owners(prefs)).intersect(verifiedKeys(context, prefs)) - releases(prefs) -
                 automaticCleanupTargets(prefs)
             ManualFirewallState.recordFreshVerification(prefs, boot(context), verified)
+            recordUnsupported(prefs, considered, errors)
             FreezeFirewallReconcileResult(checked.size, verified.size, (remaining - verified).size,
                 (original - remaining).size, errors.filterKeys { it in remaining }.toMap())
         }

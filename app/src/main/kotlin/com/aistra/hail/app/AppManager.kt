@@ -356,10 +356,12 @@ object AppManager {
                     // tracked package triggered this scan. Never acquire an untracked rule.
                     val retry = if (!includePending || request.packages == null || tracked.isEmpty()) emptySet()
                         else FreezeFirewall.retryKeys(app)
-                    val targets = request.targets(tracked, retry)
+                    val candidates = request.targets(tracked, retry)
+                    val deferred = FreezeFirewall.deferredUnsupported(app, candidates, request.packages.orEmpty())
+                    val targets = candidates - deferred
                     trace?.event("reconcile_scope", null, "tracked" to tracked.size,
-                        "packages" to targets.size,
-                        "retryPackages" to retry.intersect(tracked).size.takeIf { request.packages != null })
+                        "packages" to targets.size, "deferredUnsupported" to deferred.size,
+                        "retryPackages" to retry.intersect(targets).size.takeIf { request.packages != null })
                     if (targets.isEmpty()) {
                         trace?.event("reconcile_complete", null, "packages" to 0)
                         return@withContext null
@@ -391,8 +393,9 @@ object AppManager {
                     trace?.event("reconcile_readback_complete", null, "frozen" to frozen.size,
                         "thawed" to thawed.size, "unconfirmed" to targets.size - frozen.size - thawed.size)
                     val result = FreezeFirewall.reconcile(app, frozen, thawed, targets - frozen - thawed)
-                    FirewallDebugSnapshot.recordAutomatic(app, result)
+                    FirewallDebugSnapshot.recordAutomatic(app, result, deferred.size)
                     trace?.event("reconcile_complete", null, "packages" to targets.size,
+                        "deferredUnsupported" to deferred.size, "totalPending" to FreezeFirewall.retryKeys(app).size,
                         "networkChecked" to result.checked, "networkVerified" to result.verified,
                         "networkPending" to result.pending, "released" to result.released,
                         "failures" to result.errors.size, "categories" to result.categories.joinToString(","))
