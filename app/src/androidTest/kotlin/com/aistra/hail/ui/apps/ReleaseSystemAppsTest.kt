@@ -71,7 +71,7 @@ class ReleaseSystemAppsTest {
         assertEquals("Android override for $pkg", expected, pm.getApplicationEnabledSetting(pkg))
     }
 
-    private fun assertOutcome(frozenCount: Int? = null, failures: Int = 0, action: () -> Unit) {
+    private fun assertOutcome(frozenCount: Int? = null, action: () -> Unit) {
         val messages = captureResultToasts(host, target) {
             action()
             assertFalse("Package-state actions do not show result snackbars",
@@ -83,12 +83,10 @@ class ReleaseSystemAppsTest {
             if (frozenCount == null) 0 else 1, messages.size)
         if (frozenCount != null) {
             val message = messages.single()
-            assertTrue("Only newly frozen installed apps are counted: $message",
-                message.contains(context.resources.getQuantityString(R.plurals.apps_frozen_count,
-                    frozenCount, frozenCount)))
-            if (failures > 0) assertTrue("A partial freeze reports the denied targets: $message",
-                message.contains(context.resources.getQuantityString(R.plurals.freeze_feedback_failed_count,
-                    failures, failures)))
+            // Denied targets are verified through package state below, not appended to the toast.
+            assertEquals("Freeze feedback contains only the confirmed newly frozen count",
+                context.resources.getQuantityString(R.plurals.apps_frozen_count, frozenCount, frozenCount),
+                message)
         }
     }
 
@@ -358,7 +356,7 @@ class ReleaseSystemAppsTest {
                 setFixture(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
                 openStatus(serviceLabel)
                 await(res("report").textContains(context.getString(R.string.package_until_used)))
-                assertOutcome(frozenCount = if (root) 1 else 0, failures = if (root) 0 else 1) {
+                assertOutcome(frozenCount = if (root) 1 else 0) {
                     await(text(R.string.disable_app)).click()
                     await(res("package_action").enabled(true))
                     if (root) expectSetting(pkg, disableState) else {
@@ -375,7 +373,7 @@ class ReleaseSystemAppsTest {
                 }
                 device.pressBack()
                 setFixture(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
-                assertOutcome(frozenCount = if (root) 2 else 1, failures = if (root) 0 else 1) {
+                assertOutcome(frozenCount = if (root) 2 else 1) {
                     menu(R.string.action_freeze_all, "action_freeze_all")
                     expectSetting(packages.first(), disableState)
                     if (root) expectSetting(pkg, disableState) else {
