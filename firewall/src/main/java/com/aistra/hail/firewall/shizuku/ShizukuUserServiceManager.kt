@@ -115,7 +115,7 @@ object ShizukuUserServiceManager {
             check(retirePreviousLeases(observed?.helper)) {
                 "Previous helper foreground restoration is pending; new writes are paused"
             }
-            val pendingRecovery = recoveryPending(context)
+            val pendingRecovery = observed != null && recoveryPending(context)
             val proof = if (observed != null && pendingRecovery && !everExposed &&
                 observed.version in setOf(4710, 4711, 4712)) settledHandoffProof(context) else null
             val settledHandoff = observed != null && HelperMigrationPolicy.mayHandoffSettled(observed.version,
@@ -199,8 +199,14 @@ object ShizukuUserServiceManager {
         if (context == null) return true
         return runCatching {
             val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-            FirewallUtils.loadFirewallEnabled(prefs) || prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) ||
-                FreezeFirewall.tracked(context).isNotEmpty() ||
+            ManualFirewallState.intent(prefs) || FirewallControlRequests.pending(prefs) != null ||
+                ManualFirewallState.hasInFlightMutation(prefs) || ManualFirewallState.pendingBlocks(prefs).isNotEmpty() ||
+                ManualFirewallState.pendingAllows(prefs).isNotEmpty() || ManualFirewallState.pendingScopes(prefs).isNotEmpty() ||
+                ManualFirewallState.pendingChain(prefs).isNotEmpty() || FirewallUtils.loadFirewallEnabled(prefs) ||
+                prefs.getBoolean(MainActivity.KEY_FIREWALL_ENABLED, false) || FreezeFirewall.tracked(context).isNotEmpty() ||
+                PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isNotEmpty() ||
+                prefs.getStringSet(ForegroundDetectionService.KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty().isNotEmpty() ||
+                !prefs.getString(MainActivity.KEY_SMART_FOREGROUND_APP, "").isNullOrBlank() ||
                 PerUidFirewall.hasRecoveryState(context) || ForegroundTaskWatcher.isActive
         }.getOrDefault(true)
     }
