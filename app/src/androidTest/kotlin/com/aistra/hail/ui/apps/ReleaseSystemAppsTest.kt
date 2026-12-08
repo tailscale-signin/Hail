@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -16,7 +17,7 @@ import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.aistra.hail.R
-import com.aistra.hail.ui.captureResultToasts
+import com.aistra.hail.ui.captureResultToastTextElements
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -72,7 +73,7 @@ class ReleaseSystemAppsTest {
     }
 
     private fun assertOutcome(frozenCount: Int? = null, action: () -> Unit) {
-        val messages = captureResultToasts(host, target) {
+        val messages = captureResultToastTextElements(host, target) {
             action()
             assertFalse("Package-state actions do not show result snackbars",
                 device.wait(Until.hasObject(res("snackbar_text")), 1_000))
@@ -82,11 +83,17 @@ class ReleaseSystemAppsTest {
         assertEquals("Explicit freeze shows one toast; unfreeze stays silent: $messages",
             if (frozenCount == null) 0 else 1, messages.size)
         if (frozenCount != null) {
-            val message = messages.single()
-            // Denied targets are verified through package state below, not appended to the toast.
-            assertEquals("Freeze feedback contains only the confirmed newly frozen count",
-                context.resources.getQuantityString(R.plurals.apps_frozen_count, frozenCount, frozenCount),
-                message)
+            // Android 12+ reports the OS-rendered application label as a separate
+            // accessibility text element. Assert both elements exactly; do not
+            // accept arbitrary extra application-authored text or failure details.
+            val expected = buildList {
+                add(context.resources.getQuantityString(R.plurals.apps_frozen_count, frozenCount, frozenCount))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    add(pm.getApplicationLabel(pm.getApplicationInfo(target, 0)).toString())
+                }
+            }
+            assertEquals("Freeze feedback contains only the confirmed newly frozen count and OS label",
+                listOf(expected), messages)
         }
     }
 
