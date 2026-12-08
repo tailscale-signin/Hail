@@ -80,6 +80,14 @@ class TrackerScanIntegrationTest {
     private fun install(version: Int) {
         val output = device.executeShellCommand("pm install -r -d /data/local/tmp/hail-trackers-v$version.apk")
         assertTrue("Fixture install: $output", output.contains("Success"))
+        // Package installation returns before the system's ADDED/REPLACED
+        // broadcasts necessarily reach Hail. Those receivers deliberately
+        // invalidate tracker results, including when automatic scans are off.
+        // Wait for delivery before beginning the explicit scan, so a delayed
+        // replacement event cannot erase the cache during the isolation assertion.
+        val broadcasts = device.executeShellCommand("timeout 60s am wait-for-broadcast-idle")
+        assertTrue("Fixture package broadcasts must finish: $broadcasts",
+            broadcasts.contains("All broadcast queues are idle!"))
         instrumentation.waitForIdleSync()
     }
 }
