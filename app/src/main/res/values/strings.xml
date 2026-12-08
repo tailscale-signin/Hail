@@ -56,6 +56,11 @@
     <string name="enable_in_settings">Enable in Android settings</string>
     <string name="system_app_controls">Long-press an app to disable or enable it. Tap the star to add it to Hail Home.</string>
     <string name="system_app_change_failed">Android did not change %1$s. Check the working mode and its permissions. Android or your device administrator may protect this app.</string>
+    <string name="reboot_safe_freezing">Reboot-safe freezing</string>
+    <string name="reboot_safe_freezing_summary">Allow selected apps to be recovered without Shizuku.</string>
+    <string name="reboot_safe_not_supported">This app cannot be safely frozen for offline recovery.</string>
+    <string name="reboot_safe_enable_hint">If Enable is available, tap it, then open the shortcut again.</string>
+    <string name="reboot_safe_unavailable">This app cannot be recovered offline. Start Shizuku to restore it.</string>
     <string name="start_shizuku">Start Shizuku on this device, then try again.</string>
     <string name="authorize_shizuku">Allow Hail in Shizuku’s authorized apps, then try again.</string>
     <string name="app_info_unavailable">Android could not open App info for this app.</string>

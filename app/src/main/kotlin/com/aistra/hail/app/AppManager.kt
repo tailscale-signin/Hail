@@ -57,6 +57,7 @@ object AppManager {
 
     fun isAppFrozen(info: ApplicationInfo, mode: String = HailData.workingMode): Boolean = when {
         mode.endsWith(HailData.STOP) -> info.flags and ApplicationInfo.FLAG_STOPPED != 0
+        mode == HailData.MODE_SHIZUKU_DISABLE && RebootSafeFreeze.isRecoverableSuspension(info) -> true
         mode.endsWith(HailData.DISABLE) -> !HPackages.UserPackage(info, true).canDisable()
         mode.endsWith(HailData.HIDE) -> HPackages.isHidden(info)
         mode.endsWith(HailData.SUSPEND) -> HTarget.N && info.flags and ApplicationInfo.FLAG_SUSPENDED != 0
@@ -71,7 +72,9 @@ object AppManager {
             trace?.event("package_state", name, "installed" to false, "retainedMetadata" to (pkg != null))
             return if (pkg == null) AppInfo.State.NOT_FOUND else AppInfo.State.NOT_INSTALLED
         }
-        val frozen = if (mode.endsWith(HailData.DISABLE)) {
+        val frozen = if (targetSetting == null && mode == HailData.MODE_SHIZUKU_DISABLE &&
+            pkg.info?.let(RebootSafeFreeze::isRecoverableSuspension) == true) true
+        else if (mode.endsWith(HailData.DISABLE)) {
             // The installed inventory carries effective enablement. Read an exact override for a requested change.
             val setting = if (targetSetting == null) pkg.enabledSetting else pkg.setting()
             trace?.event("enabled_setting", name, "beforeSetting" to setting, "requestedSetting" to targetSetting,
@@ -131,6 +134,41 @@ object AppManager {
                              installedOnly: Boolean = false,
                              refreshAdmission: (suspend () -> Boolean)? = null,
                              beforeApply: ((batch: Set<String>, newlyChanged: Set<String>) -> Unit)? = null): FreezeResult {
+        // Privacy/lockdown ownership journals require the originally requested backend.
+        // Do not turn hard privacy isolation into a weaker suspension.
+        if (mode != HailData.MODE_SHIZUKU_DISABLE || beforeApply != null ||
+            source.startsWith("privacy") || (!HailData.rebootSafeFreezing && RebootSafeFreeze.tracked().isEmpty())) {
+            return changeFrozenWithMode(packages, frozen, includeLabel, mode, source, trace,
+                admissionCheck, installedOnly, refreshAdmission, beforeApply)
+        }
+        val routes = withContext(Dispatchers.IO) {
+            val tracked = RebootSafeFreeze.tracked()
+            val enabled = HailData.rebootSafeFreezing
+            packages.distinct().groupBy { pkg -> RebootSafeFreeze.route(pkg, frozen, enabled, tracked) }
+        }
+        val results = mutableListOf<FreezeResult>()
+        for ((route, group) in routes) {
+            currentCoroutineContext().ensureActive()
+            if (route == RebootSafePolicy.Route.REFUSE) {
+                val reason = app.getString(R.string.reboot_safe_not_supported)
+                results += FreezeResult(emptySet(), emptySet(), emptySet(), group.toSet(),
+                    failureMessage = reason, failureReasons = group.associateWith { reason })
+                continue
+            }
+            val actualMode = if (route == RebootSafePolicy.Route.SUSPEND) HailData.MODE_SHIZUKU_SUSPEND else mode
+            results += changeFrozenWithMode(group, frozen, includeLabel, actualMode, source, trace,
+                admissionCheck, installedOnly, refreshAdmission, beforeApply,
+                rebootSafeRequest = route == RebootSafePolicy.Route.SUSPEND)
+        }
+        return RebootSafeFreeze.combine(results)
+    }
+
+    private suspend fun changeFrozenWithMode(packages: Collection<String>, frozen: Boolean, includeLabel: Boolean,
+                              mode: String, source: String, trace: DecisionTrace?,
+                              admissionCheck: (() -> Boolean)?, installedOnly: Boolean,
+                              refreshAdmission: (suspend () -> Boolean)?,
+                              beforeApply: ((batch: Set<String>, newlyChanged: Set<String>) -> Unit)?,
+                              rebootSafeRequest: Boolean = false): FreezeResult {
         trace?.event("queued", null, "packages" to packages.size, "freeze" to frozen)
         if (packages.isEmpty()) {
             trace?.skipped(null, "No target packages")
@@ -236,8 +274,15 @@ object AppManager {
                                         emptySet()
                                     } else service.setDisabled(batch, frozen, singleWrites, trace, ::recordFailure)
                                 }
-                                HailData.MODE_SHIZUKU_SUSPEND ->
-                                    HShizuku.setAppsSuspended(batch, frozen, trace, ::recordFailure) { mutationJob.ensureActive() }
+                                HailData.MODE_SHIZUKU_SUSPEND -> {
+                                    // Persist the recovery route before writing the Android state.
+                                    val recoverable = if (frozen && (rebootSafeRequest || HailData.rebootSafeFreezing) && HTarget.Q)
+                                        batch.filter(HailData::isChecked).toSet() else emptySet()
+                                    if (!RebootSafeFreeze.remember(recoverable)) {
+                                        batch.forEach { recordFailure(it, IllegalStateException("Could not persist recovery state")) }
+                                        emptySet()
+                                    } else HShizuku.setAppsSuspended(batch, frozen, trace, ::recordFailure) { mutationJob.ensureActive() }
+                                }
                                 HailData.MODE_OWNER_SUSPEND -> HPolicy.setSuspended(batch, frozen, trace)
                                 HailData.MODE_DHIZUKU_SUSPEND -> HDhizuku.setSuspended(batch, frozen, trace)
                                 else -> batch.filterTo(linkedSetOf()) { pkg ->
@@ -280,6 +325,9 @@ object AppManager {
                         unchanged = applied.unchanged - unconfirmed - repaired,
                         failed = applied.failed + unconfirmed
                     )
+                    if (!frozen && mode == HailData.MODE_SHIZUKU_SUSPEND) {
+                        RebootSafeFreeze.forget(result.changed + result.unchanged)
+                    }
                     trace?.event("package_verification_complete", null, "changed" to result.changed.size,
                         "unchanged" to result.unchanged.size, "failed" to result.failed.size,
                         "retainedSettings" to checks.retained.size)
@@ -475,7 +523,7 @@ object AppManager {
         return app.getString(if (frozen) R.string.msg_freeze else R.string.msg_unfreeze, display)
     }
 
-    /** Null is a confirmed installed component with no launch screen; actual lookup/launch failures still throw. */
+    /** Null means no launch screen or a user-mediated Settings recovery was opened. */
     suspend fun prepareLaunch(pkg: String, mode: String = HailData.workingMode,
                               trace: DecisionTrace? = DecisionLog.begin("app_manager", "launch", mode, pkg),
                               onUnfrozen: suspend (Int) -> Unit = {},
@@ -494,6 +542,36 @@ object AppManager {
                 return null
             }
             com.aistra.hail.privacy.ProtectedLaunchGuard.verify(pkg)
+            if (RebootSafeFreeze.offlineRecoveryAllowed(pkg, mode) &&
+                withContext(Dispatchers.IO) { !HShizuku.isAuthorized(trace) }) {
+                // Launch the real activity, not the private Android suspension dialog.
+                // Android intercepts the launch and presents its own unsuspend action.
+                val info = withContext(Dispatchers.IO) {
+                    HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
+                }
+                if (info?.enabled == true && !HPackages.isHidden(info)) {
+                    val recoveryIntent = withContext(Dispatchers.IO) { RebootSafeFreeze.launchIntent(pkg) }
+                    if (recoveryIntent != null) {
+                        com.aistra.hail.privacy.ProtectedLaunchGuard.verify(pkg, notifyFailure = true)
+                        trace?.event("offline_recovery_launch_requested", pkg)
+                        return recoveryIntent
+                    }
+                } else if (info != null && withContext(Dispatchers.IO) {
+                        HPackages.currentEnabledSetting(pkg) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                    }) {
+                    // A normal app cannot change another app's enabled setting. Only Settings
+                    // can offer user recovery when this firmware permits it.
+                    withContext(Dispatchers.Main.immediate) {
+                        app.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            HPackages.packageUri(pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        HUI.showToast(R.string.reboot_safe_enable_hint)
+                    }
+                    trace?.event("offline_recovery_settings_opened", pkg)
+                    return null
+                }
+                withContext(Dispatchers.Main.immediate) { HUI.showToast(R.string.reboot_safe_unavailable) }
+                throw FreezeActionException(app.getString(R.string.reboot_safe_unavailable))
+            }
             beforeUnfreeze()
             var thawed = false
             // Launching is the Android operation that clears a force-stop.

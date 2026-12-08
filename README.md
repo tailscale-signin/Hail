@@ -58,6 +58,24 @@ Android keeps the installed data, accounts and information already sent to a ser
 
 Hail excludes its own managed list and settings from automatic backup and device transfer. Diagnostic recording is off by default. When enabled, **Settings → Debug mode** can export or erase local events. The exported log contains package names and device details. Launcher suggestions for recently opened apps are opt-in. Manually pinned shortcuts remain visible in the launcher.
 
+## Reboot-safe freezing
+
+Enable **Settings → Reboot-safe freezing** (Android 10+) to use suspension with Android's native
+unsuspend action and a force-stop request for eligible launchable apps selected in Hail Home,
+instead of hard-disabling them in Shizuku – Disable mode. Tapping a shortcut with Shizuku offline
+asks Android to open the app; Android may show its native recovery confirmation. No network
+connection, VPN, additional service or runtime permission change is requested.
+
+Suspension is less restrictive than hard disable: background processing may still be possible.
+The normal working mode and independent firewall/strict privacy policies are preserved.
+Already hard-disabled apps are not silently enabled or migrated: while Shizuku is connected,
+unfreeze them and freeze them again with the toggle enabled. If offline, Hail opens the native
+App Info page for a user-disabled app where Android may offer Enable. Some firmware does not
+offer this action, in which case Shizuku is still required. Protected or launcherless apps that
+cannot be recovered safely are refused rather than newly hard-disabled. Turning the toggle off
+does not remove recovery for an existing recorded suspension. The next freeze after thaw uses
+the original working mode.
+
 ## Back up and restore
 
 Open **Settings → Backup and restore → Back up to file** to save your managed apps, tags, pins, whitelist, portable preferences and known frozen states in a readable JSON file at the destination you choose. **Restore from file** previews the app and tag counts before replacing your configuration.
