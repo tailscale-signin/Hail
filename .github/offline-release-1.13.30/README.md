@@ -1,0 +1,3 @@
+# Hail v1.13.30 offline asset completion
+
+Existing public release ID 474155366; tag must resolve to 181d917ae12ed127a340ed76972e6f2ff22e4c72. The publisher verifies exact main CI #251 (run 48007739882, attempt 1), artifact 16144881639, original APK checksums, unchanged ZIP entries and Android v1/v2 signatures, alignment, package identity and the previous public v1.13.29 certificate. It attaches only the exact verified APK and checksum to the existing page, preserves matching existing assets, refuses conflicts, and verifies public downloads byte-for-byte. No private signing materials are committed.
