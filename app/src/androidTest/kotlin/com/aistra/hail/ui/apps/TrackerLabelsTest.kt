@@ -1,6 +1,9 @@
 package com.aistra.hail.ui.apps
 
 import android.content.pm.ApplicationInfo
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.ImageSpan
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -52,9 +55,15 @@ class TrackerLabelsTest {
                     val payload = AppsAdapter.DIFF.getChangePayload(initial, updated) as AppsAdapter.Changes
                     assertEquals(AppsAdapter.Changes(false, false, true), payload)
                     holder.bindChanges(updated, payload)
-                    assertTrue(privacy.text.contains("Analytics"))
-                    assertTrue(privacy.text.contains("Advertising"))
-                    assertTrue(privacy.text.contains("1 known SDK"))
+                    val compact = privacy.text as Spanned
+                    assertEquals(listOf("1", "1", "1"), Regex("\\d+").findAll(compact).map { it.value }.toList())
+                    assertEquals(3, compact.getSpans(0, compact.length, ImageSpan::class.java).size)
+                    assertEquals(3, compact.getSpans(0, compact.length, ForegroundColorSpan::class.java)
+                        .map { it.foregroundColor }.distinct().size)
+                    assertFalse(compact.any { it.isLetter() })
+                    assertTrue(privacy.contentDescription.contains("Analytics"))
+                    assertTrue(privacy.contentDescription.contains("Advertising"))
+                    assertTrue(privacy.contentDescription.contains("1 known SDK"))
                     privacy.performClick()
                     assertEquals(info.packageName, tapped)
                     assertEquals(riskText, badge.text.toString())
@@ -62,8 +71,11 @@ class TrackerLabelsTest {
                     assertEquals(nameColor, name.currentTextColor)
                     TrackerPreferences.setVisibleCategories(host, setOf(TrackerCategory.ADVERTISING))
                     holder.bindChanges(updated, AppsAdapter.Changes(false, false, true))
-                    assertFalse(privacy.text.contains("Analytics"))
-                    assertTrue(privacy.text.contains("Advertising"))
+                    val filtered = privacy.text as Spanned
+                    assertEquals(listOf("1"), Regex("\\d+").findAll(filtered).map { it.value }.toList())
+                    assertEquals(1, filtered.getSpans(0, filtered.length, ImageSpan::class.java).size)
+                    assertFalse(privacy.contentDescription.contains("Analytics"))
+                    assertTrue(privacy.contentDescription.contains("Advertising"))
                     assertEquals(riskText, badge.text.toString())
                     TrackerPreferences.setLabelsEnabled(host, false)
                     holder.bindChanges(updated, AppsAdapter.Changes(false, false, true))

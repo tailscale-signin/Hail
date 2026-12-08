@@ -230,9 +230,11 @@ run_device_suite() {
         > "$report/runner-events-attempt-$runner_attempt.log" \
         2> "$report/runner-events-attempt-$runner_attempt.stderr" &
     runner_events_pid=$!
-    # The expanded 105-case run reached case 102 at ~599s; its previous duration was 9s.
-    # Bound the aggregate suite with 20% headroom; individual waits and startup stay unchanged.
-    timeout 12m adb shell am instrument -w -r -e class "$classes" -e hailCiFixtures true \
+    # Android CI #246 completed 110 of 125 cases in 720s with no assertion failures.
+    # Allow 18 minutes for the expanded suite and emulator timing variance. Keep
+    # every individual wait, the cold-start guard, and strict result checks intact.
+    local aggregate_limit_seconds=1080
+    timeout "${aggregate_limit_seconds}s" adb shell am instrument -w -r -e class "$classes" -e hailCiFixtures true \
         com.aistra.hail.debug.test/androidx.test.runner.AndroidJUnitRunner > "$report/runner.txt" &
     local pid=$!
     for _ in {1..45}; do
@@ -250,8 +252,8 @@ run_device_suite() {
     local rc=0
     wait "$pid" || rc=$?
     stop_runner_events
-    printf 'Instrumentation attempt %s: exit=%s elapsed=%ss aggregate_limit=720s\n' \
-        "$runner_attempt" "$rc" "$((SECONDS - started_at))" | tee "$report/runner-attempt-$runner_attempt.txt"
+    printf 'Instrumentation attempt %s: exit=%s elapsed=%ss aggregate_limit=%ss\n' \
+        "$runner_attempt" "$rc" "$((SECONDS - started_at))" "$aggregate_limit_seconds" | tee "$report/runner-attempt-$runner_attempt.txt"
     cat "$report/runner.txt"
     return "$rc"
 }

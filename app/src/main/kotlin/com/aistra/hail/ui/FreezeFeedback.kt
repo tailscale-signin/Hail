@@ -6,31 +6,23 @@ import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
 import com.aistra.hail.app.FreezeResult
 
-/** One brief completion toast for an explicit freeze request, including partial failures. */
+/** One count-only completion toast for an explicit freeze request; details remain in diagnostics. */
 object FreezeFeedback {
     private var toast: Toast? = null
 
     @MainThread
-    fun show(result: FreezeResult) {
-        val message = buildList {
-            // Stored settings, already-frozen apps, and repairs are not newly frozen apps.
-            add(app.resources.getQuantityString(
-                R.plurals.apps_frozen_count, result.newlyFrozenCount, result.newlyFrozenCount))
-            if (result.failed.isNotEmpty()) add(app.resources.getQuantityString(
-                R.plurals.freeze_feedback_failed_count, result.failed.size, result.failed.size))
-            val unavailable = (result.missing + result.notInstalled).size
-            if (unavailable > 0) add(app.resources.getQuantityString(
-                R.plurals.freeze_feedback_unavailable_count, unavailable, unavailable))
-            if (result.firewallFailures.isNotEmpty()) add(app.getString(R.string.freeze_feedback_network_unverified))
-        }.joinToString(" · ")
-        showText(message)
-    }
+    fun show(result: FreezeResult) = showCount(result.newlyFrozenCount)
+
+    // No confirmed new freezes are available for a failed or skipped request.
+    @MainThread
+    fun showFailure() = showCount(0)
 
     @MainThread
-    fun showFailure() = showText(app.getString(R.string.freeze_feedback_failed))
+    fun showSkipped() = showCount(0)
 
     @MainThread
-    fun showSkipped() = showText(app.getString(R.string.freeze_feedback_skipped))
+    private fun showCount(count: Int) = showText(app.resources.getQuantityString(
+        R.plurals.apps_frozen_count, count, count))
 
     @MainThread
     private fun showText(message: CharSequence) {

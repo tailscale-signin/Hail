@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -16,7 +17,7 @@ import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.aistra.hail.R
-import com.aistra.hail.ui.captureResultToasts
+import com.aistra.hail.ui.captureResultToastTextElements
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -71,8 +72,8 @@ class ReleaseSystemAppsTest {
         assertEquals("Android override for $pkg", expected, pm.getApplicationEnabledSetting(pkg))
     }
 
-    private fun assertOutcome(frozenCount: Int? = null, failures: Int = 0, action: () -> Unit) {
-        val messages = captureResultToasts(host, target) {
+    private fun assertOutcome(frozenCount: Int? = null, action: () -> Unit) {
+        val messages = captureResultToastTextElements(host, target) {
             action()
             assertFalse("Package-state actions do not show result snackbars",
                 device.wait(Until.hasObject(res("snackbar_text")), 1_000))
@@ -82,13 +83,17 @@ class ReleaseSystemAppsTest {
         assertEquals("Explicit freeze shows one toast; unfreeze stays silent: $messages",
             if (frozenCount == null) 0 else 1, messages.size)
         if (frozenCount != null) {
-            val message = messages.single()
-            assertTrue("Only newly frozen installed apps are counted: $message",
-                message.contains(context.resources.getQuantityString(R.plurals.apps_frozen_count,
-                    frozenCount, frozenCount)))
-            if (failures > 0) assertTrue("A partial freeze reports the denied targets: $message",
-                message.contains(context.resources.getQuantityString(R.plurals.freeze_feedback_failed_count,
-                    failures, failures)))
+            // Android 12+ reports the OS-rendered application label as a separate
+            // accessibility text element. Assert both elements exactly; do not
+            // accept arbitrary extra application-authored text or failure details.
+            val expected = buildList {
+                add(context.resources.getQuantityString(R.plurals.apps_frozen_count, frozenCount, frozenCount))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    add(pm.getApplicationLabel(pm.getApplicationInfo(target, 0)).toString())
+                }
+            }
+            assertEquals("Freeze feedback contains only the confirmed newly frozen count and OS label",
+                listOf(expected), messages)
         }
     }
 
@@ -358,7 +363,7 @@ class ReleaseSystemAppsTest {
                 setFixture(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
                 openStatus(serviceLabel)
                 await(res("report").textContains(context.getString(R.string.package_until_used)))
-                assertOutcome(frozenCount = if (root) 1 else 0, failures = if (root) 0 else 1) {
+                assertOutcome(frozenCount = if (root) 1 else 0) {
                     await(text(R.string.disable_app)).click()
                     await(res("package_action").enabled(true))
                     if (root) expectSetting(pkg, disableState) else {
@@ -375,7 +380,7 @@ class ReleaseSystemAppsTest {
                 }
                 device.pressBack()
                 setFixture(pkg, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED)
-                assertOutcome(frozenCount = if (root) 2 else 1, failures = if (root) 0 else 1) {
+                assertOutcome(frozenCount = if (root) 2 else 1) {
                     menu(R.string.action_freeze_all, "action_freeze_all")
                     expectSetting(packages.first(), disableState)
                     if (root) expectSetting(pkg, disableState) else {

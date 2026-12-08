@@ -213,10 +213,28 @@ class FirewallTabTest {
                 assertEquals(View.VISIBLE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appExpandedControls).visibility)
                 assertEquals(View.VISIBLE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appModeControls).visibility)
                 val network = holder.itemView.findViewById<android.widget.LinearLayout>(FirewallR.id.hail_fw_appNetworkControls)
-                assertEquals(4, network.childCount)
-                assertTrue((0 until network.childCount).all { !network.getChildAt(it).isEnabled })
-                assertTrue((0 until network.childCount).map { network.getChildAt(it) as MaterialButton }
-                    .single { it.text.toString().startsWith(context.getString(FirewallR.string.hail_fw_network_local)) }.contentDescription.toString().contains("localhost", ignoreCase = true))
+                // Non-root backends keep the actual scope and timing controls but no granular rows.
+                assertEquals(View.GONE, network.visibility)
+                assertEquals(0, network.childCount)
+                assertEquals(View.VISIBLE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appScopeControls).visibility)
+                val originalMode = preferences.getString(FirewallEntry.KEY_WORKING_MODE, WorkingMode.LADB.name)
+                try {
+                    // Exercise saved-mode presentation on a detached holder, with no backend calls.
+                    preferences.edit().putString(FirewallEntry.KEY_WORKING_MODE, WorkingMode.ROOT.name).commit()
+                    holder.bind(app)
+                    assertEquals(View.VISIBLE, network.visibility)
+                    assertEquals(4, network.childCount)
+                    assertTrue((0 until network.childCount).all { !network.getChildAt(it).isEnabled })
+                    assertTrue((0 until network.childCount).map { network.getChildAt(it) as MaterialButton }
+                        .single { it.text.toString().startsWith(context.getString(FirewallR.string.hail_fw_network_local)) }.contentDescription.toString().contains("localhost", ignoreCase = true))
+                    preferences.edit().putString(FirewallEntry.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
+                    holder.bind(app)
+                    assertEquals(View.GONE, network.visibility)
+                    assertEquals(0, network.childCount)
+                } finally {
+                    preferences.edit().putString(FirewallEntry.KEY_WORKING_MODE, originalMode).commit()
+                    holder.bind(app)
+                }
                 adapter.setMode(FirewallMode.WHITELIST)
                 holder.bind(app.copy(isSelected = true))
                 assertEquals(context.getString(FirewallR.string.hail_fw_rule_whitelist_allow),
