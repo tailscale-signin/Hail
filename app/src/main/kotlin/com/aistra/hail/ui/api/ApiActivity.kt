@@ -222,14 +222,16 @@ open class ApiActivity : FragmentActivity() {
                 changeWithFeedback(false) { setListFrozen(false, tagId = tagId, trace = trace) }
             }
         } ?: return
+        // The system may intercept a suspended app and the user may cancel its recovery dialog.
+        val recoveryPending = withContext(Dispatchers.IO) { HPackages.isAppSuspended(pkg) }
         try {
             startActivity(target)
-            trace?.event("activity_started", pkg)
+            trace?.event(if (recoveryPending) "native_recovery_requested" else "activity_started", pkg)
         } catch (e: RuntimeException) {
             trace?.error("launch_failed", pkg, e)
             throw e
         }
-        app.recordLaunch(pkg)
+        if (!recoveryPending) app.recordLaunch(pkg)
     }
 
     private suspend fun setAppFrozen(pkg: String, frozen: Boolean): FreezeResult {

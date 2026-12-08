@@ -56,6 +56,7 @@ object HailData {
     const val HIDE = "hide"
     const val SUSPEND = "suspend"
     const val WORKING_MODE = "working_mode"
+    const val REBOOT_SAFE_FREEZING = "reboot_safe_freezing"
     const val MODE_DEFAULT = "default"
     const val MODE_SHIZUKU_STOP = SHIZUKU + STOP
     const val MODE_SHIZUKU_DISABLE = SHIZUKU + DISABLE
@@ -147,6 +148,7 @@ object HailData {
     val filterUnfrozenApps get() = sp.getBoolean(FILTER_UNFROZEN_APPS, true)
     val appRiskFilter get() = AppRiskFilter.fromPreference(sp.getString(FILTER_RISK_LEVEL, null))
     val workingMode get() = sp.getString(WORKING_MODE, MODE_DEFAULT)!!
+    val rebootSafeFreezing get() = sp.getBoolean(REBOOT_SAFE_FREEZING, false)
     val recentShortcuts get() = sp.getBoolean(RECENT_SHORTCUTS, false)
     val biometricLogin get() = sp.getBoolean(BIOMETRIC_LOGIN, false)
     // Keep startup and launcher-hosted resources dark even when restoring an older light preference.

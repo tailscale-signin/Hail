@@ -279,6 +279,38 @@ adb pull /sdcard/Android/data/com.aistra.hail.debug/files/verification "$report/
 if [[ $result_rc != 0 ]]; then exit "$result_rc"; fi
 bash .github/scripts/test-firewall-engine.sh --ci-log "$report/runner.txt" --report "$report/firewall-engine"
 
+# Dedicated fixture and separate instrumentation run: the native recovery test deliberately
+# stops only the disposable emulator's Shizuku server. Restore that service before any later gate.
+install_fixture recovery
+recovery_rc=0
+timeout 3m adb shell am instrument -w -r \
+    -e class 'com.aistra.hail.app.RebootSafeRecoveryTest#nativeShortcutRecoversWhileShizukuIsStopped' \
+    -e hailCiFixtures true \
+    com.aistra.hail.debug.test/androidx.test.runner.AndroidJUnitRunner > "$report/reboot-safe-recovery.txt" || recovery_rc=$?
+cat "$report/reboot-safe-recovery.txt"
+adb shell "$shizuku_dir/lib/x86_64/libshizuku.so"
+test "$recovery_rc" = 0
+python3 - "$report/reboot-safe-recovery.txt" <<'PY'
+from pathlib import Path
+import sys
+lines = Path(sys.argv[1]).read_text().splitlines()
+bundle = {}
+completed = []
+for line in lines:
+    if line.startswith('INSTRUMENTATION_STATUS: '):
+        k, _, v = line.removeprefix('INSTRUMENTATION_STATUS: ').partition('=')
+        bundle[k] = v
+    elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
+        code = int(line.split(': ', 1)[1])
+        if code != 1:
+            completed.append((bundle.get('class'), bundle.get('test'), code))
+        bundle.clear()
+assert completed == [('com.aistra.hail.app.RebootSafeRecoveryTest',
+                      'nativeShortcutRecoversWhileShizukuIsStopped', 0)], completed
+assert 'INSTRUMENTATION_CODE: -1' in lines
+print('Verified actual system unsuspension with Shizuku stopped; no real-device reboot is claimed.')
+PY
+
 bash .github/scripts/test-shortcut-staging.sh "$report"
 
 pull_trace() {

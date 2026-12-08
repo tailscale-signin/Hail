@@ -157,6 +157,21 @@ class SettingsFragment : MainFragment(), MenuProvider {
                 icon = Icons.Outlined.Adb,
                 type = ListPreferenceType.ALERT_DIALOG
             )
+            item(key = HailData.REBOOT_SAFE_FREEZING) {
+                val state = rememberPreferenceState(HailData.REBOOT_SAFE_FREEZING, false)
+                SwitchPreference(
+                    value = state.value,
+                    onValueChange = {
+                        state.value = it
+                        com.aistra.hail.app.AppManager.backendChanged()
+                        app.setAutoFreezeService()
+                    },
+                    title = { Text(stringResource(R.string.reboot_safe_freezing)) },
+                    summary = { Text(stringResource(R.string.reboot_safe_freezing_summary)) },
+                    enabled = HTarget.Q,
+                    icon = { Icon(Icons.Outlined.Restore, contentDescription = null) }
+                )
+            }
             preference(key = "shizuku_connection", title = { Text(stringResource(R.string.shizuku_connection)) },
                 summary = { Text(stringResource(shizukuSummary(shizuku))) },
                 icon = { Icon(Icons.Outlined.Link, contentDescription = null) },
