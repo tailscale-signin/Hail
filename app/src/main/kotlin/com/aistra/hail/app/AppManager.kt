@@ -563,7 +563,7 @@ object AppManager {
                     // can offer user recovery when this firmware permits it.
                     withContext(Dispatchers.Main.immediate) {
                         app.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            HPackages.packageUri(pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            android.net.Uri.parse(HPackages.packageUri(pkg))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         HUI.showToast(R.string.reboot_safe_enable_hint)
                     }
                     trace?.event("offline_recovery_settings_opened", pkg)
