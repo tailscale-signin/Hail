@@ -87,10 +87,16 @@ class PrivacyShieldIntegrationTest {
                 R.string.privacy_diagnostics_enabled to R.string.privacy_diagnostics_summary
             )
             for ((control, summary) in controls) {
-                scrollTo(By.textContains(context.getString(control)))
-                // Compose may merge the title and the summary into one switch node.
-                assertNotNull("Each privacy toggle has an always-visible description",
-                    scrollTo(By.textContains(context.getString(summary))))
+                // Locate the complete rendered row in one settled viewport. A title-only
+                // UiAutomator hit at the edge can leave its description above the next
+                // forward swipe; merged Compose text can also contain line separators.
+                val labels = listOf(control, summary)
+                val forward = settledReadableBounds(scenario, labels, requireVisible = true)
+                val visible = if (forward.settled) forward else
+                    settledReadableBounds(scenario, labels, requireVisible = true, initiallyUpwards = true)
+                assertTrue("Each privacy toggle must have an always-visible description: " +
+                    "${context.getString(control)} / ${context.getString(summary)}; " +
+                    "bounds=${visible.bounds}, viewport=${visible.viewport}", visible.settled)
                 assertNoDashboardActions()
                 if (control == R.string.privacy_refreeze_enabled) capture(scenario, "settings-automation")
             }
@@ -436,7 +442,8 @@ class PrivacyShieldIntegrationTest {
     private data class ReadableCaptureBounds(val viewport: Rect, val bounds: Map<Int, Rect>, val settled: Boolean)
 
     private fun settledReadableBounds(
-        scenario: ActivityScenario<MainActivity>, resources: List<Int>
+        scenario: ActivityScenario<MainActivity>, resources: List<Int>,
+        requireVisible: Boolean = false, initiallyUpwards: Boolean = false
     ): ReadableCaptureBounds {
         if (resources.isEmpty()) return ReadableCaptureBounds(Rect(), emptyMap(), true)
         val labels = resources.associateWith(context::getString)
@@ -450,9 +457,11 @@ class PrivacyShieldIntegrationTest {
                 activity.findViewById<android.view.View>(R.id.nav_host_fragment).getGlobalVisibleRect(viewport)
             }
             val bounds = rawTextBounds(labels)
+            val visibleBounds = if (requireVisible) rawTextBounds(labels, visibleOnly = true) else bounds
             last = ReadableCaptureBounds(viewport, bounds, false)
             val fullyVisible = !viewport.isEmpty && resources.all { id ->
-                bounds[id]?.let { !it.isEmpty && viewport.contains(it) } == true
+                bounds[id]?.let { !it.isEmpty && viewport.contains(it) } == true &&
+                    visibleBounds[id]?.let { !it.isEmpty && viewport.contains(it) } == true
             }
             if (fullyVisible) {
                 val geometry = viewport to bounds
@@ -464,11 +473,19 @@ class PrivacyShieldIntegrationTest {
                 settledSamples = 0
                 if (!viewport.isEmpty) {
                     // The actual content viewport excludes the app bar and bottom navigation.
-                    val upwards = bounds.values.any { it.top < viewport.top }
-                    val high = viewport.top + viewport.height() / 4
-                    val low = viewport.bottom - viewport.height() / 4
+                    val above = bounds.values.any { it.top < viewport.top }
+                    val below = bounds.values.any { it.bottom > viewport.bottom }
+                    val upwards = when {
+                        above && !below -> true
+                        below && !above -> false
+                        else -> initiallyUpwards
+                    }
+                    // Short, slow drags stay within the viewport and avoid flinging
+                    // past a compact row before its entire description can be exposed.
+                    val high = viewport.top + viewport.height() * 3 / 8
+                    val low = viewport.top + viewport.height() * 5 / 8
                     device.swipe(viewport.centerX(), if (upwards) high else low,
-                        viewport.centerX(), if (upwards) low else high, 20)
+                        viewport.centerX(), if (upwards) low else high, 50)
                 }
             }
             instrumentation.waitForIdleSync()
@@ -479,7 +496,7 @@ class PrivacyShieldIntegrationTest {
     }
 
     @Suppress("DEPRECATION")
-    private fun rawTextBounds(labels: Map<Int, String>): Map<Int, Rect> {
+    private fun rawTextBounds(labels: Map<Int, String>, visibleOnly: Boolean = false): Map<Int, Rect> {
         val root = instrumentation.uiAutomation.rootInActiveWindow ?: return emptyMap()
         val nodes = mutableListOf(root)
         val bounds = mutableMapOf<Int, Rect>()
@@ -491,7 +508,7 @@ class PrivacyShieldIntegrationTest {
                 val node = nodes[index++]
                 // A clipped node can be marked invisible but still tells us which way to scroll.
                 val text = node.text?.toString().orEmpty()
-                for ((id, label) in labels) if (text.contains(label)) {
+                for ((id, label) in labels) if (text.contains(label) && (!visibleOnly || node.isVisibleToUser)) {
                     val raw = Rect().also(node::getBoundsInScreen)
                     val existing = bounds[id]
                     if (!raw.isEmpty && (existing == null ||
