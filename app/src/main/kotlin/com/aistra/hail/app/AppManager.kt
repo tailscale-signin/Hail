@@ -333,7 +333,10 @@ object AppManager {
                         "retainedSettings" to checks.retained.size)
                     // Only confirmed installed package transitions own a freeze firewall rule.
                     // A failed firewall must not rewrite the independently verified Android result.
-                    val firewallFailures = if (mode.endsWith(HailData.DISABLE) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    // Reboot-safe suspension substitutes for Disable, not for its independent
+                    // automatic network protection. Preserve the same ownership transition.
+                    val firewallFailures = if ((mode.endsWith(HailData.DISABLE) || rebootSafeRequest) &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         val confirmed = (if (frozen) result.changed else result.changed + result.unchanged) - retainedSettings
                         trace?.event("freeze_firewall_started", null, "packages" to confirmed.size)
                         withContext(NonCancellable) {
@@ -425,10 +428,33 @@ object AppManager {
                     // Prefer the authoritative current-user enabled setting over cached ApplicationInfo
                     // flags, which may still reflect the previous state when a package broadcast arrives.
                     val privileged = if (HShizuku.isAuthorized()) runCatching { HShizuku.packageService() }.getOrNull() else null
+                    val recoveryTracked = RebootSafeFreeze.tracked()
                     targets.forEach { pkg ->
                         currentCoroutineContext().ensureActive()
                         val setting = if (privileged != null) runCatching { privileged.setting(pkg) }.getOrNull()
                             else HPackages.currentEnabledSetting(pkg)
+                        // Recoverable suspension does not change the application enabled setting.
+                        // Keep the automatic rule while Android still confirms suspension, even
+                        // with the toggle off. Unknown readback retains the existing ownership.
+                        if (pkg in recoveryTracked &&
+                            (setting == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                                setting == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)) {
+                            val info = if (privileged != null) runCatching { privileged.application(pkg) }.getOrNull()
+                                else HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
+                            if (info == null) return@forEach
+                            if (RebootSafeFreeze.isRecoverableSuspension(info)) {
+                                frozen.add(pkg)
+                                return@forEach
+                            }
+                            // Native recovery can complete outside Hail. Only confirmed live
+                            // unsuspension retires the recovery marker; the firewall's own
+                            // durable journal handles cleanup when Shizuku becomes available.
+                            if (info.enabled && info.flags and ApplicationInfo.FLAG_SUSPENDED == 0) {
+                                RebootSafeFreeze.forget(setOf(pkg))
+                                thawed.add(pkg)
+                                return@forEach
+                            }
+                        }
                         when (setting) {
                             PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                             PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER -> frozen.add(pkg)

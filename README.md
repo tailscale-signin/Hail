@@ -68,6 +68,9 @@ connection, VPN, additional service or runtime permission change is requested.
 
 Suspension is less restrictive than hard disable: background processing may still be possible.
 The normal working mode and independent firewall/strict privacy policies are preserved.
+Automatic freeze firewall protection remains in effect while the app is suspended, if enabled.
+After native recovery, any network-rule cleanup requiring Shizuku remains pending until the
+firewall backend reconnects; strict manual protection is not bypassed.
 Already hard-disabled apps are not silently enabled or migrated: while Shizuku is connected,
 unfreeze them and freeze them again with the toggle enabled. If offline, Hail opens the native
 App Info page for a user-disabled app where Android may offer Enable. Some firmware does not

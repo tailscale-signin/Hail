@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.ui.api.InternalActionActivity
 import com.aistra.hail.utils.HPackages
 import com.aistra.hail.utils.HShizuku
@@ -67,6 +68,13 @@ class RebootSafeRecoveryTest {
             // Turning the toggle off must not strand an already suspended app.
             assertTrue(prefs.edit().putBoolean(HailData.REBOOT_SAFE_FREEZING, false).commit())
             assertTrue(AppManager.isAppFrozen(requireNotNull(HPackages.getApplicationInfoOrNull(pkg))))
+            if (android.os.Build.VERSION.SDK_INT >= 33 && FreezeFirewall.automaticEnabled(context)) {
+                assertTrue("Reboot-safe Disable must retain automatic firewall ownership or pending intent",
+                    pkg in FreezeFirewall.tracked(context))
+                AppManager.reconcileFreezeFirewall(setOf(pkg))
+                assertTrue("Reconciliation must not release a still-suspended app's rule",
+                    pkg in FreezeFirewall.tracked(context))
+            }
             val pid = shell("pidof shizuku_server")
             assertTrue("Expected exactly one disposable CI server PID: $pid", pid.matches(Regex("[0-9]+")))
             shell("kill -9 $pid")
@@ -89,6 +97,9 @@ class RebootSafeRecoveryTest {
             assertTrue("The original shortcut must launch the recovered app",
                 device.wait(Until.hasObject(By.pkg(pkg)), 15_000))
             assertFalse("Recovery must not have restarted Shizuku", Shizuku.pingBinder())
+            // The independent firewall journal keeps any cleanup debt until its backend is
+            // available. A native unsuspend must not re-acquire a frozen-app deny.
+            AppManager.reconcileFreezeFirewall(setOf(pkg))
         } finally {
             // Shell cleanup is strictly a test-fixture teardown, never a production recovery path.
             shell("pm unsuspend $pkg")
