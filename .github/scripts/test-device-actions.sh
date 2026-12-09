@@ -330,15 +330,39 @@ sleep 15
 adb shell dumpsys package com.aistra.hail.testfixture.recoveryboot > "$report/reboot-safe-before-reboot-package.txt"
 adb shell dumpsys package com.aistra.hail.testfixture.recoverystop > "$report/reboot-safe-before-reboot-stop.txt"
 adb shell svc power reboot
+# ADB can reconnect before Android's system_server is ready. In particular,
+# sys.boot_completed alone was observed to be 1 before activity/window services
+# became callable. Require a different kernel boot ID and live framework services.
 timeout 180s adb wait-for-device
+test -n "$boot_before"
+boot_ready=0
+boot_after=""
 boot_completed=""
-for _ in {1..90}; do
-    boot_completed="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-    [[ "$boot_completed" == 1 ]] && break
+for _ in {1..120}; do
+    boot_after="$(timeout 5s adb shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r' || true)"
+    boot_completed="$(timeout 5s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+    if [[ -n "$boot_after" && "$boot_after" != "$boot_before" && "$boot_completed" == 1 ]]; then
+        framework_ready=1
+        for service in activity window package input; do
+            service_status="$(timeout 5s adb shell service check "$service" 2>/dev/null | tr -d '\r' || true)"
+            [[ "$service_status" == "Service $service: found" ]] || framework_ready=0
+        done
+        current_user="$(timeout 5s adb shell am get-current-user 2>/dev/null | tr -d '\r' || true)"
+        android_path="$(timeout 5s adb shell pm path android 2>/dev/null | tr -d '\r' || true)"
+        if [[ "$framework_ready" == 1 && "$current_user" =~ ^[0-9]+$ && "$android_path" == package:* ]]; then
+            boot_ready=1
+            break
+        fi
+    fi
     sleep 2
 done
+printf 'boot_before=%s\nboot_after=%s\nboot_completed=%s\nframework_ready=%s\n' \
+    "$boot_before" "$boot_after" "$boot_completed" "$boot_ready" | tee "$report/reboot-safe-boot-readiness.txt"
+if [[ "$boot_ready" != 1 ]]; then
+    echo "Android framework did not become ready after actual reboot" >&2
+    exit 1
+fi
 test "$boot_completed" = 1
-boot_after="$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
 test -n "$boot_after"
 test "$boot_before" != "$boot_after"
 # Do not start Shizuku until the offline assertions have completed.
