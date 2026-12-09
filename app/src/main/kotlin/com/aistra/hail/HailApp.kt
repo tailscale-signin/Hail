@@ -328,6 +328,10 @@ class HailApp : Application() {
                         return@launch
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                HLog.e(error)
             } finally {
                 nativeRecoveryObservers.remove(pkg)
             }

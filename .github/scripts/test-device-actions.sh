@@ -312,6 +312,44 @@ assert 'INSTRUMENTATION_CODE: -1' in lines
 print('Verified manual fallback and one-tap automatic native recovery with Shizuku stopped; no real-device reboot is claimed.')
 PY
 
+# Reboot the actual emulator, keeping its package state and test assistant grant.
+# ADB is the virtual USB transport for test orchestration, never the recovery backend.
+install_fixture recoveryboot
+install_fixture recoverystop
+run_release_suite "reboot-safe-prepare" 3m \
+    -e class 'com.aistra.hail.app.RebootSafeColdBootTest#prepareFrozenPackages' -e hailCiFixtures true
+boot_before="$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
+wifi_before="$(adb shell settings get global wifi_on | tr -d '\r')"
+data_before="$(adb shell settings get global mobile_data | tr -d '\r')"
+adb shell svc wifi disable
+adb shell svc data disable
+adb reboot
+timeout 180s adb wait-for-device
+boot_completed=""
+for _ in {1..90}; do
+    boot_completed="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+    [[ "$boot_completed" == 1 ]] && break
+    sleep 2
+done
+test "$boot_completed" = 1
+boot_after="$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
+test -n "$boot_after"
+test "$boot_before" != "$boot_after"
+# Do not start Shizuku until the offline assertions have completed.
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell input keyevent KEYCODE_MENU
+adb shell svc wifi disable
+adb shell svc data disable
+cold_rc=0
+run_release_suite "reboot-safe-cold-boot" 3m \
+    -e class 'com.aistra.hail.app.RebootSafeColdBootTest#recoverAfterReboot' -e hailCiFixtures true || cold_rc=$?
+[[ "$wifi_before" == 1 ]] && adb shell svc wifi enable || true
+[[ "$data_before" == 1 ]] && adb shell svc data enable || true
+adb shell "$shizuku_dir/lib/x86_64/libshizuku.so"
+test "$cold_rc" = 0
+echo "Verified emulator reboot, persistent freeze state, offline one-tap recovery and explicit force-stop recovery" | tee "$report/reboot-safe-cold-boot-proof.txt"
+
 bash .github/scripts/test-shortcut-staging.sh "$report"
 
 pull_trace() {

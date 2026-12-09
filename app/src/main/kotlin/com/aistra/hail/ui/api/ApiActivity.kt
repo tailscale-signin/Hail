@@ -219,7 +219,8 @@ open class ApiActivity : FragmentActivity() {
     private suspend fun launchApp(pkg: String, tagName: String? = null) {
         val trustedShortcut = this is InternalActionActivity && requestSource == HailApi.SHORTCUT
         if (trustedShortcut && ShortcutPinAccessibilityService.hasPendingRebootRecovery(pkg)) return
-        if (trustedShortcut) ShortcutPinAccessibilityService.cancelRebootRecovery()
+        if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
+            .onFailure { HLog.e(it) }
         val mode = HailData.workingMode
         val trace = DecisionLog.begin(requestSource, "launch", mode, pkg)
         val target = AppManager.prepareLaunch(pkg, mode, trace) {
@@ -242,14 +243,16 @@ open class ApiActivity : FragmentActivity() {
             }
             if (ShortcutPinAccessibilityService.isConnected()) {
                 val spec = withContext(Dispatchers.IO) { RebootRecoveryMatcher.prepare(pkg, mode) }
-                if (spec != null) ShortcutPinAccessibilityService.beginRebootRecovery(spec)
+                if (spec != null) runCatching { ShortcutPinAccessibilityService.beginRebootRecovery(spec) }
+                    .onFailure { HLog.e(it) }
             }
         }
         try {
             startActivity(target)
             trace?.event(if (recoveryPending) "native_recovery_requested" else "activity_started", pkg)
         } catch (e: RuntimeException) {
-            if (trustedShortcut) ShortcutPinAccessibilityService.cancelRebootRecovery()
+            if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
+                .onFailure { HLog.e(it) }
             trace?.error("launch_failed", pkg, e)
             throw e
         }
