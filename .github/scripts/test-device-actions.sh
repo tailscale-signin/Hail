@@ -329,18 +329,26 @@ adb shell svc data disable
 sleep 15
 adb shell dumpsys package com.aistra.hail.testfixture.recoveryboot > "$report/reboot-safe-before-reboot-package.txt"
 adb shell dumpsys package com.aistra.hail.testfixture.recoverystop > "$report/reboot-safe-before-reboot-stop.txt"
-adb shell svc power reboot
-# ADB can reconnect before Android's system_server is ready. In particular,
-# sys.boot_completed alone was observed to be 1 before activity/window services
-# became callable. Require a different kernel boot ID and live framework services.
-timeout 180s adb wait-for-device
+# A successful reboot can tear down adbd before svc returns its exit status.
+# Record the command status but use the changed boot ID and live framework as
+# the authoritative proof; a failed request that never reboots still fails.
 test -n "$boot_before"
+echo "Requesting orderly emulator reboot (boot ID $boot_before)"
+reboot_command_rc=0
+timeout 30s adb shell svc power reboot || reboot_command_rc=$?
+printf 'reboot_command_rc=%s\n' "$reboot_command_rc" | tee "$report/reboot-safe-reboot-command.txt"
+# ADB may briefly reconnect to the old kernel or to a new kernel whose
+# system_server is not yet ready. Do not let a transient transport error
+# abort the readiness loop or count a single stale readiness sample.
 boot_ready=0
 boot_after=""
 boot_completed=""
-for _ in {1..120}; do
+stable_samples=0
+deadline=$((SECONDS + 240))
+while (( SECONDS < deadline )); do
     boot_after="$(timeout 5s adb shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r' || true)"
     boot_completed="$(timeout 5s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+    framework_ready=0
     if [[ -n "$boot_after" && "$boot_after" != "$boot_before" && "$boot_completed" == 1 ]]; then
         framework_ready=1
         for service in activity window package input; do
@@ -349,10 +357,27 @@ for _ in {1..120}; do
         done
         current_user="$(timeout 5s adb shell am get-current-user 2>/dev/null | tr -d '\r' || true)"
         android_path="$(timeout 5s adb shell pm path android 2>/dev/null | tr -d '\r' || true)"
-        if [[ "$framework_ready" == 1 && "$current_user" =~ ^[0-9]+$ && "$android_path" == package:* ]]; then
-            boot_ready=1
-            break
+        [[ "$current_user" =~ ^[0-9]+$ && "$android_path" == package:* ]] || framework_ready=0
+    fi
+    printf 'boot_after=%s boot_completed=%s framework_ready=%s\n' "$boot_after" "$boot_completed" "$framework_ready" \
+        >> "$report/reboot-safe-boot-poll.txt"
+    if [[ "$framework_ready" == 1 ]]; then
+        stable_samples=$((stable_samples + 1))
+        if (( stable_samples >= 2 )); then
+            # These are idempotent fixture setup operations, not recovery.
+            # Keep Shizuku stopped and the radios disabled throughout the test.
+            if timeout 10s adb shell input keyevent KEYCODE_WAKEUP &&
+                timeout 10s adb shell wm dismiss-keyguard &&
+                timeout 10s adb shell input keyevent KEYCODE_MENU &&
+                timeout 10s adb shell svc wifi disable &&
+                timeout 10s adb shell svc data disable; then
+                boot_ready=1
+                break
+            fi
+            stable_samples=0
         fi
+    else
+        stable_samples=0
     fi
     sleep 2
 done
@@ -366,11 +391,6 @@ test "$boot_completed" = 1
 test -n "$boot_after"
 test "$boot_before" != "$boot_after"
 # Do not start Shizuku until the offline assertions have completed.
-adb shell input keyevent KEYCODE_WAKEUP
-adb shell wm dismiss-keyguard
-adb shell input keyevent KEYCODE_MENU
-adb shell svc wifi disable
-adb shell svc data disable
 cold_rc=0
 run_release_suite "reboot-safe-cold-boot" 3m \
     -e class 'com.aistra.hail.app.RebootSafeColdBootTest#recoverAfterReboot' -e hailCiFixtures true || cold_rc=$?
