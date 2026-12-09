@@ -145,10 +145,13 @@ object TrackerScanner {
                                 totalBytes + entry.size.coerceAtLeast(0) > MAX_TOTAL_BYTES
                             ) { complete = false; continue }
                             val remaining = minOf(MAX_DEX_BYTES.toLong(), MAX_TOTAL_BYTES - totalBytes).toInt()
-                            val bytes = zip.getInputStream(entry).use { it.readBytesBounded(remaining, checkCancelled) }
-                            if (bytes == null) { complete = false; continue }
-                            totalBytes += bytes.size
-                            val read = DexTrackerReader.scan(bytes, index, evidence, checkCancelled)
+                            val read = zip.getInputStream(entry).use { input ->
+                                input.withBoundedDexBuffer(context.cacheDir, remaining, checkCancelled) { buffer ->
+                                    totalBytes += buffer.limit()
+                                    DexTrackerReader.scan(buffer, index, evidence, checkCancelled)
+                                }
+                            }
+                            if (read == null) { complete = false; continue }
                             complete = complete && read.complete
                             if (read.complete || read.classesRead > 0) inspectedFiles++
                         }

@@ -1,5 +1,7 @@
 package com.aistra.hail.firewall.trackers
 
+import java.nio.ByteBuffer
+
 /** Built once per bundled database. Catalog strings are literal names, never executable regexes. */
 internal class TrackerSignatureIndex(trackers: List<Tracker>) {
     private val prefixes = HashMap<String, MutableSet<Int>>()
@@ -70,14 +72,21 @@ internal object DexTrackerReader {
         index: TrackerSignatureIndex,
         evidence: MutableMap<Int, MutableSet<String>>,
         checkCancelled: () -> Unit = {},
+    ): Outcome = scan(ByteBuffer.wrap(dex), index, evidence, checkCancelled)
+
+    internal fun scan(
+        dex: ByteBuffer,
+        index: TrackerSignatureIndex,
+        evidence: MutableMap<Int, MutableSet<String>>,
+        checkCancelled: () -> Unit = {},
     ): Outcome {
-        if (dex.size < HEADER_SIZE || dex[0] != 100.toByte() || dex[1] != 101.toByte() ||
+        if (dex.limit() < HEADER_SIZE || dex[0] != 100.toByte() || dex[1] != 101.toByte() ||
             dex[2] != 120.toByte() || dex[3] != 10.toByte() || dex[7] != 0.toByte()
         ) return Outcome(false, 0)
-        val version = String(dex, 4, 3, Charsets.US_ASCII).toIntOrNull()
+        val version = String(ByteArray(3) { dex[4 + it] }, Charsets.US_ASCII).toIntOrNull()
         // Container DEX 041 and compact DEX need their own offsets; do not report them clean.
         if (version == null || version !in 35..40 || u32(dex, 36) != HEADER_SIZE.toLong() ||
-            u32(dex, 40) != 0x12345678L || u32(dex, 32) != dex.size.toLong()
+            u32(dex, 40) != 0x12345678L || u32(dex, 32) != dex.limit().toLong()
         ) return Outcome(false, 0)
         val strings = table(dex, 56, 60, 4) ?: return Outcome(false, 0)
         val types = table(dex, 64, 68, 4) ?: return Outcome(false, 0)
@@ -108,22 +117,22 @@ internal object DexTrackerReader {
         return Outcome(complete, read)
     }
 
-    private fun table(dex: ByteArray, sizeAt: Int, offsetAt: Int, width: Int): Pair<Int, Int>? {
+    private fun table(dex: ByteBuffer, sizeAt: Int, offsetAt: Int, width: Int): Pair<Int, Int>? {
         val count = u32(dex, sizeAt)
         val offset = u32(dex, offsetAt)
         if (count !in 0..MAX_ITEMS.toLong()) return null
-        if (count == 0L) return if (offset == 0L || offset in HEADER_SIZE.toLong()..dex.size.toLong()) 0 to 0 else null
-        if (offset < HEADER_SIZE || offset + count * width > dex.size) return null
+        if (count == 0L) return if (offset == 0L || offset in HEADER_SIZE.toLong()..dex.limit().toLong()) 0 to 0 else null
+        if (offset < HEADER_SIZE || offset + count * width > dex.limit()) return null
         return count.toInt() to offset.toInt()
     }
 
-    private fun descriptor(bytes: ByteArray, offset: Long): String? {
-        if (offset !in HEADER_SIZE.toLong() until bytes.size.toLong()) return null
+    private fun descriptor(bytes: ByteBuffer, offset: Long): String? {
+        if (offset !in HEADER_SIZE.toLong() until bytes.limit().toLong()) return null
         var p = offset.toInt()
         var length = 0L
         var terminated = false
         for (i in 0..4) {
-            if (p >= bytes.size) return null
+            if (p >= bytes.limit()) return null
             val value = bytes[p++].toInt() and 0xff
             if (i == 4 && value > 15) return null
             length = length or ((value and 0x7f).toLong() shl (i * 7))
@@ -131,15 +140,17 @@ internal object DexTrackerReader {
         }
         if (!terminated || length < 3 || length > MAX_DESCRIPTOR_BYTES) return null
         val start = p
-        while (p < bytes.size && bytes[p] != 0.toByte() && p - start <= MAX_DESCRIPTOR_BYTES) p++
-        if (p >= bytes.size || p - start > MAX_DESCRIPTOR_BYTES || p - start < 3 ||
+        while (p < bytes.limit() && bytes[p] != 0.toByte() && p - start <= MAX_DESCRIPTOR_BYTES) p++
+        if (p >= bytes.limit() || p - start > MAX_DESCRIPTOR_BYTES || p - start < 3 ||
             bytes[start] != 'L'.code.toByte() || bytes[p - 1] != ';'.code.toByte()
         ) return null
-        return String(bytes, start + 1, p - start - 2, Charsets.UTF_8).replace('/', '.')
+        return String(ByteArray(p - start - 2) { bytes[start + 1 + it] }, Charsets.UTF_8).replace('/', '.')
     }
 
-    internal fun u32(bytes: ByteArray, offset: Int): Long {
-        if (offset < 0 || offset.toLong() + 4 > bytes.size) return -1
+    internal fun u32(bytes: ByteArray, offset: Int): Long = u32(ByteBuffer.wrap(bytes), offset)
+
+    private fun u32(bytes: ByteBuffer, offset: Int): Long {
+        if (offset < 0 || offset.toLong() + 4 > bytes.limit()) return -1
         return (bytes[offset].toLong() and 0xff) or
             ((bytes[offset + 1].toLong() and 0xff) shl 8) or
             ((bytes[offset + 2].toLong() and 0xff) shl 16) or

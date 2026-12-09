@@ -323,7 +323,13 @@ wifi_before="$(adb shell settings get global wifi_on | tr -d '\r')"
 data_before="$(adb shell settings get global mobile_data | tr -d '\r')"
 adb shell svc wifi disable
 adb shell svc data disable
-adb reboot
+# PackageManager persists suspension asynchronously (AOSP WRITE_SETTINGS_DELAY is 10s).
+# ADB reboot can cut that write short; wait for the normal persistence window, then
+# use Android's orderly reboot path. Do not reapply either freeze after boot.
+sleep 15
+adb shell dumpsys package com.aistra.hail.testfixture.recoveryboot > "$report/reboot-safe-before-reboot-package.txt"
+adb shell dumpsys package com.aistra.hail.testfixture.recoverystop > "$report/reboot-safe-before-reboot-stop.txt"
+adb shell svc power reboot
 timeout 180s adb wait-for-device
 boot_completed=""
 for _ in {1..90}; do
