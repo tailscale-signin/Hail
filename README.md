@@ -70,7 +70,9 @@ windows, a disabled assistant, ambiguous app labels, or an unverified state leav
 native confirmation available. No network connection, VPN or runtime permission change is requested.
 Android 15+ force-stop mode also clears its stopped state on explicit app launch; it is weaker
 than suspension and is never silently substituted. Previously hard-disabled apps must be
-restored with their authorized backend before freezing again.
+restored with their authorized backend before freezing again. With Shizuku running, explicitly
+tap each existing hard-disabled app shortcut to restore it, then freeze it again under
+Reboot-safe freezing; Hail does not silently enable or bulk-migrate disabled apps.
 
 Suspension is less restrictive than hard disable: background processing may still be possible.
 The normal working mode and independent firewall/strict privacy policies are preserved.

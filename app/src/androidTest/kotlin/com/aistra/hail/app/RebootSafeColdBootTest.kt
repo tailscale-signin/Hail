@@ -124,13 +124,35 @@ class RebootSafeColdBootTest {
                 HailData.addCheckedApp(suspendedPkg)
                 HailData.addCheckedApp(stoppedPkg)
             }
+            // Legacy disabled apps are not silently re-enabled by changing the toggle.
+            assertTrue(prefs.edit().putBoolean(HailData.REBOOT_SAFE_FREEZING, false).commit())
+            val legacy = AppManager.changeFrozen(listOf(suspendedPkg), true)
+            assertEquals(legacy.failureReasons.toString(), setOf(suspendedPkg), legacy.changed)
+            assertFalse(requireNotNull(HPackages.getApplicationInfoOrNull(suspendedPkg)).enabled)
+            assertTrue(prefs.edit().putBoolean(HailData.REBOOT_SAFE_FREEZING, true).commit())
+            assertFalse("Opting in must not silently enable a legacy freeze",
+                requireNotNull(HPackages.getApplicationInfoOrNull(suspendedPkg)).enabled)
+            // An explicit shortcut tap authorizes the normal online unfreeze; its next freeze
+            // can then use suspension without weakening other apps or administrator policies.
+            val device = UiDevice.getInstance(instrumentation)
+            device.wakeUp()
+            shell("wm dismiss-keyguard")
+            launchShortcut(suspendedPkg)
+            awaitState { HPackages.getApplicationInfoOrNull(suspendedPkg)?.enabled == true }
+            assertTrue(device.wait(Until.hasObject(By.pkg(suspendedPkg)), 15_000))
+            device.pressHome()
             val suspended = AppManager.changeFrozen(listOf(suspendedPkg), true)
             assertEquals(suspended.failureReasons.toString(), setOf(suspendedPkg), suspended.changed)
             assertTrue(context.packageManager.isPackageSuspended(suspendedPkg))
             assertTrue(suspendedPkg in RebootSafeFreeze.tracked())
-            // Force-stop is an explicit weaker working mode, never a silent downgrade.
+            // Launch first: a freshly installed fixture already has FLAG_STOPPED, so merely
+            // accepting an unchanged result would not test an actual force-stop operation.
+            launchShortcut(stoppedPkg)
+            awaitState { !HPackages.isAppStopped(stoppedPkg) }
+            assertTrue(device.wait(Until.hasObject(By.pkg(stoppedPkg)), 15_000))
+            device.pressHome()
             val stopped = AppManager.changeFrozen(listOf(stoppedPkg), true, mode = HailData.MODE_SHIZUKU_STOP)
-            assertTrue(stopped.failureReasons.toString(), stoppedPkg in stopped.changed || stoppedPkg in stopped.unchanged)
+            assertEquals(stopped.failureReasons.toString(), setOf(stoppedPkg), stopped.changed)
             assertTrue(HPackages.isAppStopped(stoppedPkg))
             assertFalse(context.packageManager.isPackageSuspended(stoppedPkg))
         } finally {

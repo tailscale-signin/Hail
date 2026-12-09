@@ -325,6 +325,7 @@ class HailApp : Application() {
                     if (recovered && AppManager.confirmNativeRecovery(pkg)) {
                         AppManager.backendChanged()
                         scheduleFreezeFirewallReconcile(setOf(pkg))
+                        setAutoFreezeService()
                         return@launch
                     }
                 }
