@@ -239,7 +239,7 @@ open class ApiActivity : FragmentActivity() {
                 ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
                 withTimeoutOrNull(3_000L) {
                     while (!ShortcutPinAccessibilityService.isConnected() &&
-                        ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) delay(50)
+                        ShortcutPinAccessibilityService.isAuthorizedInSettings(this@ApiActivity)) delay(50)
                 }
             }
             if (ShortcutPinAccessibilityService.isConnected() &&
