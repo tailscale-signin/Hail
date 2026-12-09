@@ -390,10 +390,35 @@ fi
 test "$boot_completed" = 1
 test -n "$boot_after"
 test "$boot_before" != "$boot_after"
-# Do not start Shizuku until the offline assertions have completed.
+# Android's normal am instrument force-stops its target package, killing an
+# accessibility service that Android just bound after boot. Observe the original
+# service process before instrumentation and attach without restarting it.
+# Do not start Hail, re-enable accessibility, or start Shizuku here.
+cold_pid=""
+for _ in {1..45}; do
+    timeout 8s adb shell dumpsys accessibility > "$report/reboot-safe-before-instrument-accessibility.txt" || true
+    cold_pid="$(timeout 5s adb shell pidof com.aistra.hail.debug 2>/dev/null | tr -d '\r' || true)"
+    if [[ "$cold_pid" =~ ^[0-9]+$ ]] &&
+        sed -n '/Bound services:/,/Enabled services:/p' "$report/reboot-safe-before-instrument-accessibility.txt" |
+            grep -Eq 'Bound services:[[:space:]]*\{[^}]'; then
+        break
+    fi
+    cold_pid=""
+    sleep 1
+done
+timeout 10s adb logcat -b main -b system -b crash -d > "$report/reboot-safe-before-instrument.log" || true
+if [[ ! "$cold_pid" =~ ^[0-9]+$ ]]; then
+    echo "Previously authorized accessibility service did not bind naturally after reboot" >&2
+    cat "$report/reboot-safe-before-instrument-accessibility.txt"
+    exit 1
+fi
+printf 'post_reboot_pid=%s\n' "$cold_pid" | tee "$report/reboot-safe-cold-process.txt"
+# No restart is essential: the test must see the same naturally boot-bound service.
 cold_rc=0
-run_release_suite "reboot-safe-cold-boot" 3m \
-    -e class 'com.aistra.hail.app.RebootSafeColdBootTest#recoverAfterReboot' -e hailCiFixtures true || cold_rc=$?
+run_release_suite "reboot-safe-cold-boot" 3m --no-restart \
+    -e class 'com.aistra.hail.app.RebootSafeColdBootTest#recoverAfterReboot' -e hailCiFixtures true \
+    -e hailColdBootPid "$cold_pid" || cold_rc=$?
+timeout 10s adb logcat -b main -b system -b crash -d > "$report/reboot-safe-after-instrument.log" || true
 [[ "$wifi_before" == 1 ]] && adb shell svc wifi enable || true
 [[ "$data_before" == 1 ]] && adb shell svc data enable || true
 adb shell "$shizuku_dir/lib/x86_64/libshizuku.so"

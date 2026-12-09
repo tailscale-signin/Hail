@@ -168,6 +168,9 @@ class RebootSafeColdBootTest {
         val originalFlags = fixtureOnly()
         val device = UiDevice.getInstance(instrumentation)
         try {
+            val bootPid = requireNotNull(InstrumentationRegistry.getArguments().getString("hailColdBootPid")).toInt()
+            assertEquals("Instrumentation must attach to the original boot-bound Hail process",
+                bootPid, android.os.Process.myPid())
             assertTrue(backup.contains("bootId"))
             assertNotEquals(backup.getString("bootId", null), shell("cat /proc/sys/kernel/random/boot_id"))
             assertEquals("0", shell("settings get global wifi_on"))
