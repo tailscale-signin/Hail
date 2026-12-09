@@ -10,18 +10,29 @@ import com.aistra.hail.utils.HShizuku
 internal data class RebootRecoverySpec(
     val packageName: String,
     val messages: Set<String>,
-    val button: String
+    val button: String,
+    val title: String
 )
 
 /** Fail closed on unsupported OEM dialogs. No guessing, coordinate taps or generic OK clicks. */
 internal object RebootRecoveryMatcher {
     const val ACTIVITY = "com.android.internal.app.SuspendedAppActivity"
+    const val ALERT_ACTIVITY_EVENT = "android.app.Dialog"
+    const val TITLE_ID = "android:id/alertTitle"
     const val MESSAGE_ID = "android:id/message"
     const val BUTTON_ID = "android:id/button3"
 
-    internal fun matches(spec: RebootRecoverySpec, message: String?, button: String?,
+    // AOSP AlertActivity.dispatchPopulateAccessibilityEvent reports Dialog, not the concrete
+    // SuspendedAppActivity. This only identifies a candidate; the exact native resources below
+    // and the fresh window binding must still be verified before performing an action.
+    internal fun freshCandidate(source: String?, eventClass: String?, window: Int,
+                                previousWindow: Int?, eventTime: Long, requestedAt: Long): Boolean =
+        source == "android" && eventClass in setOf(ACTIVITY, ALERT_ACTIVITY_EVENT) &&
+            window >= 0 && window != previousWindow && eventTime >= requestedAt
+
+    internal fun matches(spec: RebootRecoverySpec, title: String?, message: String?, button: String?,
                          visible: Boolean, enabled: Boolean, clickable: Boolean): Boolean =
-        visible && enabled && clickable && message != null && button != null &&
+        visible && enabled && clickable && title == spec.title && message != null && button != null &&
             message in spec.messages && button.trim().equals(spec.button.trim(), ignoreCase = true)
 
     fun prepare(pkg: String, mode: String): RebootRecoverySpec? = runCatching {
@@ -40,13 +51,15 @@ internal object RebootRecoveryMatcher {
         val system = pm.getResourcesForApplication("android")
         val messageId = system.getIdentifier("app_suspended_default_message", "string", "android")
         val buttonId = system.getIdentifier("app_suspended_unsuspend_message", "string", "android")
-        if (messageId == 0 || buttonId == 0) return null
+        val titleId = system.getIdentifier("app_suspended_title", "string", "android")
+        if (messageId == 0 || buttonId == 0 || titleId == 0) return null
         val messages = listOf("com.android.shell", app.packageName).map { suspender ->
             val name = HPackages.getApplicationInfoOrNull(suspender)?.loadLabel(pm)?.toString() ?: suspender
             system.getString(messageId, label, name)
         }.toSet()
         val button = system.getString(buttonId)
-        if (messages.any { it.isBlank() } || button.isBlank()) return null
-        RebootRecoverySpec(pkg, messages, button)
+        val title = system.getString(titleId)
+        if (messages.any { it.isBlank() } || button.isBlank() || title.isBlank()) return null
+        RebootRecoverySpec(pkg, messages, button, title)
     }.getOrNull()
 }

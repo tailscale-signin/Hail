@@ -63,8 +63,14 @@ class RebootSafeRecoveryTest {
         val before = prefs.all.filterKeys { it in keys }
         fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
             automation.executeShellCommand(command)).bufferedReader().use { it.readText().trim() }
-        suspend fun awaitState(predicate: () -> Boolean) {
-            withTimeout(15_000L) { while (!predicate()) delay(100L) }
+        suspend fun awaitState(stage: String, predicate: () -> Boolean) {
+            try {
+                withTimeout(15_000L) { while (!predicate()) delay(100L) }
+            } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
+                throw AssertionError("Recovery fixture timed out at $stage; assistantConnected=${ShortcutPinAccessibilityService.isConnected()}; " +
+                    "assistantEnabled=${ShortcutPinAccessibilityService.isEnabled(context)}; shizuku=${Shizuku.pingBinder()}; " +
+                    "manualSuspended=${context.packageManager.isPackageSuspended(pkg)}; autoSuspended=${context.packageManager.isPackageSuspended(automaticPkg)}", error)
+            }
         }
         fun launchShortcut(packageName: String = pkg) {
             context.startActivity(HailApi.getIntentForPackage(HailApi.ACTION_LAUNCH, packageName)
@@ -90,7 +96,7 @@ class RebootSafeRecoveryTest {
             ShortcutBatchController.cancel()
             device.wakeUp()
             shell("wm dismiss-keyguard")
-            awaitState { HShizuku.isAuthorized() }
+            awaitState("initial Shizuku authorization") { HShizuku.isAuthorized() }
             assertEquals("CI must use non-root Shizuku for this test", 2000, Shizuku.getUid())
             assertTrue(prefs.edit().putString(HailData.WORKING_MODE, HailData.MODE_SHIZUKU_DISABLE)
                 .putBoolean(HailData.REBOOT_SAFE_FREEZING, true)
@@ -122,7 +128,7 @@ class RebootSafeRecoveryTest {
             val pid = shell("pidof shizuku_server")
             assertTrue("Expected exactly one disposable CI server PID: $pid", pid.matches(Regex("[0-9]+")))
             shell("kill -9 $pid")
-            awaitState { !Shizuku.pingBinder() && !HShizuku.isAuthorized() }
+            awaitState("Shizuku binder death") { !Shizuku.pingBinder() && !HShizuku.isAuthorized() }
             assertTrue("Android suspension must survive backend death", context.packageManager.isPackageSuspended(pkg))
 
             // Cancel once: the system must not report thaw merely for displaying the dialog.
@@ -137,7 +143,7 @@ class RebootSafeRecoveryTest {
                 "Native recovery button missing with Shizuku stopped"
             }
             recover.click()
-            awaitState { !context.packageManager.isPackageSuspended(pkg) }
+            awaitState("manual native unsuspend") { !context.packageManager.isPackageSuspended(pkg) }
             assertTrue("The original shortcut must launch the recovered app",
                 device.wait(Until.hasObject(By.pkg(pkg)), 15_000))
             assertFalse("Recovery must not have restarted Shizuku", Shizuku.pingBinder())
@@ -153,7 +159,7 @@ class RebootSafeRecoveryTest {
             } + assistant.flattenToString()
             putSecure(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, services.joinToString(":"))
             putSecure(Settings.Secure.ACCESSIBILITY_ENABLED, "1")
-            awaitState { ShortcutPinAccessibilityService.isEnabled(context) && ShortcutPinAccessibilityService.isConnected() }
+            awaitState("assistant enable and connection") { ShortcutPinAccessibilityService.isEnabled(context) && ShortcutPinAccessibilityService.isConnected() }
             assertTrue(prefs.edit().putBoolean(HailData.REBOOT_SAFE_FREEZING, true).commit())
             assertNotNull("The real native dialog must have an unambiguous localized match",
                 RebootRecoveryMatcher.prepare(automaticPkg, HailData.workingMode))
@@ -162,9 +168,9 @@ class RebootSafeRecoveryTest {
             radiosChanged = true
             shell("svc wifi disable")
             shell("svc data disable")
-            awaitState { shell("settings get global wifi_on") == "0" }
+            awaitState("Wi-Fi disabled") { shell("settings get global wifi_on") == "0" }
             launchShortcut(automaticPkg)
-            awaitState { !context.packageManager.isPackageSuspended(automaticPkg) }
+            awaitState("automatic native unsuspend") { !context.packageManager.isPackageSuspended(automaticPkg) }
             assertTrue("Single shortcut tap must open the actual app without a confirmation click",
                 device.wait(Until.hasObject(By.pkg(automaticPkg)), 15_000))
             assertFalse("Automatic recovery must not start Shizuku", Shizuku.pingBinder())

@@ -58,6 +58,7 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
         val spec: RebootRecoverySpec,
         val expiresAt: Long,
         val requestedAt: Long,
+        val previousWindow: Int?,
         val trace: DecisionTrace? = DecisionLog.begin("reboot_safe_shortcut", "recover", pkg = spec.packageName),
         var dialogWindow: Int? = null,
         var sawMatchingRoot: Boolean = false,
@@ -181,7 +182,12 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
         clearRebootRecovery()
         if (!connected || ShortcutBatchController.state.value.let { it.active && it.automatic }) return
         val now = SystemClock.uptimeMillis()
-        val attempt = RecoveryAttempt(spec, SystemClock.elapsedRealtime() + RECOVERY_TIMEOUT_MS, now)
+        // Snapshot only window identity, never another app’s text or hierarchy.
+        @Suppress("DEPRECATION")
+        val previousWindow = rootInActiveWindow?.let { root ->
+            try { root.windowId } finally { root.recycle() }
+        }
+        val attempt = RecoveryAttempt(spec, SystemClock.elapsedRealtime() + RECOVERY_TIMEOUT_MS, now, previousWindow)
         recovery = attempt
         attempt.trace?.event("recovery_armed", spec.packageName)
         setEventSubscription(subscribedLauncher)
@@ -207,8 +213,13 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
         val attempt = recovery ?: return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.eventTime >= attempt.requestedAt) {
             val source = event.packageName?.toString()
-            if (source == "android" && event.className?.toString() == RebootRecoveryMatcher.ACTIVITY) {
-                if (attempt.dialogWindow == null) attempt.dialogWindow = event.windowId
+            if (RebootRecoveryMatcher.freshCandidate(source, event.className?.toString(),
+                    event.windowId, attempt.previousWindow, event.eventTime, attempt.requestedAt)) {
+                if (attempt.dialogWindow == null) {
+                    attempt.dialogWindow = event.windowId
+                    attempt.trace?.event("native_candidate_window", attempt.spec.packageName,
+                        "eventClass" to event.className?.toString())
+                }
                 else if (attempt.dialogWindow != event.windowId) {
                     clearRebootRecovery()
                     return
@@ -269,23 +280,27 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
                 clearRebootRecovery()
                 return
             }
+            val titles = root.findAccessibilityNodeInfosByViewId(RebootRecoveryMatcher.TITLE_ID)
             val messages = root.findAccessibilityNodeInfosByViewId(RebootRecoveryMatcher.MESSAGE_ID)
             val buttons = root.findAccessibilityNodeInfosByViewId(RebootRecoveryMatcher.BUTTON_ID)
+            nodes.addAll(titles)
             nodes.addAll(messages)
             nodes.addAll(buttons)
-            if (messages.size != 1 || buttons.size != 1) return
+            if (titles.size != 1 || messages.size != 1 || buttons.size != 1) return
+            val title = titles.single()
             val message = messages.single()
             val button = buttons.single()
             if (Build.VERSION.SDK_INT >= 34 &&
-                (message.isAccessibilityDataSensitive || button.isAccessibilityDataSensitive)) {
+                (title.isAccessibilityDataSensitive || message.isAccessibilityDataSensitive || button.isAccessibilityDataSensitive)) {
                 clearRebootRecovery()
                 return
             }
-            if (!message.refresh() || !button.refresh() ||
+            if (!title.refresh() || !message.refresh() || !button.refresh() ||
+                title.windowId != windowId || title.packageName?.toString() != "android" || !title.isVisibleToUser ||
                 message.windowId != windowId || button.windowId != windowId ||
                 message.packageName?.toString() != "android" || button.packageName?.toString() != "android" ||
                 !message.isVisibleToUser ||
-                !RebootRecoveryMatcher.matches(attempt.spec, message.text?.toString(),
+                !RebootRecoveryMatcher.matches(attempt.spec, title.text?.toString(), message.text?.toString(),
                     button.text?.toString(), button.isVisibleToUser, button.isEnabled, button.isClickable)) return
             // Refresh the active window before acting; an old node must never click a new dialog.
             val current = rootInActiveWindow ?: return
