@@ -282,6 +282,7 @@ bash .github/scripts/test-firewall-engine.sh --ci-log "$report/runner.txt" --rep
 # Dedicated fixture and separate instrumentation run: the native recovery test deliberately
 # stops only the disposable emulator's Shizuku server. Restore that service before any later gate.
 install_fixture recovery
+install_fixture recoveryauto
 recovery_rc=0
 timeout 3m adb shell am instrument -w -r \
     -e class 'com.aistra.hail.app.RebootSafeRecoveryTest#nativeShortcutRecoversWhileShizukuIsStopped' \
@@ -308,7 +309,7 @@ for line in lines:
 assert completed == [('com.aistra.hail.app.RebootSafeRecoveryTest',
                       'nativeShortcutRecoversWhileShizukuIsStopped', 0)], completed
 assert 'INSTRUMENTATION_CODE: -1' in lines
-print('Verified actual system unsuspension with Shizuku stopped; no real-device reboot is claimed.')
+print('Verified manual fallback and one-tap automatic native recovery with Shizuku stopped; no real-device reboot is claimed.')
 PY
 
 bash .github/scripts/test-shortcut-staging.sh "$report"

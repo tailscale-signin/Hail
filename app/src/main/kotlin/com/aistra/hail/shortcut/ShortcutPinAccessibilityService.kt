@@ -57,6 +57,7 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
     private data class RecoveryAttempt(
         val spec: RebootRecoverySpec,
         val expiresAt: Long,
+        val requestedAt: Long,
         var dialogWindow: Int? = null,
         var clicked: Boolean = false,
         var sawTarget: Boolean = false
@@ -177,7 +178,8 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
     private fun armRebootRecovery(spec: RebootRecoverySpec) {
         clearRebootRecovery()
         if (!connected || ShortcutBatchController.state.value.let { it.active && it.automatic }) return
-        val attempt = RecoveryAttempt(spec, SystemClock.elapsedRealtime() + RECOVERY_TIMEOUT_MS)
+        val now = SystemClock.uptimeMillis()
+        val attempt = RecoveryAttempt(spec, SystemClock.elapsedRealtime() + RECOVERY_TIMEOUT_MS, now)
         recovery = attempt
         setEventSubscription(subscribedLauncher)
         recoveryPolling = scope.launch {
@@ -198,7 +200,7 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
 
     private fun handleRebootRecoveryEvent(event: AccessibilityEvent) {
         val attempt = recovery ?: return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.eventTime >= attempt.requestedAt) {
             val source = event.packageName?.toString()
             if (source == "android" && event.className?.toString() == RebootRecoveryMatcher.ACTIVITY) {
                 if (attempt.dialogWindow == null) attempt.dialogWindow = event.windowId
@@ -233,7 +235,7 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
             clearRebootRecovery()
             return
         }
-        if (!HPackages.isAppSuspended(pkg)) {
+        if (info.flags and android.content.pm.ApplicationInfo.FLAG_SUSPENDED == 0) {
             // Android resumes the original intent. Do not launch a second activity.
             if (attempt.sawTarget) {
                 app.recordLaunch(pkg)
