@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -155,6 +156,8 @@ class RebootSafeColdBootTest {
             assertEquals(stopped.failureReasons.toString(), setOf(stoppedPkg), stopped.changed)
             assertTrue(HPackages.isAppStopped(stoppedPkg))
             assertFalse(context.packageManager.isPackageSuspended(stoppedPkg))
+            assertTrue("Assistant grant must still exist before reboot",
+                ShortcutPinAccessibilityService.isAuthorizedInSettings(context))
         } finally {
             restoreFlags(originalFlags)
         }
@@ -175,10 +178,31 @@ class RebootSafeColdBootTest {
             assertTrue(suspendedPkg in RebootSafeFreeze.tracked())
             assertTrue("Suspension must persist across the actual reboot", context.packageManager.isPackageSuspended(suspendedPkg))
             assertTrue("Force-stop must persist across the actual reboot", HPackages.isAppStopped(stoppedPkg))
-            assertTrue("Previously authorized assistant must remain enabled", ShortcutPinAccessibilityService.isEnabled(context))
+            // Check the persisted grant separately from Android's asynchronously bound service
+            // list; neither this test nor Hail may grant or re-enable it after reboot.
+            val persistedServices = Settings.Secure.getString(context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            val persistedEnabled = Settings.Secure.getInt(context.contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+            assertEquals("The accessibility grant must persist across reboot", 1, persistedEnabled)
+            assertTrue("Previously authorized assistant must remain in secure settings: $persistedServices",
+                persistedServices.orEmpty().split(':').any { ComponentName.unflattenFromString(it) == assistant })
+            assertTrue(ShortcutPinAccessibilityService.isAuthorizedInSettings(context))
             device.wakeUp()
             shell("wm dismiss-keyguard")
             device.pressHome()
+            // Boot completed does not imply accessibility binding completed. Do not click or
+            // mutate settings here; require the original authorized service to actually connect.
+            val bound = withTimeoutOrNull(20_000L) {
+                while (!ShortcutPinAccessibilityService.isEnabled(context) ||
+                    !ShortcutPinAccessibilityService.isConnected()) delay(100)
+                true
+            } == true
+            assertTrue("Previously authorized assistant must bind after reboot; " +
+                "enabled=${ShortcutPinAccessibilityService.isEnabled(context)}, " +
+                "connected=${ShortcutPinAccessibilityService.isConnected()}, " +
+                "accessibility=${shell("dumpsys accessibility").take(4000)}", bound)
+            assertFalse("Waiting for Android must not restart Shizuku", Shizuku.pingBinder())
 
             launchShortcut(suspendedPkg)
             awaitState { !context.packageManager.isPackageSuspended(suspendedPkg) }

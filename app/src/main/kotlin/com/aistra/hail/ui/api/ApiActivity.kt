@@ -236,12 +236,15 @@ open class ApiActivity : FragmentActivity() {
             // Immediately after a reboot Android may still be binding the user-enabled service.
             // Never enable it programmatically, and never wait indefinitely.
             if (!ShortcutPinAccessibilityService.isConnected() &&
-                ShortcutPinAccessibilityService.isEnabled(this)) {
-                withTimeoutOrNull(1_500L) {
-                    while (!ShortcutPinAccessibilityService.isConnected()) delay(50)
+                ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
+                withTimeoutOrNull(3_000L) {
+                    while (!ShortcutPinAccessibilityService.isConnected() &&
+                        ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) delay(50)
                 }
             }
-            if (ShortcutPinAccessibilityService.isConnected()) {
+            if (ShortcutPinAccessibilityService.isConnected() &&
+                ShortcutPinAccessibilityService.isEnabled(this) &&
+                ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
                 val spec = withContext(Dispatchers.IO) { RebootRecoveryMatcher.prepare(pkg, mode) }
                 if (spec != null) runCatching { ShortcutPinAccessibilityService.beginRebootRecovery(spec) }
                     .onFailure { HLog.e(it) }

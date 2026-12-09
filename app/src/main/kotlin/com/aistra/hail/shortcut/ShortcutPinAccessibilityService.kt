@@ -591,6 +591,20 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
             }
         }
 
+        /**
+         * Read only the user's existing grant. The manager's enabled-services list contains
+         * bound services and can be temporarily empty while Android binds them after boot.
+         * This setting is only a reason to wait, never authority to click without a live service.
+         */
+        internal fun isAuthorizedInSettings(context: Context): Boolean = try {
+            val component = ComponentName(context, ShortcutPinAccessibilityService::class.java)
+            Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1 &&
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                    .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == component }
+        } catch (_: SecurityException) {
+            false
+        }
+
         /** Opens the public Android settings page; the user alone grants or removes access. */
         fun openSettings(context: Context): Boolean = try {
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
