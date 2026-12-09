@@ -62,9 +62,15 @@ Hail excludes its own managed list and settings from automatic backup and device
 
 Enable **Settings → Reboot-safe freezing** (Android 10+) to use suspension with Android's native
 unsuspend action and a force-stop request for eligible launchable apps selected in Hail Home,
-instead of hard-disabling them in Shizuku – Disable mode. Tapping a shortcut with Shizuku offline
-asks Android to open the app; Android may show its native recovery confirmation. No network
-connection, VPN, additional service or runtime permission change is requested.
+instead of hard-disabling them in Shizuku – Disable mode. Tapping an existing Hail shortcut
+with Shizuku offline asks Android to open the app. If the existing shortcut accessibility
+assistant is enabled by the user, Hail attempts the native unsuspend action for a fresh,
+matching Android system dialog. Android resumes the original launch. Unsupported or sensitive
+windows, a disabled assistant, ambiguous app labels, or an unverified state leave the
+native confirmation available. No network connection, VPN or runtime permission change is requested.
+Android 15+ force-stop mode also clears its stopped state on explicit app launch; it is weaker
+than suspension and is never silently substituted. Previously hard-disabled apps must be
+restored with their authorized backend before freezing again.
 
 Suspension is less restrictive than hard disable: background processing may still be possible.
 The normal working mode and independent firewall/strict privacy policies are preserved.
