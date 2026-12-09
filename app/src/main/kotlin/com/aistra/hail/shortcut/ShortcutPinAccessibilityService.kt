@@ -58,7 +58,9 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
         val spec: RebootRecoverySpec,
         val expiresAt: Long,
         val requestedAt: Long,
+        val trace: DecisionTrace? = DecisionLog.begin("reboot_safe_shortcut", "recover", pkg = spec.packageName),
         var dialogWindow: Int? = null,
+        var sawMatchingRoot: Boolean = false,
         var clicked: Boolean = false,
         var sawTarget: Boolean = false
     )
@@ -181,6 +183,7 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
         val now = SystemClock.uptimeMillis()
         val attempt = RecoveryAttempt(spec, SystemClock.elapsedRealtime() + RECOVERY_TIMEOUT_MS, now)
         recovery = attempt
+        attempt.trace?.event("recovery_armed", spec.packageName)
         setEventSubscription(subscribedLauncher)
         recoveryPolling = scope.launch {
             while (recovery === attempt) {
@@ -190,8 +193,10 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun clearRebootRecovery() {
-        if (recovery == null) return
+    private fun clearRebootRecovery(reason: String = "cancelled_or_fallback") {
+        val attempt = recovery ?: return
+        attempt.trace?.event("recovery_finished", attempt.spec.packageName, "reason" to reason,
+            "nativeActionRequested" to attempt.clicked)
         recovery = null
         recoveryPolling?.cancel()
         recoveryPolling = null
@@ -224,7 +229,7 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
         if (recovery !== attempt) return
         val pkg = attempt.spec.packageName
         if (SystemClock.elapsedRealtime() >= attempt.expiresAt ||
-            !HailData.rebootSafeFreezing || pkg !in RebootSafeFreeze.tracked() ||
+            !HailData.rebootSafeFreezing ||
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false ||
             getSystemService(PowerManager::class.java)?.isInteractive != true) {
             clearRebootRecovery()
@@ -239,8 +244,12 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
             // Android resumes the original intent. Do not launch a second activity.
             if (attempt.sawTarget) {
                 app.recordLaunch(pkg)
-                clearRebootRecovery()
+                clearRebootRecovery("verified_target_open")
             }
+            return
+        }
+        if (pkg !in RebootSafeFreeze.tracked()) {
+            clearRebootRecovery("ownership_changed")
             return
         }
         if (attempt.clicked) return
@@ -250,10 +259,12 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
             val root = rootInActiveWindow ?: return
             nodes += root
             if (root.packageName?.toString() != "android" || root.windowId != windowId) {
-                // Allow a short transition while Android attaches the new dialog.
-                if (root.packageName?.toString() != packageName) clearRebootRecovery()
+                // Android can send the activity event before its root is attached. Retry only
+                // that exact window; once observed, a departure cancels the request.
+                if (attempt.sawMatchingRoot) clearRebootRecovery("dialog_departed")
                 return
             }
+            attempt.sawMatchingRoot = true
             if (Build.VERSION.SDK_INT >= 34 && root.isAccessibilityDataSensitive) {
                 clearRebootRecovery()
                 return
@@ -276,9 +287,21 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
                 !message.isVisibleToUser ||
                 !RebootRecoveryMatcher.matches(attempt.spec, message.text?.toString(),
                     button.text?.toString(), button.isVisibleToUser, button.isEnabled, button.isClickable)) return
+            // Refresh the active window before acting; an old node must never click a new dialog.
+            val current = rootInActiveWindow ?: return
+            nodes += current
+            if (current.windowId != windowId || current.packageName?.toString() != "android" ||
+                (Build.VERSION.SDK_INT >= 34 && current.isAccessibilityDataSensitive) ||
+                !HailData.rebootSafeFreezing ||
+                !com.aistra.hail.privacy.HailPrivacySettings.mayOpenApp(app) ||
+                getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) {
+                clearRebootRecovery("active_window_or_policy_changed")
+                return
+            }
             // Exactly one attempt; never click generic OK or retry an uncertain action.
             attempt.clicked = true
-            if (!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) clearRebootRecovery()
+            attempt.trace?.event("native_unsuspend_requested", pkg)
+            if (!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) clearRebootRecovery("native_action_rejected")
         } catch (_: RuntimeException) {
             clearRebootRecovery()
         } finally {

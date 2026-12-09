@@ -322,7 +322,7 @@ class HailApp : Application() {
                         info != null && info.enabled && !HPackages.isHidden(info) &&
                             info.flags and android.content.pm.ApplicationInfo.FLAG_SUSPENDED == 0
                     }
-                    if (recovered) {
+                    if (recovered && AppManager.confirmNativeRecovery(pkg)) {
                         AppManager.backendChanged()
                         scheduleFreezeFirewallReconcile(setOf(pkg))
                         return@launch

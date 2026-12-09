@@ -72,9 +72,16 @@ class RebootSafeRecoveryTest {
                 .setClass(context, InternalActionActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+        // The fixture opt-in and emulator identity are both required before any mutation or cleanup.
+        if (shell("getprop ro.kernel.qemu") != "1" && shell("getprop ro.boot.qemu") != "1") {
+            Configurator.getInstance().setUiAutomationFlags(originalFlags)
+            instrumentation.getUiAutomation(originalFlags)
+            throw AssertionError("Secure settings fixture must run only on an emulator")
+        }
+        val wifiBefore = shell("settings get global wifi_on")
+        val dataBefore = shell("settings get global mobile_data")
+        var radiosChanged = false
         try {
-            assertTrue("Secure settings fixture must run only on an emulator",
-                shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
             assertNotNull(context.packageManager.getLaunchIntentForPackage(pkg))
             assertNotNull(context.packageManager.getLaunchIntentForPackage(automaticPkg))
             assertFalse(HailData.isChecked(pkg))
@@ -152,6 +159,10 @@ class RebootSafeRecoveryTest {
                 RebootRecoveryMatcher.prepare(automaticPkg, HailData.workingMode))
             assertTrue("The target must still be suspended immediately before the single tap",
                 context.packageManager.isPackageSuspended(automaticPkg))
+            radiosChanged = true
+            shell("svc wifi disable")
+            shell("svc data disable")
+            awaitState { shell("settings get global wifi_on") == "0" }
             launchShortcut(automaticPkg)
             awaitState { !context.packageManager.isPackageSuspended(automaticPkg) }
             assertTrue("Single shortcut tap must open the actual app without a confirmation click",
@@ -176,6 +187,10 @@ class RebootSafeRecoveryTest {
                 }
             }.commit()
             try {
+                if (radiosChanged) {
+                    if (wifiBefore == "1") shell("svc wifi enable")
+                    if (dataBefore == "1") shell("svc data enable")
+                }
                 putSecure(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, originalServices)
                 putSecure(Settings.Secure.ACCESSIBILITY_ENABLED, originalEnabled)
                 device.pressHome()

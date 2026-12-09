@@ -12,6 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -229,9 +231,19 @@ open class ApiActivity : FragmentActivity() {
         } ?: return
         // The system may intercept a suspended app and the user may cancel its recovery dialog.
         val recoveryPending = withContext(Dispatchers.IO) { HPackages.isAppSuspended(pkg) }
-        if (trustedShortcut && recoveryPending && ShortcutPinAccessibilityService.isConnected()) {
-            val spec = withContext(Dispatchers.IO) { RebootRecoveryMatcher.prepare(pkg, mode) }
-            if (spec != null) ShortcutPinAccessibilityService.beginRebootRecovery(spec)
+        if (trustedShortcut && recoveryPending && HailData.rebootSafeFreezing) {
+            // Immediately after a reboot Android may still be binding the user-enabled service.
+            // Never enable it programmatically, and never wait indefinitely.
+            if (!ShortcutPinAccessibilityService.isConnected() &&
+                ShortcutPinAccessibilityService.isEnabled(this)) {
+                withTimeoutOrNull(1_500L) {
+                    while (!ShortcutPinAccessibilityService.isConnected()) delay(50)
+                }
+            }
+            if (ShortcutPinAccessibilityService.isConnected()) {
+                val spec = withContext(Dispatchers.IO) { RebootRecoveryMatcher.prepare(pkg, mode) }
+                if (spec != null) ShortcutPinAccessibilityService.beginRebootRecovery(spec)
+            }
         }
         try {
             startActivity(target)
