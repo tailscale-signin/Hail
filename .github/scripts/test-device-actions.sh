@@ -282,6 +282,7 @@ bash .github/scripts/test-firewall-engine.sh --ci-log "$report/runner.txt" --rep
 # Dedicated fixture and separate instrumentation run: the native recovery test deliberately
 # stops only the disposable emulator's Shizuku server. Restore that service before any later gate.
 install_fixture recovery
+install_fixture recoveryauto
 recovery_rc=0
 timeout 3m adb shell am instrument -w -r \
     -e class 'com.aistra.hail.app.RebootSafeRecoveryTest#nativeShortcutRecoversWhileShizukuIsStopped' \
@@ -308,8 +309,121 @@ for line in lines:
 assert completed == [('com.aistra.hail.app.RebootSafeRecoveryTest',
                       'nativeShortcutRecoversWhileShizukuIsStopped', 0)], completed
 assert 'INSTRUMENTATION_CODE: -1' in lines
-print('Verified actual system unsuspension with Shizuku stopped; no real-device reboot is claimed.')
+print('Verified manual fallback and one-tap automatic native recovery with Shizuku stopped; no real-device reboot is claimed.')
 PY
+
+# Reboot the actual emulator, keeping its package state and test assistant grant.
+# ADB is the virtual USB transport for test orchestration, never the recovery backend.
+install_fixture recoveryboot
+install_fixture recoverystop
+run_release_suite "reboot-safe-prepare" 3m \
+    -e class 'com.aistra.hail.app.RebootSafeColdBootTest#prepareFrozenPackages' -e hailCiFixtures true
+boot_before="$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')"
+wifi_before="$(adb shell settings get global wifi_on | tr -d '\r')"
+data_before="$(adb shell settings get global mobile_data | tr -d '\r')"
+adb shell svc wifi disable
+adb shell svc data disable
+# PackageManager persists suspension asynchronously (AOSP WRITE_SETTINGS_DELAY is 10s).
+# ADB reboot can cut that write short; wait for the normal persistence window, then
+# use Android's orderly reboot path. Do not reapply either freeze after boot.
+sleep 15
+adb shell dumpsys package com.aistra.hail.testfixture.recoveryboot > "$report/reboot-safe-before-reboot-package.txt"
+adb shell dumpsys package com.aistra.hail.testfixture.recoverystop > "$report/reboot-safe-before-reboot-stop.txt"
+# A successful reboot can tear down adbd before svc returns its exit status.
+# Record the command status but use the changed boot ID and live framework as
+# the authoritative proof; a failed request that never reboots still fails.
+test -n "$boot_before"
+echo "Requesting orderly emulator reboot (boot ID $boot_before)"
+reboot_command_rc=0
+timeout 30s adb shell svc power reboot || reboot_command_rc=$?
+printf 'reboot_command_rc=%s\n' "$reboot_command_rc" | tee "$report/reboot-safe-reboot-command.txt"
+# ADB may briefly reconnect to the old kernel or to a new kernel whose
+# system_server is not yet ready. Do not let a transient transport error
+# abort the readiness loop or count a single stale readiness sample.
+boot_ready=0
+boot_after=""
+boot_completed=""
+stable_samples=0
+deadline=$((SECONDS + 240))
+while (( SECONDS < deadline )); do
+    boot_after="$(timeout 5s adb shell cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '\r' || true)"
+    boot_completed="$(timeout 5s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+    framework_ready=0
+    if [[ -n "$boot_after" && "$boot_after" != "$boot_before" && "$boot_completed" == 1 ]]; then
+        framework_ready=1
+        for service in activity window package input; do
+            service_status="$(timeout 5s adb shell service check "$service" 2>/dev/null | tr -d '\r' || true)"
+            [[ "$service_status" == "Service $service: found" ]] || framework_ready=0
+        done
+        current_user="$(timeout 5s adb shell am get-current-user 2>/dev/null | tr -d '\r' || true)"
+        android_path="$(timeout 5s adb shell pm path android 2>/dev/null | tr -d '\r' || true)"
+        [[ "$current_user" =~ ^[0-9]+$ && "$android_path" == package:* ]] || framework_ready=0
+    fi
+    printf 'boot_after=%s boot_completed=%s framework_ready=%s\n' "$boot_after" "$boot_completed" "$framework_ready" \
+        >> "$report/reboot-safe-boot-poll.txt"
+    if [[ "$framework_ready" == 1 ]]; then
+        stable_samples=$((stable_samples + 1))
+        if (( stable_samples >= 2 )); then
+            # These are idempotent fixture setup operations, not recovery.
+            # Keep Shizuku stopped and the radios disabled throughout the test.
+            if timeout 10s adb shell input keyevent KEYCODE_WAKEUP &&
+                timeout 10s adb shell wm dismiss-keyguard &&
+                timeout 10s adb shell input keyevent KEYCODE_MENU &&
+                timeout 10s adb shell svc wifi disable &&
+                timeout 10s adb shell svc data disable; then
+                boot_ready=1
+                break
+            fi
+            stable_samples=0
+        fi
+    else
+        stable_samples=0
+    fi
+    sleep 2
+done
+printf 'boot_before=%s\nboot_after=%s\nboot_completed=%s\nframework_ready=%s\n' \
+    "$boot_before" "$boot_after" "$boot_completed" "$boot_ready" | tee "$report/reboot-safe-boot-readiness.txt"
+if [[ "$boot_ready" != 1 ]]; then
+    echo "Android framework did not become ready after actual reboot" >&2
+    exit 1
+fi
+test "$boot_completed" = 1
+test -n "$boot_after"
+test "$boot_before" != "$boot_after"
+# Android's normal am instrument force-stops its target package, killing an
+# accessibility service that Android just bound after boot. Observe the original
+# service process before instrumentation and attach without restarting it.
+# Do not start Hail, re-enable accessibility, or start Shizuku here.
+cold_pid=""
+for _ in {1..45}; do
+    timeout 8s adb shell dumpsys accessibility > "$report/reboot-safe-before-instrument-accessibility.txt" || true
+    cold_pid="$(timeout 5s adb shell pidof com.aistra.hail.debug 2>/dev/null | tr -d '\r' || true)"
+    if [[ "$cold_pid" =~ ^[0-9]+$ ]] &&
+        sed -n '/Bound services:/,/Enabled services:/p' "$report/reboot-safe-before-instrument-accessibility.txt" |
+            grep -Eq 'Bound services:[[:space:]]*\{[^}]'; then
+        break
+    fi
+    cold_pid=""
+    sleep 1
+done
+timeout 10s adb logcat -b main -b system -b crash -d > "$report/reboot-safe-before-instrument.log" || true
+if [[ ! "$cold_pid" =~ ^[0-9]+$ ]]; then
+    echo "Previously authorized accessibility service did not bind naturally after reboot" >&2
+    cat "$report/reboot-safe-before-instrument-accessibility.txt"
+    exit 1
+fi
+printf 'post_reboot_pid=%s\n' "$cold_pid" | tee "$report/reboot-safe-cold-process.txt"
+# No restart is essential: the test must see the same naturally boot-bound service.
+cold_rc=0
+run_release_suite "reboot-safe-cold-boot" 3m --no-restart \
+    -e class 'com.aistra.hail.app.RebootSafeColdBootTest#recoverAfterReboot' -e hailCiFixtures true \
+    -e hailColdBootPid "$cold_pid" || cold_rc=$?
+timeout 10s adb logcat -b main -b system -b crash -d > "$report/reboot-safe-after-instrument.log" || true
+[[ "$wifi_before" == 1 ]] && adb shell svc wifi enable || true
+[[ "$data_before" == 1 ]] && adb shell svc data enable || true
+adb shell "$shizuku_dir/lib/x86_64/libshizuku.so"
+test "$cold_rc" = 0
+echo "Verified emulator reboot, persistent freeze state, offline one-tap recovery and explicit force-stop recovery" | tee "$report/reboot-safe-cold-boot-proof.txt"
 
 bash .github/scripts/test-shortcut-staging.sh "$report"
 

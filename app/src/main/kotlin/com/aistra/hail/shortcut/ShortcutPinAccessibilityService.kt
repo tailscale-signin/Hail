@@ -16,6 +16,10 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import com.aistra.hail.R
+import com.aistra.hail.HailApp.Companion.app
+import com.aistra.hail.app.HailData
+import com.aistra.hail.app.RebootSafeFreeze
+import com.aistra.hail.utils.HPackages
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.DecisionTrace
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +50,21 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
     private var lastRootWindow: Int? = null
     private var subscribedLauncher: String? = null
     private var eventSubscriptionInitialized = false
+    private var subscribedRecoveryPackage: String? = null
+    private var recovery: RecoveryAttempt? = null
+    private var recoveryPolling: Job? = null
+
+    private data class RecoveryAttempt(
+        val spec: RebootRecoverySpec,
+        val expiresAt: Long,
+        val requestedAt: Long,
+        val previousWindow: Int?,
+        val trace: DecisionTrace? = DecisionLog.begin("reboot_safe_shortcut", "recover", pkg = spec.packageName),
+        var dialogWindow: Int? = null,
+        var sawMatchingRoot: Boolean = false,
+        var clicked: Boolean = false,
+        var sawTarget: Boolean = false
+    )
     private var homeActivities: Set<String> = emptySet()
     private var returnedHomeWindow: Int? = null
     private var trace: DecisionTrace? = null
@@ -57,11 +76,13 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         connected = true
+        activeService = this
         setEventSubscription(null)
         scope.launch {
             ShortcutBatchController.state.collect { state ->
                 // Keep the exact launcher subscription for the whole active batch. Switching it
                 // off between each pair of requests can lose the next pin activity's only event.
+                if (state.active && state.automatic) clearRebootRecovery()
                 setEventSubscription(state.launcherPackage.takeIf { state.active && state.automatic })
                 updateSubscription(ShortcutBatchController.currentAutomationRequest())
             }
@@ -69,6 +90,7 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event != null) handleRebootRecoveryEvent(event)
         val request = ShortcutBatchController.currentAutomationRequest() ?: return
         if (event == null || event.packageName?.toString() != request.launcherPackage) return
         updateSubscription(request)
@@ -89,17 +111,22 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        clearRebootRecovery()
         pauseIfActive(R.string.shortcut_pin_assistant_interrupted)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         connected = false
+        if (activeService === this) activeService = null
+        clearRebootRecovery()
         pauseIfActive(R.string.shortcut_pin_assistant_disconnected)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         connected = false
+        if (activeService === this) activeService = null
+        clearRebootRecovery()
         pauseIfActive(R.string.shortcut_pin_assistant_disconnected)
         scope.cancel()
         super.onDestroy()
@@ -133,17 +160,167 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
     }
 
     private fun setEventSubscription(launcherPackage: String?) {
-        if (eventSubscriptionInitialized && subscribedLauncher == launcherPackage) return
+        val recoveryPackage = recovery?.spec?.packageName
+        if (eventSubscriptionInitialized && subscribedLauncher == launcherPackage &&
+            subscribedRecoveryPackage == recoveryPackage) return
         subscribedLauncher = launcherPackage
+        subscribedRecoveryPackage = recoveryPackage
         eventSubscriptionInitialized = true
         serviceInfo = (serviceInfo ?: AccessibilityServiceInfo()).apply {
-            eventTypes = if (launcherPackage == null) 0 else
+            eventTypes = if (launcherPackage == null && recoveryPackage == null) 0 else
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-            packageNames = arrayOf(launcherPackage ?: packageName)
+            packageNames = if (recoveryPackage == null) arrayOf(launcherPackage ?: packageName)
+                else arrayOf("android", recoveryPackage, packageName)
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             // Do not coalesce a confirmation activity event with its first content update.
             notificationTimeout = 0
+        }
+    }
+
+    private fun armRebootRecovery(spec: RebootRecoverySpec) {
+        clearRebootRecovery()
+        if (!connected || ShortcutBatchController.state.value.let { it.active && it.automatic }) return
+        val now = SystemClock.uptimeMillis()
+        // Snapshot only window identity, never another app’s text or hierarchy.
+        @Suppress("DEPRECATION")
+        val previousWindow = rootInActiveWindow?.let { root ->
+            try { root.windowId } finally { root.recycle() }
+        }
+        val attempt = RecoveryAttempt(spec, SystemClock.elapsedRealtime() + RECOVERY_TIMEOUT_MS, now, previousWindow)
+        recovery = attempt
+        attempt.trace?.event("recovery_armed", spec.packageName)
+        setEventSubscription(subscribedLauncher)
+        recoveryPolling = scope.launch {
+            while (recovery === attempt) {
+                delay(POLL_INTERVAL_MS)
+                inspectRebootRecovery(attempt)
+            }
+        }
+    }
+
+    private fun clearRebootRecovery(reason: String = "cancelled_or_fallback") {
+        val attempt = recovery ?: return
+        attempt.trace?.event("recovery_finished", attempt.spec.packageName, "reason" to reason,
+            "nativeActionRequested" to attempt.clicked)
+        recovery = null
+        recoveryPolling?.cancel()
+        recoveryPolling = null
+        if (connected) setEventSubscription(subscribedLauncher)
+    }
+
+    private fun handleRebootRecoveryEvent(event: AccessibilityEvent) {
+        val attempt = recovery ?: return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.eventTime >= attempt.requestedAt) {
+            val source = event.packageName?.toString()
+            if (RebootRecoveryMatcher.freshCandidate(source, event.className?.toString(),
+                    event.windowId, attempt.previousWindow, event.eventTime, attempt.requestedAt)) {
+                if (attempt.dialogWindow == null) {
+                    attempt.dialogWindow = event.windowId
+                    attempt.trace?.event("native_candidate_window", attempt.spec.packageName,
+                        "eventClass" to event.className?.toString())
+                }
+                else if (attempt.dialogWindow != event.windowId) {
+                    clearRebootRecovery()
+                    return
+                }
+            } else if (source == attempt.spec.packageName) {
+                attempt.sawTarget = true
+            } else if (attempt.dialogWindow != null && source == "android" &&
+                event.windowId != attempt.dialogWindow && !attempt.clicked) {
+                clearRebootRecovery()
+                return
+            }
+        }
+        inspectRebootRecovery(attempt)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun inspectRebootRecovery(attempt: RecoveryAttempt) {
+        if (recovery !== attempt) return
+        val pkg = attempt.spec.packageName
+        if (SystemClock.elapsedRealtime() >= attempt.expiresAt ||
+            !HailData.rebootSafeFreezing ||
+            getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false ||
+            getSystemService(PowerManager::class.java)?.isInteractive != true) {
+            clearRebootRecovery()
+            return
+        }
+        val info = HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
+        if (info == null || !info.enabled || HPackages.isHidden(info)) {
+            clearRebootRecovery()
+            return
+        }
+        if (info.flags and android.content.pm.ApplicationInfo.FLAG_SUSPENDED == 0) {
+            // Android resumes the original intent. Do not launch a second activity.
+            if (attempt.sawTarget) {
+                app.recordLaunch(pkg)
+                clearRebootRecovery("verified_target_open")
+            }
+            return
+        }
+        if (pkg !in RebootSafeFreeze.tracked()) {
+            clearRebootRecovery("ownership_changed")
+            return
+        }
+        if (attempt.clicked) return
+        val windowId = attempt.dialogWindow ?: return
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            val root = rootInActiveWindow ?: return
+            nodes += root
+            if (root.packageName?.toString() != "android" || root.windowId != windowId) {
+                // Android can send the activity event before its root is attached. Retry only
+                // that exact window; once observed, a departure cancels the request.
+                if (attempt.sawMatchingRoot) clearRebootRecovery("dialog_departed")
+                return
+            }
+            attempt.sawMatchingRoot = true
+            if (Build.VERSION.SDK_INT >= 34 && root.isAccessibilityDataSensitive) {
+                clearRebootRecovery()
+                return
+            }
+            val titles = root.findAccessibilityNodeInfosByViewId(RebootRecoveryMatcher.TITLE_ID)
+            val messages = root.findAccessibilityNodeInfosByViewId(RebootRecoveryMatcher.MESSAGE_ID)
+            val buttons = root.findAccessibilityNodeInfosByViewId(RebootRecoveryMatcher.BUTTON_ID)
+            nodes.addAll(titles)
+            nodes.addAll(messages)
+            nodes.addAll(buttons)
+            if (titles.size != 1 || messages.size != 1 || buttons.size != 1) return
+            val title = titles.single()
+            val message = messages.single()
+            val button = buttons.single()
+            if (Build.VERSION.SDK_INT >= 34 &&
+                (title.isAccessibilityDataSensitive || message.isAccessibilityDataSensitive || button.isAccessibilityDataSensitive)) {
+                clearRebootRecovery()
+                return
+            }
+            if (!title.refresh() || !message.refresh() || !button.refresh() ||
+                title.windowId != windowId || title.packageName?.toString() != "android" || !title.isVisibleToUser ||
+                message.windowId != windowId || button.windowId != windowId ||
+                message.packageName?.toString() != "android" || button.packageName?.toString() != "android" ||
+                !message.isVisibleToUser ||
+                !RebootRecoveryMatcher.matches(attempt.spec, title.text?.toString(), message.text?.toString(),
+                    button.text?.toString(), button.isVisibleToUser, button.isEnabled, button.isClickable)) return
+            // Refresh the active window before acting; an old node must never click a new dialog.
+            val current = rootInActiveWindow ?: return
+            nodes += current
+            if (current.windowId != windowId || current.packageName?.toString() != "android" ||
+                (Build.VERSION.SDK_INT >= 34 && current.isAccessibilityDataSensitive) ||
+                !HailData.rebootSafeFreezing ||
+                !com.aistra.hail.privacy.HailPrivacySettings.mayOpenApp(app) ||
+                getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) {
+                clearRebootRecovery("active_window_or_policy_changed")
+                return
+            }
+            // Exactly one attempt; never click generic OK or retry an uncertain action.
+            attempt.clicked = true
+            attempt.trace?.event("native_unsuspend_requested", pkg)
+            if (!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) clearRebootRecovery("native_action_rejected")
+        } catch (_: RuntimeException) {
+            clearRebootRecovery()
+        } finally {
+            nodes.forEach { it.recycle() }
         }
     }
 
@@ -380,11 +557,26 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val RECOVERY_TIMEOUT_MS = 8_000L
         private const val POLL_INTERVAL_MS = 150L
         private const val DISMISS_SETTLE_MS = 350L
         private const val MATCH_TIMEOUT_MS = 15_000L
         private const val MAX_NODES = 256
         @Volatile private var connected = false
+        private var activeService: ShortcutPinAccessibilityService? = null
+
+        // Main-thread calls from the authenticated internal shortcut activity only.
+        internal fun hasPendingRebootRecovery(pkg: String): Boolean =
+            activeService?.recovery?.let { it.spec.packageName == pkg &&
+                SystemClock.elapsedRealtime() < it.expiresAt } == true
+
+        internal fun beginRebootRecovery(spec: RebootRecoverySpec) {
+            activeService?.armRebootRecovery(spec)
+        }
+
+        internal fun cancelRebootRecovery() {
+            activeService?.clearRebootRecovery()
+        }
         @Volatile private var diagnostic = "idle"
 
         fun isConnected(): Boolean = connected
@@ -397,6 +589,20 @@ class ShortcutPinAccessibilityService : AccessibilityService() {
                 val service = it.resolveInfo.serviceInfo
                 ComponentName(service.packageName, service.name) == component
             }
+        }
+
+        /**
+         * Read only the user's existing grant. The manager's enabled-services list contains
+         * bound services and can be temporarily empty while Android binds them after boot.
+         * This setting is only a reason to wait, never authority to click without a live service.
+         */
+        internal fun isAuthorizedInSettings(context: Context): Boolean = try {
+            val component = ComponentName(context, ShortcutPinAccessibilityService::class.java)
+            Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1 &&
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                    .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == component }
+        } catch (_: SecurityException) {
+            false
         }
 
         /** Opens the public Android settings page; the user alone grants or removes access. */

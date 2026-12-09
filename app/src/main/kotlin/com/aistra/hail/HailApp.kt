@@ -307,6 +307,38 @@ class HailApp : Application() {
         AppIconCache.trimMemory(level)
     }
 
+    private val nativeRecoveryObservers = mutableMapOf<String, Job>()
+
+    /** Recovery may finish after the transparent activity is destroyed. Observe only the
+     * requested package for a bounded interval; never start a backend or network connection. */
+    fun observeNativeRebootRecovery(pkg: String) {
+        if (nativeRecoveryObservers[pkg]?.isActive == true) return
+        nativeRecoveryObservers[pkg] = appScope.launch {
+            try {
+                repeat(60) {
+                    delay(250)
+                    val recovered = withContext(Dispatchers.IO) {
+                        val info = HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
+                        info != null && info.enabled && !HPackages.isHidden(info) &&
+                            info.flags and android.content.pm.ApplicationInfo.FLAG_SUSPENDED == 0
+                    }
+                    if (recovered && AppManager.confirmNativeRecovery(pkg)) {
+                        AppManager.backendChanged()
+                        scheduleFreezeFirewallReconcile(setOf(pkg))
+                        setAutoFreezeService()
+                        return@launch
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                HLog.e(error)
+            } finally {
+                nativeRecoveryObservers.remove(pkg)
+            }
+        }
+    }
+
     fun recordLaunch(pkg: String) {
         // Readback runs off the launch path. It never changes access or network policy.
         com.aistra.hail.firewall.privacy.FirewallPrivacy.onAppLaunched(this, pkg)

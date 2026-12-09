@@ -12,6 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,6 +45,8 @@ import com.aistra.hail.app.FreezeActionException
 import com.aistra.hail.app.FreezeResult
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
+import com.aistra.hail.shortcut.RebootRecoveryMatcher
+import com.aistra.hail.shortcut.ShortcutPinAccessibilityService
 import com.aistra.hail.ui.theme.AppTheme
 import com.aistra.hail.ui.FreezeFeedback
 import com.aistra.hail.utils.*
@@ -213,6 +217,10 @@ open class ApiActivity : FragmentActivity() {
         } ?: throw IllegalArgumentException("Tag must not be null")
 
     private suspend fun launchApp(pkg: String, tagName: String? = null) {
+        val trustedShortcut = this is InternalActionActivity && requestSource == HailApi.SHORTCUT
+        if (trustedShortcut && ShortcutPinAccessibilityService.hasPendingRebootRecovery(pkg)) return
+        if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
+            .onFailure { HLog.e(it) }
         val mode = HailData.workingMode
         val trace = DecisionLog.begin(requestSource, "launch", mode, pkg)
         val target = AppManager.prepareLaunch(pkg, mode, trace) {
@@ -224,14 +232,35 @@ open class ApiActivity : FragmentActivity() {
         } ?: return
         // The system may intercept a suspended app and the user may cancel its recovery dialog.
         val recoveryPending = withContext(Dispatchers.IO) { HPackages.isAppSuspended(pkg) }
+        if (trustedShortcut && recoveryPending && HailData.rebootSafeFreezing) {
+            // Immediately after a reboot Android may still be binding the user-enabled service.
+            // Never enable it programmatically, and never wait indefinitely.
+            if (!ShortcutPinAccessibilityService.isConnected() &&
+                ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
+                withTimeoutOrNull(3_000L) {
+                    while (!ShortcutPinAccessibilityService.isConnected() &&
+                        ShortcutPinAccessibilityService.isAuthorizedInSettings(this@ApiActivity)) delay(50)
+                }
+            }
+            if (ShortcutPinAccessibilityService.isConnected() &&
+                ShortcutPinAccessibilityService.isEnabled(this) &&
+                ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
+                val spec = withContext(Dispatchers.IO) { RebootRecoveryMatcher.prepare(pkg, mode) }
+                if (spec != null) runCatching { ShortcutPinAccessibilityService.beginRebootRecovery(spec) }
+                    .onFailure { HLog.e(it) }
+            }
+        }
         try {
             startActivity(target)
             trace?.event(if (recoveryPending) "native_recovery_requested" else "activity_started", pkg)
         } catch (e: RuntimeException) {
+            if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
+                .onFailure { HLog.e(it) }
             trace?.error("launch_failed", pkg, e)
             throw e
         }
         if (!recoveryPending) app.recordLaunch(pkg)
+        else app.observeNativeRebootRecovery(pkg)
     }
 
     private suspend fun setAppFrozen(pkg: String, frozen: Boolean): FreezeResult {

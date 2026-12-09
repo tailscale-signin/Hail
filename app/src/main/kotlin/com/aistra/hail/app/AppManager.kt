@@ -394,6 +394,20 @@ object AppManager {
         }
     }
 
+    /** A user-mediated Android recovery is verified under the same package mutation gate.
+     * Retain a suspension marker when its automatic firewall journal still needs reconciliation. */
+    internal suspend fun confirmNativeRecovery(pkg: String): Boolean =
+        mutations.withLock(PriorityMutationGate.Priority.LAUNCH, setOf(pkg)) {
+            withContext(Dispatchers.IO) {
+                val info = HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
+                if (info == null || !info.enabled || HPackages.isHidden(info) ||
+                    info.flags and ApplicationInfo.FLAG_SUSPENDED != 0) return@withContext false
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || pkg !in FreezeFirewall.tracked(app))
+                    RebootSafeFreeze.forget(setOf(pkg))
+                true
+            }
+        }
+
     /** Package broadcasts are scoped; resume/reconnect requests still verify every tracked rule. */
     suspend fun reconcileFreezeFirewall(packages: Set<String>? = null,
                                        includePending: Boolean = true): FreezeFirewallReconcileResult? {

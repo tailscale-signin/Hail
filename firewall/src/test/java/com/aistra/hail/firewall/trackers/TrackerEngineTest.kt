@@ -3,6 +3,7 @@ package com.aistra.hail.firewall.trackers
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.nio.file.Files
 
 class TrackerEngineTest {
     private val tracker = Tracker(1, "Example", listOf("Analytics", "Advertisement"), "", listOf("com.example.sdk"))
@@ -120,6 +121,25 @@ class TrackerEngineTest {
         assertNull(ByteArrayInputStream(ByteArray(65)).readBytesBounded(64))
         assertEquals(64, ByteArrayInputStream(ByteArray(64)).readBytesBounded(64)?.size)
         assertEquals(0, ByteArrayInputStream(ByteArray(0)).readBytesBounded(0)?.size)
+    }
+
+    @Test fun `bounded file-backed DEX preserves matches and rejects oversized input`() {
+        val directory = Files.createTempDirectory("tracker-dex-test").toFile()
+        try {
+            val bytes = dex(listOf("Lcom/example/sdk/Present;"))
+            val index = TrackerSignatureIndex(listOf(tracker))
+            val expected = linkedMapOf<Int, MutableSet<String>>()
+            val actual = linkedMapOf<Int, MutableSet<String>>()
+            val outcome = DexTrackerReader.scan(bytes, index, expected)
+            assertEquals(outcome, ByteArrayInputStream(bytes).withBoundedDexBuffer(directory, bytes.size) {
+                DexTrackerReader.scan(it, index, actual)
+            })
+            assertEquals(expected, actual)
+            assertNull(ByteArrayInputStream(bytes).withBoundedDexBuffer(directory, bytes.size - 1) {
+                error("Oversized input must never reach the parser")
+            })
+            assertTrue(directory.list().orEmpty().isEmpty())
+        } finally { directory.deleteRecursively() }
     }
 
     @Test fun `cache invalidates user version install database paths and APK content`() {

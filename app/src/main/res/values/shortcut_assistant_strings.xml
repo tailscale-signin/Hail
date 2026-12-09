@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="shortcut_pin_assistant_name">Hail shortcut assistant</string>
-    <string name="shortcut_pin_assistant_summary">Approve individual Home screen icons during a batch you start</string>
-    <string name="shortcut_pin_assistant_description">After you start an app shortcut batch in Hail, this optional service reads your launcher’s Add to Home screen confirmation and taps its Add button for each selected app. It acts only while that batch is active and stops if it cannot identify the confirmation. It does not read other apps, collect or transmit screen contents, or grant permissions. You can stop the batch at any time or disable this service here. Some launchers require manual confirmation.</string>
+    <string name="shortcut_pin_assistant_summary">Approve shortcut creation and supported reboot-safe app recovery</string>
+    <string name="shortcut_pin_assistant_description">This optional service approves Add to Home screen confirmations during a shortcut batch you start. With Reboot-safe freezing enabled, a tap on an existing Hail shortcut can also approve Android’s matching native unsuspend action for that app while Shizuku is offline. It acts only during these explicit requests and stops if it cannot identify the confirmation. It does not read other app content, collect or transmit screen contents, or grant permissions. Disable the service here to use manual confirmation instead.</string>
     <string name="shortcut_pin_assistant_disconnected">Shortcut assistant disconnected. Enable it in Accessibility settings, then resume the batch.</string>
     <string name="shortcut_pin_assistant_interrupted">Shortcut assistant interrupted. Resume the batch when you are ready.</string>
     <string name="shortcut_pin_assistant_locked">Batch paused because the screen locked. Unlock your device, then resume.</string>

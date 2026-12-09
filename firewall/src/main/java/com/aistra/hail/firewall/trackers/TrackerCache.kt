@@ -4,6 +4,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 
 internal data class ApkFingerprint(
     val path: String,
@@ -157,5 +161,37 @@ internal fun InputStream.readBytesBounded(maxBytes: Int, checkCancelled: () -> U
         total += count
         if (total > maxBytes) return null
         output.write(buffer, 0, count)
+    }
+}
+
+/** Inflate DEX into an app-private, bounded temporary file rather than allocating a
+ * full DEX and a second copy on the managed heap (16 MiB on some API 29 devices).
+ * A failed or oversized entry is incomplete; it never becomes a clean scan.
+ * The buffer is scoped to the reader; the file is removed even on cancellation. */
+internal fun <T> InputStream.withBoundedDexBuffer(
+    cacheDir: File, maxBytes: Int, checkCancelled: () -> Unit = {}, readDex: (ByteBuffer) -> T,
+): T? {
+    require(maxBytes >= 0)
+    val temp = File.createTempFile("tracker-dex-", ".tmp", cacheDir)
+    try {
+        RandomAccessFile(temp, "rw").use { file ->
+            val chunk = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                checkCancelled()
+                val count = read(chunk, 0, minOf(chunk.size, maxBytes - total + 1))
+                if (count < 0) break
+                if (count == 0) continue
+                if (count > maxBytes - total) return null
+                file.write(chunk, 0, count)
+                total += count
+            }
+            checkCancelled()
+            val bytes = if (total == 0) ByteBuffer.allocate(0)
+                else file.channel.map(FileChannel.MapMode.READ_ONLY, 0, total.toLong())
+            return readDex(bytes)
+        }
+    } finally {
+        temp.delete()
     }
 }
