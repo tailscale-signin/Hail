@@ -1,0 +1,1 @@
+Hail v1.13.31 offline release publication. Only public CMS and APK v2 signatures are included. The original private key and password are never uploaded. Verify exact main CI, APK, previous public signer, and downloaded release before reporting success.
