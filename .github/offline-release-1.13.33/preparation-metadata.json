@@ -1,0 +1,29 @@
+{
+  "api_proof_sha256": {
+    "artifact.json": "2b766423bda002085f5da2430899b8e9cc97c1c332314af088067857604aaf0b",
+    "jobs.json": "47faccd3253a13e8953d6a9ae27de5ac87ea225de5c2ddf907b981365fcdd60c",
+    "main.json": "b2969c13b759ba5a753adddfb7891e9bb00c5dc88c57e2ad2093c1ef85e871f9",
+    "run.json": "0cb5bba3c3dd6fdb9dfc63ecca3b77261f94eed01b3aa696cbf81724f6a6ab11"
+  },
+  "artifact": 16594175072,
+  "checksum_sha256": "fb47d988af6ff126e63e4e05347f688c73fd5c7fd67fc6b411c45a476c0f80b7",
+  "previous_apk_sha256": "4a330b0379dc63f96b3e882a4dbbb558143f3096a180a360c352f4cdf92ce67d",
+  "previous_version": "1.13.32",
+  "proof_captured_at": "2026-12-12T03:19:13Z",
+  "repository": "tailscale-signin/Hail",
+  "run": 48920392072,
+  "run_attempt": 1,
+  "signed_sha256": "5b8625adeefd71f26e295d37c0d7c603cda619b07dda63844d8e9e65430778d1",
+  "signed_size": 11174744,
+  "signer_sha256": "7a540f2191e3ab467986e728bb280323a1e549ec55f163dd6b81259572fc310e",
+  "source_sha": "5a52389e7a255612fd5bd7074ed6ce1119e36703",
+  "unsigned_sha256": "f36ce4ce390cf97a0dbc97e91b844525b0dbd9f5f5e04996899abd448049bca6",
+  "verified_alignment_page_kib": 16,
+  "verified_at": "2026-12-12T03:19:38.067775+00:00",
+  "verified_original_payload_and_offsets": true,
+  "verified_v1": true,
+  "verified_v2": true,
+  "version": "1.13.33",
+  "version_code": 70,
+  "zip_sha256": "a12bfc90ea235509cc53c13eb00924a39cd5b2955a6e10625dbc89538e7dcac8"
+}
