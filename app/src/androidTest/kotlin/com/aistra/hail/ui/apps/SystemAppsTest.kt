@@ -592,24 +592,37 @@ class SystemAppsTest {
                 device.pressBack()
 
                 runBlocking {
-                    // Exercise both direct lookup and the large-selection inventory path.
-                    for (selection in listOf(listOf(pkg), listOf(pkg) + unknown)) {
-                        for (disable in listOf(true, false)) {
-                            val result = AppManager.changeFrozen(selection, disable, mode = HailData.MODE_SHIZUKU_DISABLE)
-                            assertEquals(AppManager.resultMessage(result, disable), setOf(pkg), result.changed)
-                            assertEquals(selection.toSet() - pkg, result.missing)
-                            assertTrue(result.notInstalled.isEmpty())
-                            assertTrue(result.failed.isEmpty())
-                            assertEquals(setOf(pkg), result.retainedSettings)
-                            assertEquals(if (disable) PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
-                                else PackageManager.COMPONENT_ENABLED_STATE_ENABLED, service.setting(pkg))
-                            assertFalse("An override change must preserve installed=false", listed())
-                            val repeated = AppManager.changeFrozen(listOf(pkg), disable, mode = HailData.MODE_SHIZUKU_DISABLE)
-                            assertEquals(setOf(pkg), repeated.unchanged)
-                            assertTrue(repeated.changed.isEmpty())
-                            assertTrue(repeated.failed.isEmpty())
-                            assertEquals(setOf(pkg), repeated.retainedSettings)
-                        }
+                    // Explicit per-app controls may store a retained override in either direction.
+                    for (disable in listOf(true, false)) {
+                        val result = AppManager.changeFrozen(listOf(pkg), disable, mode = HailData.MODE_SHIZUKU_DISABLE)
+                        assertEquals(AppManager.resultMessage(result, disable), setOf(pkg), result.changed)
+                        assertTrue(result.missing.isEmpty())
+                        assertTrue(result.notInstalled.isEmpty())
+                        assertTrue(result.failed.isEmpty())
+                        assertEquals(setOf(pkg), result.retainedSettings)
+                        val expectedSetting = if (disable) PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                            else PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                        assertEquals(expectedSetting, service.setting(pkg))
+                        assertFalse("An override change must preserve installed=false", listed())
+                        val repeated = AppManager.changeFrozen(listOf(pkg), disable, mode = HailData.MODE_SHIZUKU_DISABLE)
+                        assertEquals(setOf(pkg), repeated.unchanged)
+                        assertTrue(repeated.changed.isEmpty())
+                        assertTrue(repeated.failed.isEmpty())
+                        assertEquals(setOf(pkg), repeated.retainedSettings)
+
+                        // The same retained record in an ordinary large selection is inactive,
+                        // not a request to edit its stored override. Try the opposite operation
+                        // so an accidental write would visibly change the verified setting.
+                        val bulk = AppManager.changeFrozen(listOf(pkg) + unknown, !disable,
+                            mode = HailData.MODE_SHIZUKU_DISABLE)
+                        assertEquals(setOf(pkg), bulk.notInstalled)
+                        assertEquals(unknown.toSet(), bulk.missing)
+                        assertTrue(bulk.changed.isEmpty())
+                        assertTrue(bulk.unchanged.isEmpty())
+                        assertTrue(bulk.failed.isEmpty())
+                        assertTrue(bulk.retainedSettings.isEmpty())
+                        assertEquals("Bulk actions must not edit a retained override", expectedSetting, service.setting(pkg))
+                        assertFalse("Bulk actions must not reinstall the retained package", listed())
                     }
                     val absent = AppManager.changeFrozen(listOf(unknown.first()), true, mode = HailData.MODE_SHIZUKU_DISABLE)
                     assertEquals(setOf(unknown.first()), absent.missing)

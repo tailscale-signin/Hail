@@ -65,12 +65,14 @@ pathlib.Path(path).write_text(json.dumps({
 }, indent=2) + '\n')
 PY
 "${engine_adb[@]}" shell dumpsys package com.aistra.hail.debug > "$engine_report/debug-package.txt"
-echo "Running eight UID policy acceptance cases on the selected device."
+echo "Running ten UID policy acceptance cases on the selected device."
 echo "Shared-chain fault injection is CI-only and will be recorded as not run."
 echo "The debug app and two fixture packages are modified temporarily; keep the device unlocked."
 echo "Allow Shizuku access for Hail Debug if Android displays its permission dialog."
 engine_class=com.aistra.hail.utils.FirewallNetworkTest
 engine_cases="$engine_class#partialActivationPreservesSelectionAndPendingRequests"
+engine_cases+=",$engine_class#confirmedAbsentTargetIsSkippedWithoutClaimingProtectionOrLosingSelection"
+engine_cases+=",$engine_class#confirmedAbsentSelectionCannotReportProtectionWithoutInstalledTargets"
 engine_cases+=",$engine_class#reconciliationCompletesPendingChangesAndPreservesOtherRules"
 engine_cases+=",$engine_class#foregroundWatcherRestartsAfterItsStreamStops"
 engine_cases+=",$engine_class#profileTileCanEnableWithoutLettingAutomationUndoStop"

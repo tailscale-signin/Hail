@@ -178,33 +178,40 @@ class FirewallNetworkTest {
         }
     }
 
-    @Test fun partialActivationPreservesSelectionAndPendingRequests() = runBlocking {
+    @Test fun confirmedAbsentTargetIsSkippedWithoutClaimingProtectionOrLosingSelection() = runBlocking {
         fixtureSession {
             val missing = "com.aistra.hail.testfixture.missing"
+            val helper = requireNotNull(ShizukuUserServiceManager.obtain(context))
+            assertEquals("The real privileged lookup must affirm exact-user absence",
+                "Error: PACKAGE_NOT_INSTALLED [PACKAGE_NOT_INSTALLED]",
+                helper.resolvePackageUid(HPackages.myUserId, missing))
             val selected = setOf(target, missing)
             prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, selected).commit()
             val receipt = FirewallUtils.toggleResult(context, prefs, true)
             assertTrue("The installed app is actually denied", PerUidFirewall.readRule(context, targetUid, 9) == 2)
-            assertTrue("An unresolved package cannot be reported as fully protected", receipt.errors.isNotEmpty())
-            assertEquals("Failure preserves the complete user selection", selected,
+            assertTrue(receipt.diagnosticSummary(), receipt.success && receipt.errors.isEmpty())
+            assertEquals("Confirmed absence is explicit in the operation receipt", setOf(missing), receipt.skippedNotInstalled)
+            assertEquals("Keep the complete user selection for a later reinstall", selected,
                 prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
-            assertEquals(selected, ManualFirewallState.requestedKeys(prefs))
+            assertEquals("Only installed eligible targets remain active requests", setOf(target), ManualFirewallState.requestedKeys(prefs))
             assertTrue(ManualFirewallState.intent(prefs))
-            assertEquals(setOf(missing), ManualFirewallState.pendingBlocks(prefs))
+            assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
             assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
+            assertFalse("An absent unowned app must not keep retry debt", missing in ManualFirewallState.retryableKeys(prefs))
             assertEquals(setOf(target), ManualFirewallState.verifiedKeys(prefs))
-            assertEquals(FirewallProtectionState.PARTIAL, ManualFirewallState.protection(prefs))
-            assertFalse("Unverified intent never becomes a Home protection badge", missing in FreezeFirewall.activeKeys(context))
-            assertEquals(2, receipt.requestedCount)
+            assertEquals(FirewallProtectionState.PROTECTED, ManualFirewallState.protection(prefs))
+            assertFalse("Skipped absence never becomes a Home protection badge", missing in FreezeFirewall.activeKeys(context))
+            assertEquals(1, receipt.requestedCount)
             assertEquals(1, receipt.verifiedCount)
-            assertEquals(1, receipt.pendingCount)
-            assertEquals(FirewallProtectionState.PARTIAL, receipt.protection)
+            assertEquals(0, receipt.pendingCount)
+            assertEquals(FirewallProtectionState.PROTECTED, receipt.protection)
             assertTrue(receipt.diagnosticSummary().startsWith("Hail firewall diagnostic v2\n"))
+            assertTrue(receipt.diagnosticSummary().contains("Absent unowned app targets skipped: 1"))
             assertFalse("The summary exposes counts rather than package identities", receipt.diagnosticSummary().contains(missing))
 
-            // An independent automatic rule keeps the chain active. Stopping the partial
-            // manual request must cancel the never-applied missing target, while restoring
-            // the journaled manual rule and preserving the automatic owner's live deny.
+            // An independent automatic rule keeps the chain active. Stopping the
+            // remaining manual request restores its journaled rule, preserves the
+            // automatic owner's live deny and never revives the retired absent request.
             AppManager.changeFrozen(listOf(control), true, mode = HailData.MODE_SHIZUKU_DISABLE)
             try {
                 assertTrue(control in FreezeFirewall.owners(context))
@@ -214,12 +221,97 @@ class FirewallNetworkTest {
                 assertFalse(ManualFirewallState.intent(prefs))
                 assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
                 assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
+                assertTrue(ManualFirewallState.requestedKeys(prefs).isEmpty())
                 assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
                 assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
                 assertTrue(control in FreezeFirewall.owners(context))
             } finally {
                 AppManager.changeFrozen(listOf(control), false, mode = HailData.MODE_SHIZUKU_DISABLE)
                 FreezeFirewall.disableExplicitly(context, control)
+            }
+        }
+    }
+
+    @Test fun confirmedAbsentSelectionCannotReportProtectionWithoutInstalledTargets() = runBlocking {
+        fixtureSession {
+            val missing = "com.aistra.hail.testfixture.missing"
+            val helper = requireNotNull(ShizukuUserServiceManager.obtain(context))
+            assertEquals("Error: PACKAGE_NOT_INSTALLED [PACKAGE_NOT_INSTALLED]",
+                helper.resolvePackageUid(HPackages.myUserId, missing))
+            prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(missing)).commit()
+            val receipt = FirewallUtils.toggleResult(context, prefs, true)
+            assertFalse("Skipping every target must not manufacture protected state", receipt.success)
+            assertTrue(receipt.diagnosticSummary(), receipt.errors.values.any { "[NO_TARGETS]" in it })
+            assertEquals(setOf(missing), receipt.skippedNotInstalled)
+            assertEquals(setOf(missing), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+            assertTrue(ManualFirewallState.requestedKeys(prefs).isEmpty())
+            assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+            assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+            assertTrue(ManualFirewallState.retryableKeys(prefs).isEmpty())
+            assertEquals(0, receipt.requestedCount)
+            assertEquals(0, receipt.verifiedCount)
+            assertEquals(0, receipt.pendingCount)
+            assertEquals(FirewallProtectionState.FAILED, receipt.protection)
+            assertEquals(FirewallProtectionState.FAILED, ManualFirewallState.protection(prefs))
+            assertFalse(FirewallUtils.loadFirewallEnabled(prefs))
+            assertFalse(missing in FreezeFirewall.activeKeys(context))
+            assertEquals(0, PerUidFirewall.readRule(context, targetUid, 9))
+            assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+        }
+    }
+
+    @Test fun partialActivationPreservesSelectionAndPendingRequests() = runBlocking {
+        fixtureSession {
+            prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target)).commit()
+            val enabled = FirewallUtils.toggleResult(context, prefs, true)
+            assertTrue(enabled.diagnosticSummary(), enabled.success && enabled.errors.isEmpty())
+            val helper = requireNotNull(ShizukuUserServiceManager.obtain(context))
+            assertEquals("The additional target really is installed", controlUid,
+                requireNotNull(PerUidFirewall.resolveUidChecked(context, control)))
+            val selected = setOf(target, control)
+            try {
+                // Exercise a real unavailable backend, not a fabricated absence reply.
+                // The existing authorized helper supplies independent read-only kernel
+                // observations while the configured LADB backend is disconnected.
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.LADB.name).commit()
+                assertFalse(FirewallUtils.checkBackendReady(context, false))
+                val receipt = FirewallUtils.deltaResult(context, prefs, listOf(control), block = true, syncSelection = true)
+                assertFalse("An unavailable target cannot be reported as fully protected", receipt.success)
+                assertTrue(receipt.diagnosticSummary(), receipt.errors.values.any { "[BACKEND_NOT_READY]" in it })
+                assertTrue("Backend failure is not evidence of uninstall", receipt.skippedNotInstalled.isEmpty())
+                assertEquals(selected, prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
+                assertEquals(selected, ManualFirewallState.requestedKeys(prefs))
+                assertTrue(ManualFirewallState.intent(prefs))
+                assertEquals(setOf(control), ManualFirewallState.pendingBlocks(prefs))
+                assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
+                assertTrue("Transient failure retains bounded-retry eligibility", control in ManualFirewallState.retryableKeys(prefs))
+                assertEquals(setOf(target), ManualFirewallState.verifiedKeys(prefs))
+                assertEquals(FirewallProtectionState.PARTIAL, ManualFirewallState.protection(prefs))
+                assertFalse("Unverified intent never becomes a Home protection badge", control in FreezeFirewall.activeKeys(context))
+                assertEquals(2, receipt.requestedCount)
+                assertEquals(1, receipt.verifiedCount)
+                assertEquals(1, receipt.pendingCount)
+                assertEquals(FirewallProtectionState.PARTIAL, receipt.protection)
+                assertEquals("The previously verified live deny is preserved", "2", helper.getUidFirewallRule(9, targetUid))
+                assertEquals("An unavailable request must not claim an unapplied deny", "0", helper.getUidFirewallRule(9, controlUid))
+
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
+                assertTrue(FirewallUtils.checkBackendReady(context, false))
+                val recovered = FirewallUtils.reconcileResult(context, prefs)
+                assertTrue(recovered.diagnosticSummary(), recovered.success && recovered.errors.isEmpty())
+                assertTrue(recovered.skippedNotInstalled.isEmpty())
+                assertEquals(selected, ManualFirewallState.requestedKeys(prefs))
+                assertEquals(selected, ManualFirewallState.verifiedKeys(prefs))
+                assertFalse(ManualFirewallState.hasPending(prefs))
+                assertFalse(control in ManualFirewallState.retryableKeys(prefs))
+                assertEquals(FirewallProtectionState.PROTECTED, ManualFirewallState.protection(prefs))
+                assertEquals(2, recovered.requestedCount)
+                assertEquals(2, recovered.verifiedCount)
+                assertEquals(0, recovered.pendingCount)
+                assertEquals(2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(2, PerUidFirewall.readRule(context, controlUid, 9))
+            } finally {
+                prefs.edit().putString(FirewallSettings.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
             }
         }
     }

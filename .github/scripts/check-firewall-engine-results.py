@@ -9,6 +9,8 @@ import xml.etree.ElementTree as ET
 CLASS = "com.aistra.hail.utils.FirewallNetworkTest"
 EXPECTED = (
     "partialActivationPreservesSelectionAndPendingRequests",
+    "confirmedAbsentTargetIsSkippedWithoutClaimingProtectionOrLosingSelection",
+    "confirmedAbsentSelectionCannotReportProtectionWithoutInstalledTargets",
     "reconciliationCompletesPendingChangesAndPreservesOtherRules",
     "foregroundWatcherRestartsAfterItsStreamStops",
     "profileTileCanEnableWithoutLettingAutomationUndoStop",
@@ -61,7 +63,7 @@ def check(log: Path, report: Path, suite: str = "ci") -> bool:
         "unexpectedCases": [{"class": CLASS, "method": CI_ONLY, "statuses": excluded_records}]
             if excluded_records else [],
         "scope": "Live UID policy, persisted requests, incremental recovery, automatic ownership, "
-                 "drift invalidation, unknown package state, foreground verification and watcher stream restart"
+                 "drift invalidation, confirmed absence, unavailable requests, unknown package state, foreground verification and watcher stream restart"
                  + ("; shared-chain fault injection is CI-only" if suite == "physical-device" else "; shared-chain repair"),
         "physicalNetworkTrafficValidated": False,
         "shizukuServerDeathValidated": False,
