@@ -119,6 +119,21 @@ object ManualFirewallState {
         }
     }
 
+    /** Caller proves exact-user absence and no journaled ownership. Preserve selection
+     * for a reinstall, but never count an absent package as a verified network block.
+     */
+    internal fun retireAbsentRequests(prefs: SharedPreferences, absent: Set<String>) {
+        if (absent.isEmpty()) return
+        val current = policy(prefs)
+        val next = current.copy(requested = current.requested - absent, verified = current.verified - absent,
+            pendingBlocks = current.pendingBlocks - absent, pendingAllows = current.pendingAllows - absent)
+        check(writeFailures(write(prefs, next)
+            .putStringSet(KEY_PENDING_SCOPES, pendingScopes(prefs) - absent)
+            .putStringSet(KEY_RETRYABLE, retryableKeys(prefs) - absent)
+            .putStringSet(KEY_IN_FLIGHT, keys(prefs, KEY_IN_FLIGHT) - absent),
+            failures(prefs).complete(absent)).commit()) { "Could not retire absent app requests [POLICY_STORE_FAILED]" }
+    }
+
     /** A failed live observation invalidates evidence without acquiring or releasing a rule. */
     fun invalidateVerification(prefs: SharedPreferences, targets: Set<String>) {
         if (targets.isEmpty()) return
@@ -222,7 +237,13 @@ object ManualFirewallState {
             if (FirewallRetryPolicy.mayRetry(failures)) next.add(key) else next.remove(key)
             if (key !in evidence) evidence[key] = failures.joinToString(" ")
         }
-        val retained = failures(prefs).record(evidence, fullyResolved && errors.isEmpty() && !hasPending(prefs))
+        val previous = failures(prefs)
+        // A newly present verified request resolves only an exact, obsolete
+        // no-target failure. Unrelated and legacy failure evidence stays intact.
+        val requested = requestedKeys(prefs)
+        val withTargets = if (verifiedKeys(prefs).any { it in requested } &&
+            previous.failures["_firewall"] == setOf("NO_TARGETS")) previous.complete(setOf("_firewall")) else previous
+        val retained = withTargets.record(evidence, fullyResolved && errors.isEmpty() && !hasPending(prefs))
         check(writeFailures(prefs.edit().putStringSet(KEY_RETRYABLE, next)
             .remove(KEY_IN_FLIGHT).remove(KEY_CHAIN_IN_FLIGHT), retained).commit()) {
             "Could not persist firewall retry state [POLICY_STORE_FAILED]"

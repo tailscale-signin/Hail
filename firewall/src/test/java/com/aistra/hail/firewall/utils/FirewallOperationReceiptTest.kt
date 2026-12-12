@@ -128,4 +128,16 @@ class FirewallOperationReceiptTest {
         assertFalse(value.contains("PRIVATE_TOKEN"))
         assertFalse(value.contains("private.package"))
     }
+
+    @Test fun watcherReceiptSeparatesQuietObservationFromFallbackHealthWithoutIdentifiers() {
+        val value = receipt().copy(watcherActive = true, watcherRestarts = 36, watcherSampleAgeMs = 6849,
+            watcherObservationOnly = true, watcherStatus = "EVENT_OBSERVER_IDLE",
+            skippedNotInstalled = setOf("private.removed.app")).diagnosticSummary()
+        assertTrue(value.contains("Foreground watcher observation only: true"))
+        assertTrue(value.contains("Foreground watcher health: EVENT_OBSERVER_IDLE"))
+        assertTrue(value.contains("CURRENT_PROCESS_START_ATTEMPTS_AFTER_FIRST"))
+        assertTrue(value.contains("Absent unowned app targets skipped: 1"))
+        assertFalse(value.contains("private.removed.app"))
+        assertFalse(receipt().copy(watcherStatus = "private.foreground.app").diagnosticSummary().contains("private.foreground.app"))
+    }
 }

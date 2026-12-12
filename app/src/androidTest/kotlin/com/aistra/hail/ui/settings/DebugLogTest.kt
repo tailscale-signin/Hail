@@ -47,6 +47,9 @@ class DebugLogTest {
             assertTrue((missing to "No installed package for this Android user") in skipped)
             assertTrue((missing to "Duplicate in the same request") in skipped)
             assertTrue((ctx.packageName to "Hail cannot freeze itself") in skipped)
+            val completed = requireNotNull(DecisionLog.begin("retained_summary_test", "freeze"))
+            completed.complete("FAILED", "failed" to 171, "changed" to 0)
+            completed.complete("SUCCESS", "changed" to 171) // A duplicate completion cannot replace the first result.
             val trace = requireNotNull(DecisionLog.begin("test", "retention_test"))
             val padding = "sample ".repeat(80)
             repeat(4) { batch ->
@@ -72,8 +75,19 @@ class DebugLogTest {
             val firewall = header.getJSONObject("firewall")
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                 assertTrue("Ordinary debug exports include firewall evidence", firewall.getBoolean("available"))
-                assertEquals("SAVED_STATE", firewall.getString("snapshotKind"))
-                assertFalse("Export must not claim to probe the network", firewall.getBoolean("freshNetworkVerification"))
+                val current = firewall.getJSONObject("currentNetworkVerification")
+                assertTrue("Explicit verification must remain read-only", current.getBoolean("readOnly"))
+                assertFalse("UID rule readback is not a packet connectivity test", current.getBoolean("packetConnectivityTest"))
+                assertFalse("UID rule readback does not verify package identity", current.getBoolean("appIdentityVerified"))
+                val observed = current.getString("status") == "COMPLETED"
+                assertEquals(observed, firewall.getBoolean("freshNetworkVerification"))
+                assertEquals(if (observed) "SAVED_STATE_WITH_EXPLICIT_READBACK" else "SAVED_STATE",
+                    firewall.getString("snapshotKind"))
+                if (observed) {
+                    assertTrue(current.getBoolean("currentBoot"))
+                    assertEquals(current.getInt("checkedUidRules"),
+                        current.getInt("verifiedUidRules") + current.getInt("unverifiedUidRules"))
+                }
                 assertTrue(firewall.has("manual") && firewall.has("automatic") && firewall.has("watcher"))
                 assertFalse("The firewall snapshot must not include a package inventory", firewall.toString().contains(missing))
             } else assertEquals("UNSUPPORTED_ANDROID", firewall.getString("reason"))
@@ -83,9 +97,22 @@ class DebugLogTest {
             assertTrue(writer.getInt("peakPendingEvents") <= writer.getInt("eventLimit"))
             assertTrue(writer.getInt("peakPendingPayloadBytes") <= writer.getInt("payloadLimitBytes"))
             assertTrue(writer.getLong("flushes") > 0)
-            val files = requireNotNull(dir.listFiles())
+            val files = requireNotNull(dir.listFiles()).filter { it.extension == "jsonl" }
             assertEquals(2, files.size)
             assertTrue(files.sumOf { it.length() } <= header.getLong("retentionBytes"))
+            val retention = header.getJSONObject("detailRetention")
+            assertTrue(retention.getBoolean("truncated"))
+            assertTrue(retention.getBoolean("olderSegmentsDiscarded"))
+            assertEquals(lines.size - 1, retention.getInt("retainedEvents"))
+            val summaries = header.getJSONObject("completedOperations")
+            val summaryFiles = File(dir, "operation-summaries").listFiles().orEmpty().filter { it.extension == "jsonl" }
+            assertTrue(summaryFiles.sumOf { it.length() } <= summaries.getLong("retentionBytes"))
+            val summaryRows = summaries.getJSONArray("records")
+            val retained = (0 until summaryRows.length()).map(summaryRows::getJSONObject)
+                .filter { it.getString("source") == "retained_summary_test" }
+            assertEquals(1, retained.size)
+            assertEquals("FAILED", retained.single().getString("status"))
+            assertEquals(171, retained.single().getInt("failed"))
             val events = lines.drop(1).map(::JSONObject)
             val seq = events.map { it.getLong("seq") }
             assertEquals(seq.sorted().distinct(), seq)
@@ -97,6 +124,9 @@ class DebugLogTest {
             DecisionLog.export(uri)
             val cleared = requireNotNull(ctx.contentResolver.openInputStream(uri)).bufferedReader().use { it.readLines() }
             assertEquals(1, cleared.size) // The export header contains no events.
+            val clearedHeader = JSONObject(cleared.single())
+            assertEquals(0, clearedHeader.getJSONObject("completedOperations").getInt("retained"))
+            assertFalse(clearedHeader.getJSONObject("detailRetention").getBoolean("truncated"))
         } finally {
             DecisionLog.setEnabled(false)
             ctx.contentResolver.delete(uri, null, null)

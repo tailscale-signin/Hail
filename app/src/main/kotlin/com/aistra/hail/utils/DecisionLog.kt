@@ -13,6 +13,7 @@ import com.aistra.hail.shortcut.ShortcutPinAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -23,6 +24,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class DecisionTrace internal constructor(internal val session: String, source: String, action: String, mode: String) {
     internal val source = source.take(80)
@@ -30,6 +32,7 @@ class DecisionTrace internal constructor(internal val session: String, source: S
     internal val mode = mode.take(80)
     internal val id = UUID.randomUUID().toString()
     internal val started = SystemClock.elapsedRealtime()
+    private val completed = AtomicBoolean()
 
     fun event(step: String, pkg: String? = null, vararg fields: Pair<String, Any?>) =
         DecisionLog.record(this, step, pkg, fields)
@@ -40,12 +43,25 @@ class DecisionTrace internal constructor(internal val session: String, source: S
     }
 
     fun skipped(pkg: String?, reason: String) = event("skipped", pkg, "reason" to reason)
+
+    /** One aggregate result per user action; backend group returns must not call this. */
+    fun complete(status: String, vararg fields: Pair<String, Any?>) {
+        if (completed.compareAndSet(false, true)) {
+            try {
+                DecisionLog.record(this, "operation_complete", null, arrayOf("status" to status, *fields),
+                    retainSummary = true)
+            } catch (_: Exception) {
+                // Diagnostic admission/serialization must never change the completed Android action.
+            }
+        }
+    }
 }
 
 /** Only Hail's own package decisions enter this log. A single queue orders writes, rotation and snapshots. */
 object DecisionLog {
     const val PREF = "debug_decision_logging"
     private const val SEGMENT_BYTES = 2 * 1024 * 1024L
+    private const val SUMMARY_SEGMENT_BYTES = 64 * 1024L
     private val preferences by lazy { PreferenceManager.getDefaultSharedPreferences(app) }
     @Volatile var enabled = preferences.getBoolean(PREF, false)
         private set
@@ -54,7 +70,12 @@ object DecisionLog {
     private val worker by lazy { Executors.newSingleThreadExecutor { task -> Thread(task, "Hail decision log") } }
     private val dispatcher by lazy { worker.asCoroutineDispatcher() }
     private val files by lazy { DecisionLogFiles(File(app.noBackupFilesDir, "decision-log"), SEGMENT_BYTES) }
-    private val queue = DecisionLogQueue(eventLimit = 2048, payloadLimitBytes = 4 * 1024 * 1024)
+    private val summaries by lazy {
+        DecisionLogFiles(File(app.noBackupFilesDir, "decision-log/operation-summaries"), SUMMARY_SEGMENT_BYTES)
+    }
+    // A burst of per-package details leaves bounded admission capacity for final action summaries.
+    private val queue = DecisionLogQueue(eventLimit = 2048, payloadLimitBytes = 4 * 1024 * 1024,
+        reservedEvents = 32, reservedPayloadBytes = 64 * 1024)
     private var writeFailures = 0L // Writer thread only
     private var eventsWritten = 0L
     private var maxQueueDelayMs = 0L
@@ -77,7 +98,7 @@ object DecisionLog {
             worker.execute {
                 try {
                     flush()
-                    files.close()
+                    try { files.close() } finally { summaries.close() }
                 } catch (e: Exception) { writeFailure(e) }
             }
         }
@@ -107,7 +128,8 @@ object DecisionLog {
         }
     }
 
-    @Synchronized internal fun record(trace: DecisionTrace, step: String, pkg: String?, fields: Array<out Pair<String, Any?>>) {
+    @Synchronized internal fun record(trace: DecisionTrace, step: String, pkg: String?, fields: Array<out Pair<String, Any?>>,
+                                     retainSummary: Boolean = false) {
         if (!enabled || session != trace.session) return
         val seq = ++sequence
         val time = System.currentTimeMillis()
@@ -116,18 +138,13 @@ object DecisionLog {
         // Copy bounded scalar payloads before queueing; never retain a caller's large object or string.
         val packageName = pkg?.take(256)
         val boundedStep = step.take(80)
-        val values = fields.map { (key, value) ->
-            key.take(80) to when (value) {
-                null, is Boolean, is Byte, is Short, is Int, is Long, is Float, is Double -> value
-                else -> value.toString().take(600)
-            }
-        }
+        val values = DecisionLogFields.bounded(fields, summary = retainSummary)
         // This bounds retained string/field payload as well as the number of queued tasks.
         val payloadBytes = (512L + 2L * (packageName?.length ?: 0) +
             2L * (trace.source.length + trace.action.length + trace.mode.length + boundedStep.length) +
             values.sumOf { (key, value) -> 64L + 2L * key.length + if (value is String) 2L * value.length else 16L })
             .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        if (!queue.acquire(payloadBytes)) return
+        if (!queue.acquire(payloadBytes, priority = retainSummary)) return
         worker.execute {
             maxQueueDelayMs = maxOf(maxQueueDelayMs, SystemClock.elapsedRealtime() - enqueuedAt)
             try {
@@ -147,6 +164,10 @@ object DecisionLog {
                 }
                 val output = if (DiagnosticPrivacy.enabled(app)) DiagnosticPrivacy.recorder.redact(row) else row
                 val bytes = (output.toString() + "\n").toByteArray(Charsets.UTF_8)
+                // Persist the same privacy-filtered row independently of verbose detail rotation.
+                if (retainSummary) {
+                    try { summaries.append(bytes) } catch (e: Exception) { writeFailure(e) }
+                }
                 files.append(bytes)
                 eventsWritten++
             } catch (e: Exception) {
@@ -165,7 +186,9 @@ object DecisionLog {
 
     private fun flush() {
         val started = SystemClock.elapsedRealtime()
-        if (files.flush()) {
+        val detailFlushed = files.flush()
+        val summaryFlushed = summaries.flush()
+        if (detailFlushed || summaryFlushed) {
             flushes++
             maxFlushMs = maxOf(maxFlushMs, SystemClock.elapsedRealtime() - started)
         }
@@ -173,7 +196,7 @@ object DecisionLog {
 
     /** All earlier writes run before deletion. If recording is on, later events start a new history. */
     suspend fun clear() = withContext(dispatcher) {
-        files.clear()
+        try { files.clear() } finally { summaries.clear() }
         writeFailures = 0L
     }
 
@@ -183,12 +206,33 @@ object DecisionLog {
         val batchInitializationError = runCatching { ShortcutBatchController.initialize(app) }.exceptionOrNull()
         // Keep firewall evidence in the ordinary export; users should not need a separate
         // clipboard diagnostic to distinguish frozen packages from verified network rules.
-        val firewallSnapshot = FirewallDebugSnapshot.capture(app)
+        val firewallSnapshot = FirewallDebugSnapshot.capture(app, verifyCurrent = true,
+            includeTargetIdentifiers = !DiagnosticPrivacy.enabled(app))
         // Snapshot the bounded files on the writer queue before handing data to the chosen document provider.
         val exportQueuedAt = SystemClock.elapsedRealtime()
         val snapshot = withContext(dispatcher) {
             val exportQueueWaitMs = SystemClock.elapsedRealtime() - exportQueuedAt
             flush()
+            val detailSegments = files.snapshot()
+            val summarySegments = summaries.snapshot()
+            val coverage = DecisionLogRetention()
+            var malformedDetailRecords = 0
+            detailSegments.forEach { segment ->
+                segment.toString(Charsets.UTF_8).lineSequence().filter(String::isNotBlank).forEach { line ->
+                    try {
+                        val row = JSONObject(line)
+                        coverage.observe(row.getString("session"), row.getLong("seq"))
+                    } catch (_: Exception) { malformedDetailRecords++ }
+                }
+            }
+            val completedOperations = JSONArray()
+            var malformedSummaryRecords = 0
+            summarySegments.forEach { segment ->
+                segment.toString(Charsets.UTF_8).lineSequence().filter(String::isNotBlank).forEach { line ->
+                    try { completedOperations.put(JSONObject(line)) }
+                    catch (_: Exception) { malformedSummaryRecords++ }
+                }
+            }
             // Include durable progress even if recording was enabled only after a shortcut stall.
             // Do not export the entire package inventory or any accessibility screen contents.
             val batchSnapshot = ShortcutBatchController.state.value
@@ -211,14 +255,43 @@ object DecisionLog {
                 put("recordingAtExport", enabled)
                 put("firewall", firewallSnapshot)
                 put("retentionBytes", 2 * SEGMENT_BYTES)
+                put("detailRetention", JSONObject().apply {
+                    put("retainedBytes", detailSegments.sumOf { it.size.toLong() })
+                    put("retainedEvents", coverage.retainedEvents)
+                    put("truncated", files.historyTruncated || coverage.prefixTruncated())
+                    put("olderSegmentsDiscarded", files.historyTruncated)
+                    put("malformedRecords", malformedDetailRecords)
+                    put("sessions", JSONArray().apply {
+                        coverage.ranges().forEach { range -> put(JSONObject().apply {
+                            put("session", range.session)
+                            put("firstSequence", range.firstSequence)
+                            put("lastSequence", range.lastSequence)
+                            put("retainedEvents", range.retainedEvents)
+                            // A missing prefix can also follow clear() or queue admission loss.
+                            put("missingPrefixSequences", range.missingPrefixEvents)
+                            put("sequenceGaps", range.sequenceGaps)
+                            put("outOfOrderEvents", range.outOfOrderEvents)
+                        }) }
+                    })
+                })
+                put("completedOperations", JSONObject().apply {
+                    put("retentionBytes", 2 * SUMMARY_SEGMENT_BYTES)
+                    put("retained", completedOperations.length())
+                    put("truncated", summaries.historyTruncated)
+                    put("malformedRecords", malformedSummaryRecords)
+                    put("records", completedOperations)
+                })
                 put("writeErrorsThisProcess", writeFailures)
                 put("writerThisProcess", JSONObject().apply {
                     val stats = queue.stats()
                     put("eventsWritten", eventsWritten)
                     put("droppedEvents", stats.droppedEvents)
+                    put("droppedOperationSummaries", stats.droppedPriorityEvents)
                     put("pendingEvents", stats.pendingEvents)
                     put("peakPendingEvents", stats.peakPendingEvents)
                     put("eventLimit", queue.eventLimit)
+                    put("reservedSummaryEvents", queue.reservedEvents)
+                    put("reservedSummaryPayloadBytes", queue.reservedPayloadBytes)
                     put("pendingPayloadBytes", stats.pendingPayloadBytes)
                     put("peakPendingPayloadBytes", stats.peakPendingPayloadBytes)
                     put("payloadLimitBytes", queue.payloadLimitBytes)
@@ -253,8 +326,7 @@ object DecisionLog {
                 }
                 batchInitializationError?.let { put("shortcutSnapshotError", it.javaClass.simpleName) }
             }
-            listOf((header.toString() + "\n").toByteArray(Charsets.UTF_8)) +
-                files.snapshot()
+            listOf((header.toString() + "\n").toByteArray(Charsets.UTF_8)) + detailSegments
         }
         withContext(Dispatchers.IO) {
             val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot open export document")

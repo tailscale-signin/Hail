@@ -721,7 +721,7 @@ public class SystemDaemon {
 
     public static String resolvePackageUid(int userId, String packageName) {
         try {
-            if (userId < 0 || !packageName.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")) {
+            if (userId < 0 || !(packageName.equals("android") || packageName.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+"))) {
                 throw new IllegalArgumentException("Invalid package identity");
             }
             IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
@@ -733,7 +733,8 @@ public class SystemDaemon {
                 if (!method.getName().equals("getPackageUid") || types.length != 3 || types[0] != String.class || types[2] != int.class) continue;
                 Object flags = types[1] == long.class ? (Object) Long.valueOf(0) : Integer.valueOf(0);
                 int uid = ((Number) method.invoke(service, packageName, flags, userId)).intValue();
-                if (uid < 0 || uid / 100000 != userId) throw new IllegalStateException("Package is not installed for requested user");
+                if (uid < 0) return "Error: PACKAGE_NOT_INSTALLED [PACKAGE_NOT_INSTALLED]";
+                if (uid / 100000 != userId) throw new IllegalStateException("Package UID does not match requested user");
                 return Integer.toString(uid);
             }
             throw new UnsupportedOperationException("Exact-profile package UID lookup unavailable");

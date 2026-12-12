@@ -1,7 +1,19 @@
 package com.aistra.hail.firewall.utils
 
+import com.aistra.hail.firewall.FirewallMode
+
 /** Requested policy is independent of the latest observed kernel state. */
 enum class FirewallProtectionState { PROTECTED, PARTIAL, RECOVERING, FAILED, DISABLED }
+
+/** An intentionally empty dynamic policy differs from a nonempty request with no verified target. */
+internal object ManualFirewallActivationPolicy {
+    fun shouldEnable(mode: FirewallMode, requested: Collection<String>, verified: Collection<String>): Boolean =
+        verified.any { it in requested } || (requested.isEmpty() && mode.allowsDynamicSelection())
+
+    /** Cleanup already removed its allow targets from requested, so it cannot exhaust protection here. */
+    fun allRequestedTargetsAbsent(intent: Boolean, requested: Set<String>, confirmedAbsent: Set<String>): Boolean =
+        intent && requested.isNotEmpty() && confirmedAbsent.containsAll(requested)
+}
 
 internal data class ManualFirewallPolicy(
     val requested: Set<String> = emptySet(),

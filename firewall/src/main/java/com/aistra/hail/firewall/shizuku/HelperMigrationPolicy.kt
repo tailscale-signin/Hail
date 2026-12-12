@@ -3,12 +3,12 @@ package com.aistra.hail.firewall.shizuku
 /** The service identity is a protocol revision, not an app release number. */
 internal object HelperMigrationPolicy {
     const val LEGACY_VERSION = 4607
-    const val CURRENT_VERSION = 4713
+    const val CURRENT_VERSION = 4714
 
     // API 12 only reports zero for a live service. Unknown/newer versions must
     // never be removed by guessing their version or ownership.
     fun isKnownLegacy(observedVersion: Int?): Boolean =
-        observedVersion in setOf(LEGACY_VERSION, 4708, 4709, 4710, 4711, 4712)
+        observedVersion in setOf(LEGACY_VERSION, 4708, 4709, 4710, 4711, 4712, 4713)
 
     /** Stable diagnostic categories explain why a destructive replacement is forbidden. */
     fun replacementBlockers(observedVersion: Int, recoveryPending: Boolean, previouslyExposed: Boolean): Set<String> = buildSet {
@@ -28,15 +28,15 @@ internal object HelperMigrationPolicy {
         val totalRows: Int, val unsettledRows: Int, val busy: Boolean)
 
     fun mayHandoffSettled(observedVersion: Int, previouslyExposed: Boolean, evidence: SettledEvidence?): Boolean =
-        observedVersion in setOf(4710, 4711, 4712) && isKnownLegacy(observedVersion) &&
+        observedVersion in setOf(4710, 4711, 4712, 4713) && isKnownLegacy(observedVersion) &&
             !previouslyExposed && evidence != null && evidence.currentBoot >= 0 &&
             evidence.journalBoot == evidence.currentBoot && evidence.totalRows > 0 &&
             evidence.namedRows == evidence.totalRows && evidence.unsettledRows == 0 && !evidence.busy
 
-    fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, 4710, 4711, 4712, CURRENT_VERSION)
-    fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion in setOf(4710, 4711, 4712, CURRENT_VERSION)
-    fun supportsForegroundObserver(observedVersion: Int?): Boolean = observedVersion in setOf(4712, CURRENT_VERSION)
-    fun supportsSystemUidRules(observedVersion: Int?): Boolean = observedVersion in setOf(4711, 4712, CURRENT_VERSION)
+    fun supportsUidBatches(observedVersion: Int?): Boolean = observedVersion in setOf(4709, 4710, 4711, 4712, 4713, CURRENT_VERSION)
+    fun supportsDiagnostics(observedVersion: Int?): Boolean = observedVersion in setOf(4710, 4711, 4712, 4713, CURRENT_VERSION)
+    fun supportsForegroundObserver(observedVersion: Int?): Boolean = observedVersion in setOf(4712, 4713, CURRENT_VERSION)
+    fun supportsSystemUidRules(observedVersion: Int?): Boolean = observedVersion in setOf(4711, 4712, 4713, CURRENT_VERSION)
 
     /** An older live helper is retained until its ownership and leases are safely recovered. */
     fun describeUidReply(observedVersion: Int?, uid: Int, reply: String): String {

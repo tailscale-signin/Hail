@@ -60,6 +60,8 @@ expected = {
     ("FirewallNetworkTest", "failedActivationRestoresOnlyJournalOwnedRules"),
     ("FirewallNetworkTest", "retainedHelperSnapshotFallbackReadsLiveRulesWithoutMutatingOwnership"),
     ("FirewallNetworkTest", "partialActivationPreservesSelectionAndPendingRequests"),
+    ("FirewallNetworkTest", "confirmedAbsentTargetIsSkippedWithoutClaimingProtectionOrLosingSelection"),
+    ("FirewallNetworkTest", "confirmedAbsentSelectionCannotReportProtectionWithoutInstalledTargets"),
     ("FirewallNetworkTest", "reconciliationCompletesPendingChangesAndPreservesOtherRules"),
     ("FirewallNetworkTest", "foregroundWatcherRestartsAfterItsStreamStops"),
     ("FirewallNetworkTest", "focusTrackerWritesUpdateManualVerificationLedger"),

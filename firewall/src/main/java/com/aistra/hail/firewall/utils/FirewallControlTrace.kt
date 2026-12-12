@@ -10,22 +10,28 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 
-/** Fixed-vocabulary control evidence. No package names, UIDs, or raw exception messages. */
+/** Fixed-vocabulary control evidence. Target names are opt-in at export; raw errors and UIDs are never retained. */
 object FirewallControlTrace {
     private const val KEY = "firewall_control_trace_v1"
     private const val LIMIT = 16
+    private const val TARGET_LIMIT = 8
+    private const val MAX_BYTES = 131_072
     private val sequence = AtomicLong()
     enum class Source { QUICK_SETTINGS, NOTIFICATION, FLOATING_BUTTON, WIDGET }
     enum class Action { TOGGLE, ENABLE, DISABLE }
     enum class Phase { QUEUED, STARTED, COMPLETED, FAILED }
     enum class Result { SUCCESS, PARTIAL, FAILED, CANCELLED }
+    enum class NextStep { REFRESH_APP_LIST, RECONNECT_AND_RETRY, REVIEW_INSTALLATION, REVIEW_OWNERSHIP, UPGRADE_HELPER, REVIEW_FAILURE }
+    data class TargetDetail(val target: String, val categories: Set<String>, val retryable: Boolean,
+        val nextStep: NextStep, val skippedNotInstalled: Boolean = false)
 
     data class Event(val requestId: Long, val source: Source, val action: Action, val phase: Phase,
         val boot: Int, val atElapsedMs: Long, val durationMs: Long, val requestedEnabled: Boolean?,
         val manualIntent: Boolean? = null, val result: Result? = null,
         val protection: FirewallProtectionState? = null, val verified: Int = 0, val pending: Int = 0,
         val automaticProtection: Boolean? = null, val categories: Set<String> = emptySet(),
-        val outstandingFailures: Int = 0, val outstandingCategories: Set<String> = emptySet())
+        val outstandingFailures: Int = 0, val outstandingCategories: Set<String> = emptySet(),
+        val targetDetails: List<TargetDetail> = emptyList(), val targetDetailsTotal: Int = 0)
 
     @Volatile var listener: ((Event) -> Unit)? = null
 
@@ -51,7 +57,9 @@ object FirewallControlTrace {
                 automaticProtection = receipt?.automaticProtection,
                 categories = receipt?.let { FirewallFailureCategories.of(it.errors.values) }.orEmpty(),
                 outstandingFailures = receipt?.pendingDiagnostics?.outstandingFailures ?: 0,
-                outstandingCategories = receipt?.pendingDiagnostics?.outstandingCategories.orEmpty()))
+                outstandingCategories = receipt?.pendingDiagnostics?.outstandingCategories.orEmpty(),
+                targetDetails = receipt?.let(::details).orEmpty(),
+                targetDetailsTotal = receipt?.let { it.errors.size + it.skippedNotInstalled.size } ?: 0))
         }
     }
 
@@ -69,18 +77,18 @@ object FirewallControlTrace {
     @Synchronized private fun record(context: Context, event: Event) {
         runCatching {
             val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-            val old = snapshot(prefs)
+            val old = snapshot(prefs, includeTargetIdentifiers = true)
             val saved = JSONArray()
             for (index in maxOf(0, old.length() - LIMIT + 1) until old.length()) saved.put(old.getJSONObject(index))
-            saved.put(json(event))
+            saved.put(json(event, includeTargetIdentifiers = true))
             prefs.edit().putString(KEY, saved.toString()).apply()
         }.onFailure { Log.w("FirewallControl", "Could not retain control trace") }
         runCatching { listener?.invoke(event) }.onFailure { Log.w("FirewallControl", "Could not record control event") }
     }
 
     /** Read-only revalidation also bounds old or restored preference data before export. */
-    fun snapshot(prefs: SharedPreferences): JSONArray {
-        val raw = runCatching { prefs.getString(KEY, null) }.getOrNull()?.takeIf { it.length <= 32_768 } ?: return JSONArray()
+    fun snapshot(prefs: SharedPreferences, includeTargetIdentifiers: Boolean = false): JSONArray {
+        val raw = runCatching { prefs.getString(KEY, null) }.getOrNull()?.takeIf { it.length <= MAX_BYTES } ?: return JSONArray()
         val saved = runCatching { JSONArray(raw) }.getOrNull() ?: return JSONArray()
         val result = JSONArray()
         for (index in maxOf(0, saved.length() - LIMIT) until saved.length()) {
@@ -100,8 +108,10 @@ object FirewallControlTrace {
                         .map { codes.optString(it) }.filter(::knownCategory).toSet() }.orEmpty(),
                     item.optInt("outstandingFailures", 0).also { require(it >= 0) },
                     item.optJSONArray("outstandingCategories")?.let { codes -> (0 until minOf(codes.length(), 32))
-                        .map { codes.optString(it) }.filter(::knownCategory).toSet() }.orEmpty())
-                result.put(json(event))
+                        .map { codes.optString(it) }.filter(::knownCategory).toSet() }.orEmpty(),
+                    readDetails(item.optJSONArray("targetDetails")),
+                    item.optInt("targetDetailsTotal", 0).coerceAtLeast(0))
+                result.put(json(event, includeTargetIdentifiers))
             }
         }
         return result
@@ -109,7 +119,39 @@ object FirewallControlTrace {
 
     private fun knownCategory(code: String): Boolean = code in FirewallFailureCategories.sanitize(setOf(code))
 
-    private fun json(event: Event) = JSONObject().apply {
+    private fun validTarget(value: String): Boolean = value.length in 1..255 &&
+        (value.matches(Regex("_[a-zA-Z0-9_]+")) || value.matches(Regex("(?:[0-9]+:)?(?:android|[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)+)")))
+
+    private fun details(receipt: FirewallOperationReceipt): List<TargetDetail> =
+        (receipt.errors.map { (key, value) ->
+            val categories = FirewallFailureCategories.of(listOf(value))
+            val retryable = FirewallRetryPolicy.mayRetry(listOf(value))
+            TargetDetail(key, categories, retryable, when {
+                "PACKAGE_NOT_INSTALLED" in categories -> NextStep.REFRESH_APP_LIST
+                "UID_UNRESOLVED" in categories -> NextStep.REVIEW_INSTALLATION
+                "UID_RULE_CONFLICT" in categories || "OWNERSHIP_CONFLICT" in categories -> NextStep.REVIEW_OWNERSHIP
+                "SHIZUKU_HELPER_UPGRADE_REQUIRED" in categories -> NextStep.UPGRADE_HELPER
+                retryable -> NextStep.RECONNECT_AND_RETRY
+                else -> NextStep.REVIEW_FAILURE
+            })
+        } + receipt.skippedNotInstalled.map {
+            TargetDetail(it, setOf("PACKAGE_NOT_INSTALLED"), false, NextStep.REFRESH_APP_LIST, skippedNotInstalled = true)
+        }).filter { validTarget(it.target) }.take(TARGET_LIMIT)
+
+    private fun readDetails(raw: JSONArray?): List<TargetDetail> = buildList {
+        for (index in 0 until minOf(raw?.length() ?: 0, TARGET_LIMIT)) {
+            val item = raw?.optJSONObject(index) ?: continue
+            val target = item.optString("target")
+            if (!validTarget(target)) continue
+            val categories = item.optJSONArray("categories")?.let { codes ->
+                (0 until minOf(codes.length(), 4)).map { codes.optString(it) }.filter(::knownCategory).toSet()
+            }.orEmpty()
+            val nextStep = runCatching { NextStep.valueOf(item.getString("nextStep")) }.getOrNull() ?: continue
+            add(TargetDetail(target, categories, item.optBoolean("retryable", false), nextStep, item.optBoolean("skippedNotInstalled", false)))
+        }
+    }
+
+    private fun json(event: Event, includeTargetIdentifiers: Boolean = false) = JSONObject().apply {
         put("requestId", event.requestId); put("source", event.source.name); put("action", event.action.name)
         put("phase", event.phase.name); put("boot", event.boot); put("atElapsedMs", event.atElapsedMs)
         put("durationMs", event.durationMs); put("requestedEnabled", event.requestedEnabled ?: JSONObject.NULL)
@@ -119,5 +161,20 @@ object FirewallControlTrace {
         put("categories", JSONArray(event.categories.filter(::knownCategory).sorted()))
         put("outstandingFailures", event.outstandingFailures.coerceAtLeast(0))
         put("outstandingCategories", JSONArray(event.outstandingCategories.filter(::knownCategory).sorted()))
+        put("targetDetailsTotal", event.targetDetailsTotal.coerceAtLeast(event.targetDetails.size))
+        put("targetDetailsOmitted", (event.targetDetailsTotal - event.targetDetails.size.coerceAtMost(TARGET_LIMIT)).coerceAtLeast(0))
+        put("targetIdentifiersIncluded", includeTargetIdentifiers)
+        put("targetDetails", JSONArray().apply {
+            event.targetDetails.filter { validTarget(it.target) }.take(TARGET_LIMIT).forEach { detail ->
+                put(JSONObject().apply {
+                    if (includeTargetIdentifiers) put("target", detail.target)
+                    put("scope", if (detail.target.startsWith("_")) "OPERATION" else "APP")
+                    put("categories", JSONArray(detail.categories.filter(::knownCategory).sorted().take(4)))
+                    put("retryable", detail.retryable)
+                    put("nextStep", detail.nextStep.name)
+                    put("skippedNotInstalled", detail.skippedNotInstalled)
+                })
+            }
+        })
     }
 }

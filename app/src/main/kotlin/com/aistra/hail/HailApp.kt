@@ -141,11 +141,13 @@ class HailApp : Application() {
                 val pkg = intent.data?.schemeSpecificPart ?: return
                 LauncherChangeSignals.changed(pkg)
                 AppManager.invalidateAutomaticFreezeRestriction(pkg)
+                val removed = intent.action == Intent.ACTION_PACKAGE_REMOVED &&
+                    !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+                if (removed) AppManager.onPackageRemoved(pkg)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
                     com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions(pkg)
                 TrackerRuntime.onPackageChanged(context, intent)
-                PrivacyRuntime.onPackageChanged(context, pkg,
-                    intent.action == Intent.ACTION_PACKAGE_REMOVED && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false))
+                PrivacyRuntime.onPackageChanged(context, pkg, removed)
                 if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context))
                     scheduleFreezeFirewallReconcile(setOf(pkg))
             }
@@ -177,8 +179,16 @@ class HailApp : Application() {
                     "outstandingFailures" to event.outstandingFailures,
                     "outstandingCategories" to event.outstandingCategories.sorted().joinToString(","),
                     "controlDurationMs" to event.durationMs)
-                if (event.phase == FirewallControlTrace.Phase.COMPLETED || event.phase == FirewallControlTrace.Phase.FAILED)
+                if (event.phase == FirewallControlTrace.Phase.COMPLETED || event.phase == FirewallControlTrace.Phase.FAILED) {
+                    trace?.complete(event.result?.name ?: event.phase.name,
+                        "controlSource" to event.source.name, "controlRequest" to event.requestId,
+                        "requestedEnabled" to event.requestedEnabled, "protection" to event.protection?.name,
+                        "verified" to event.verified, "pending" to event.pending,
+                        "categories" to event.categories.sorted().joinToString(","),
+                        "outstandingFailures" to event.outstandingFailures,
+                        "controlDurationMs" to event.durationMs)
                     traces.remove(event.requestId)
+                }
             }
         }
     }

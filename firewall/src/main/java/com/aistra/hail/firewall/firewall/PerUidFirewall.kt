@@ -52,7 +52,6 @@ object PerUidFirewall {
     data class RuleOutcome(val success: Boolean, val error: String)
 
     private val OK = RuleOutcome(true, "")
-    private val UNRESOLVED = RuleOutcome(false, UNRESOLVED_UID_ERROR)
     private val mutationLock = Mutex()
     private val diagnosticProbe = BoundedDiagnosticProbe<Pair<String, String>>(
         CoroutineScope(SupervisorJob() + Dispatchers.IO), timeoutMillis = 400)
@@ -456,24 +455,34 @@ object PerUidFirewall {
             try {
                 val records = FirewallJournal(context).records
                 keys.filterTo(linkedSetOf()) { key ->
-                    var packageAbsent = false
-                    val uid = if (AppKey.isSecondary(key)) resolveUidChecked(context, key) else try {
-                        context.packageManager.getApplicationInfo(AppKey.packageOf(key),
-                            android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS or
-                                android.content.pm.PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS).uid
-                    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
-                        packageAbsent = true
-                        null
-                    } catch (cancelled: java.util.concurrent.CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) { null }
-                    FirewallOwnership.hasOwnedRuleForKey(records, key, uid, packageAbsent) == false
+                    val identity = resolveUidState(context, key)
+                    FirewallOwnership.hasOwnedRuleForKey(records, key,
+                        (identity as? PackageUidResolution.Installed)?.uid,
+                        identity == PackageUidResolution.NotInstalled) == false
                 }
             } catch (cancelled: java.util.concurrent.CancellationException) {
                 throw cancelled
             } catch (_: Exception) { emptySet() }
         }
     }
+
+    /** Drop phantom requests only after exact-user absence and no old/shared UID ownership.
+     * A transient lookup failure or reinstall never authorizes removing a live request.
+     */
+    internal suspend fun absentUnownedRequestKeys(context: Context, keys: Set<String>): Set<String> =
+        withContext(Dispatchers.IO) {
+            if (keys.isEmpty()) return@withContext emptySet()
+            mutationLock.withLock {
+                try {
+                    val records = FirewallJournal(context).records
+                    keys.filterTo(linkedSetOf()) { key ->
+                        resolveUidState(context, key) == PackageUidResolution.NotInstalled &&
+                            FirewallOwnership.hasOwnedRuleForKey(records, key, null, packageAbsent = true) == false
+                    }
+                } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled
+                } catch (_: Exception) { emptySet() }
+            }
+        }
 
     data class JournalStatus(val recordCount: Int, val pendingCount: Int, val verifiedCount: Int,
         val manualCount: Int, val automaticCount: Int, val readable: Boolean, val savedBoot: Int? = null,
@@ -839,7 +848,13 @@ object PerUidFirewall {
     }
 
     private suspend fun prepare(context: Context, key: String, rule: Int, chains: List<Int>, expectedUid: Int? = null): Prepared {
-        val uid = resolveUidChecked(context, key) ?: return Prepared.Skipped(UNRESOLVED)
+        val uid = when (val identity = resolveUidState(context, key)) {
+            is PackageUidResolution.Installed -> identity.uid
+            PackageUidResolution.NotInstalled -> return Prepared.Skipped(RuleOutcome(false,
+                "Package is not installed for the requested Android user [PACKAGE_NOT_INSTALLED]"))
+            PackageUidResolution.Unavailable -> return Prepared.Skipped(RuleOutcome(false,
+                "Exact-user package UID lookup is unavailable; pending request retained [PACKAGE_STATE_UNAVAILABLE]"))
+        }
         if (expectedUid != null && uid != expectedUid)
             return Prepared.Skipped(RuleOutcome(false, "Installation identity changed; the replacement app was not changed [UID_UNRESOLVED]"))
         if (rule == RULE_DENY) {
@@ -903,13 +918,32 @@ object PerUidFirewall {
         return null
     }
 
-    suspend fun resolveUidChecked(context: Context, key: String): Int? {
-        if (!AppKey.isSecondary(key)) return uidOf(context, key)
-        val user = AppKey.userIdOf(key)
-        val value = FirewallBackendReply.capture {
-            backendCommand(context, "fw-package-uid $user:${AppKey.packageOf(key)}").toIntOrNull()
+    suspend fun resolveUidChecked(context: Context, key: String): Int? =
+        (resolveUidState(context, key) as? PackageUidResolution.Installed)?.uid
+
+    internal suspend fun resolveUidState(context: Context, key: String): PackageUidResolution {
+        val user = if (AppKey.isSecondary(key)) AppKey.userIdOf(key)
+            else context.applicationInfo.uid / AppIds.PER_USER_RANGE
+        if (!AppKey.isSecondary(key)) {
+            try {
+                // Query the current package manager on every transaction. Retained
+                // metadata and a cached UID cannot establish current installation.
+                val info = context.packageManager.getApplicationInfo(AppKey.packageOf(key),
+                    android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS or
+                        android.content.pm.PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS)
+                if (info.flags and android.content.pm.ApplicationInfo.FLAG_INSTALLED != 0 &&
+                    info.uid >= 0 && info.uid / AppIds.PER_USER_RANGE == user)
+                    return PackageUidResolution.Installed(info.uid)
+            } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled
+            } catch (_: Exception) {
+                // Package visibility and transient binder errors are not proof of
+                // uninstall. The already-authorized backend confirms exact user.
+            }
+        }
+        val reply = FirewallBackendReply.capture {
+            backendCommand(context, "fw-package-uid $user:${AppKey.packageOf(key)}")
         }.getOrNull()
-        return value?.takeIf { it >= 0 && it / AppIds.PER_USER_RANGE == user }
+        return PackageUidResolution.fromReply(reply, user)
     }
 
     private fun uidOf(context: Context, packageName: String): Int? = try {

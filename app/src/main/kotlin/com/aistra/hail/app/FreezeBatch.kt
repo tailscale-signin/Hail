@@ -14,7 +14,9 @@ data class FreezeResult(
     val retainedSettings: Set<String> = emptySet(),
     val firewallFailures: Map<String, String> = emptyMap(),
     /** Targets already frozen before this request, even if a durable setting or stop needed repair. */
-    val previouslyFrozen: Set<String> = emptySet()
+    val previouslyFrozen: Set<String> = emptySet(),
+    /** Installed apps verified disabled after suspension compatibility fallback. */
+    val recoveryFallbacks: Set<String> = emptySet()
 ) {
     /** Installed targets confirmed in the requested state, including targets already there. */
     val confirmedInstalledCount: Int
@@ -99,7 +101,7 @@ internal object FreezeBatch {
             if (adaptive && offset < pending.size) {
                 val elapsedMs = ((nanoTime() - started).coerceAtLeast(0L)) / 1_000_000L
                 limit = nextBatchLimit(limit, elapsedMs)
-                trace?.event("batch_tuned", null, "elapsedMs" to elapsedMs, "nextLimit" to limit)
+                trace?.event("batch_tuned", null, "batchDurationMs" to elapsedMs, "nextLimit" to limit)
             }
         }
         return FreezeResult(changed, unchanged, missing, failed, notInstalled = notInstalled)

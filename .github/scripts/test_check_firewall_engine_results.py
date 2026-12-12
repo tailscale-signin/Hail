@@ -48,6 +48,20 @@ class FirewallEngineResultsTest(unittest.TestCase):
         self.assertFalse(self.verify(self.records(omit=CHECKER.EXPECTED[1])))
         self.assertFalse(self.verify(self.records(duplicate=CHECKER.EXPECTED[1])))
 
+    def test_absence_and_unavailable_requests_are_independently_required(self):
+        required = (
+            "partialActivationPreservesSelectionAndPendingRequests",
+            "confirmedAbsentTargetIsSkippedWithoutClaimingProtectionOrLosingSelection",
+            "confirmedAbsentSelectionCannotReportProtectionWithoutInstalledTargets",
+        )
+        for name in required:
+            with self.subTest(name=name):
+                self.assertIn(name, CHECKER.EXPECTED)
+                self.assertIn(name, CHECKER.PHYSICAL_EXPECTED)
+                self.assertFalse(self.verify(self.records(omit=name)))
+                self.assertFalse(self.verify(self.records(altered={name: -3})))
+                self.assertFalse(self.verify(self.records(names=CHECKER.PHYSICAL_EXPECTED, omit=name), "physical-device"))
+
     def test_truncated_runner_cannot_pass(self):
         self.assertFalse(self.verify(self.records(finish=False)))
 
@@ -58,8 +72,8 @@ class FirewallEngineResultsTest(unittest.TestCase):
         physical = self.records(omit=CHECKER.CI_ONLY)
         self.assertFalse(self.verify(physical))
         self.assertTrue(self.verify(physical, "physical-device"))
-        self.assertEqual(9, len(CHECKER.EXPECTED))
-        self.assertEqual(8, len(CHECKER.PHYSICAL_EXPECTED))
+        self.assertEqual(11, len(CHECKER.EXPECTED))
+        self.assertEqual(10, len(CHECKER.PHYSICAL_EXPECTED))
 
     def test_physical_profile_still_requires_every_completion_once(self):
         required = CHECKER.PHYSICAL_EXPECTED[-1]
@@ -83,7 +97,7 @@ class FirewallEngineResultsTest(unittest.TestCase):
             self.assertTrue(CHECKER.check(log, root / "report", "physical-device"))
             evidence = json.loads((root / "report/engine-results.json").read_text())
             self.assertEqual("physical-device", evidence["suite"])
-            self.assertEqual(8, len(evidence["cases"]))
+            self.assertEqual(10, len(evidence["cases"]))
             self.assertEqual([{"class": CHECKER.CLASS, "method": CHECKER.CI_ONLY,
                               "reason": CHECKER.CI_ONLY_REASON}], evidence["notRunCases"])
             self.assertFalse(evidence["physicalNetworkTrafficValidated"])

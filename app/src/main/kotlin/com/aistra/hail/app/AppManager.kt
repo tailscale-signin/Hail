@@ -43,6 +43,12 @@ object AppManager {
     internal fun invalidateAutomaticFreezeRestriction(packageName: String) =
         automaticFreezeRestrictions.invalidate(packageName)
 
+    internal fun onPackageRemoved(packageName: String) {
+        automaticFreezeRestrictions.invalidate(packageName)
+        RebootSafeFreeze.forget(setOf(packageName))
+        RebootSafeFreeze.forgetDisabledFallbacks(setOf(packageName))
+    }
+
     internal fun automaticFreezeRestriction(packageName: String, mode: String): String? =
         automaticFreezeRestrictions.reason(packageName, mode, android.os.SystemClock.elapsedRealtime())
     private val changed = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -134,33 +140,85 @@ object AppManager {
                              installedOnly: Boolean = false,
                              refreshAdmission: (suspend () -> Boolean)? = null,
                              beforeApply: ((batch: Set<String>, newlyChanged: Set<String>) -> Unit)? = null): FreezeResult {
-        // Privacy/lockdown ownership journals require the originally requested backend.
-        // Do not turn hard privacy isolation into a weaker suspension.
-        if (mode != HailData.MODE_SHIZUKU_DISABLE || beforeApply != null ||
-            source.startsWith("privacy") || (!HailData.rebootSafeFreezing && RebootSafeFreeze.tracked().isEmpty())) {
-            return changeFrozenWithMode(packages, frozen, includeLabel, mode, source, trace,
-                admissionCheck, installedOnly, refreshAdmission, beforeApply)
-        }
-        val routes = withContext(Dispatchers.IO) {
-            val tracked = RebootSafeFreeze.tracked()
-            val enabled = HailData.rebootSafeFreezing
-            packages.distinct().groupBy { pkg -> RebootSafeFreeze.route(pkg, frozen, enabled, tracked) }
-        }
-        val results = mutableListOf<FreezeResult>()
-        for ((route, group) in routes) {
-            currentCoroutineContext().ensureActive()
-            if (route == RebootSafePolicy.Route.REFUSE) {
-                val reason = app.getString(R.string.reboot_safe_not_supported)
-                results += FreezeResult(emptySet(), emptySet(), emptySet(), group.toSet(),
-                    failureMessage = reason, failureReasons = group.associateWith { reason })
-                continue
+        val privacyJournal = beforeApply != null || source.startsWith("privacy")
+        val installedTargetsOnly = FreezeCompatibilityRecovery.installedOnly(installedOnly, packages.size, privacyJournal)
+        fun complete(result: FreezeResult): FreezeResult {
+            // A launch can share its trace with an inner thaw. Only the outer freeze request is terminal here.
+            if (trace?.action == "freeze" || trace?.action == "unfreeze") {
+                val failed = result.failed.size + result.missing.size + result.firewallFailures.size
+                val status = when {
+                    failed == 0 -> "SUCCESS"
+                    result.confirmedInstalledCount > 0 || result.notInstalled.isNotEmpty() -> "PARTIAL"
+                    else -> "FAILED"
+                }
+                trace.complete(status, "changed" to result.changed.size, "unchanged" to result.unchanged.size,
+                    "missing" to result.missing.size, "notInstalled" to result.notInstalled.size,
+                    "failed" to result.failed.size, "retainedSettings" to result.retainedSettings.size,
+                    "firewallFailures" to result.firewallFailures.size,
+                    "confirmedInstalled" to result.confirmedInstalledCount,
+                    "newlyFrozen" to result.newlyFrozenCount.takeIf { frozen },
+                    "recoveryFallbacks" to result.recoveryFallbacks.size)
             }
-            val actualMode = if (route == RebootSafePolicy.Route.SUSPEND) HailData.MODE_SHIZUKU_SUSPEND else mode
-            results += changeFrozenWithMode(group, frozen, includeLabel, actualMode, source, trace,
-                admissionCheck, installedOnly, refreshAdmission, beforeApply,
-                rebootSafeRequest = route == RebootSafePolicy.Route.SUSPEND)
+            return result
         }
-        return RebootSafeFreeze.combine(results)
+        try {
+            // Privacy ownership requires its exact requested backend, without compatibility routing.
+            if (mode != HailData.MODE_SHIZUKU_DISABLE || privacyJournal ||
+                (!HailData.rebootSafeFreezing && RebootSafeFreeze.tracked().isEmpty())) {
+                trace?.event("freeze_route", null, "requestedMode" to mode, "effectiveBackend" to mode,
+                    "reason" to "original_request", "packages" to packages.size)
+                return complete(changeFrozenWithMode(packages, frozen, includeLabel, mode, source, trace,
+                    admissionCheck, installedTargetsOnly, refreshAdmission, beforeApply))
+            }
+            val routes = withContext(Dispatchers.IO) {
+                val tracked = RebootSafeFreeze.tracked()
+                val enabled = HailData.rebootSafeFreezing
+                packages.distinct().groupBy { pkg -> RebootSafeFreeze.route(pkg, frozen, enabled, tracked) }
+            }
+            val results = mutableListOf<FreezeResult>()
+            for ((route, group) in routes) {
+                currentCoroutineContext().ensureActive()
+                val actualMode = if (route == RebootSafePolicy.Route.SUSPEND) HailData.MODE_SHIZUKU_SUSPEND else mode
+                trace?.event("freeze_route", null, "requestedMode" to mode, "effectiveBackend" to actualMode,
+                    "reason" to when (route) {
+                        RebootSafePolicy.Route.SUSPEND -> "reboot_safe_recovery"
+                        RebootSafePolicy.Route.ORIGINAL -> "retain_original_package_state"
+                        RebootSafePolicy.Route.REFUSE -> "offline_recovery_unsupported"
+                    }, "packages" to group.size)
+                if (route == RebootSafePolicy.Route.REFUSE) {
+                    val reason = app.getString(R.string.reboot_safe_not_supported)
+                    results += FreezeResult(emptySet(), emptySet(), emptySet(), group.toSet(),
+                        failureMessage = reason, failureReasons = group.associateWith { reason })
+                    continue
+                }
+                val fallbackCandidates = linkedSetOf<String>()
+                var result = changeFrozenWithMode(group, frozen, includeLabel, actualMode, source, trace,
+                    admissionCheck, installedTargetsOnly, refreshAdmission, beforeApply,
+                    rebootSafeRequest = route == RebootSafePolicy.Route.SUSPEND,
+                    suspensionFallbackCandidates = fallbackCandidates)
+                result = FreezeCompatibilityRecovery.recover(result, fallbackCandidates,
+                    mode == HailData.MODE_SHIZUKU_DISABLE, frozen, route == RebootSafePolicy.Route.SUSPEND,
+                    privacyJournal) { retry ->
+                        trace?.event("freeze_fallback_started", null, "requestedMode" to mode,
+                            "effectiveBackend" to mode, "packages" to retry.size,
+                            "reason" to "Verified suspension refusal; retry the original disable request")
+                        val recovery = changeFrozenWithMode(retry, frozen, includeLabel, mode, source, trace,
+                            admissionCheck, true, refreshAdmission, beforeApply, rebootSafeDisableFallback = true)
+                        trace?.event("freeze_fallback_complete", null, "verified" to recovery.recoveryFallbacks.size,
+                            "failed" to recovery.failed.size, "offlineRecovery" to "REQUIRES_SHIZUKU")
+                        recovery
+                }
+                results += result
+            }
+            return complete(RebootSafeFreeze.combine(results))
+        } catch (error: CancellationException) {
+            if (trace?.action == "freeze" || trace?.action == "unfreeze") trace.complete("CANCELLED")
+            throw error
+        } catch (error: Exception) {
+            if (trace?.action == "freeze" || trace?.action == "unfreeze") trace.complete("FAILED",
+                "errorType" to error.javaClass.simpleName)
+            throw error
+        }
     }
 
     private suspend fun changeFrozenWithMode(packages: Collection<String>, frozen: Boolean, includeLabel: Boolean,
@@ -168,7 +226,9 @@ object AppManager {
                               admissionCheck: (() -> Boolean)?, installedOnly: Boolean,
                               refreshAdmission: (suspend () -> Boolean)?,
                               beforeApply: ((batch: Set<String>, newlyChanged: Set<String>) -> Unit)?,
-                              rebootSafeRequest: Boolean = false): FreezeResult {
+                              rebootSafeRequest: Boolean = false,
+                              suspensionFallbackCandidates: MutableSet<String>? = null,
+                              rebootSafeDisableFallback: Boolean = false): FreezeResult {
         trace?.event("queued", null, "packages" to packages.size, "freeze" to frozen)
         if (packages.isEmpty()) {
             trace?.skipped(null, "No target packages")
@@ -205,6 +265,14 @@ object AppManager {
                     val singleWrites = mutableSetOf<String>()
                     val retainedSettings = mutableSetOf<String>()
                     val previouslyFrozen = mutableSetOf<String>()
+                    val preservedSuspensions = mutableSetOf<String>()
+                    val fallbackBlocked = mutableSetOf<String>()
+                    val fallbackAttempted = mutableSetOf<String>()
+                    val fallbackIdentities = mutableMapOf<String, Int>()
+                    val fallbackCapabilities = if (rebootSafeDisableFallback)
+                        packages.chunked(64).flatMap { HShizuku.suspensionCapabilities(it, trace).entries }
+                            .associate { it.key to it.value }
+                    else emptyMap()
                     val shellDisable = mode == HailData.MODE_SHIZUKU_DISABLE &&
                         lookup.disableSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
                     fun recordFailure(pkg: String, error: Exception) {
@@ -213,6 +281,8 @@ object AppManager {
                         HLog.e(error)
                         val cause = (error as? InvocationTargetException)?.targetException ?: error
                         failureReasons[pkg] = (cause.message?.lineSequence()?.firstOrNull() ?: cause.javaClass.simpleName).take(350)
+                        if (rebootSafeRequest && cause is SuspensionFailure && cause.mayUseRequestedDisable)
+                            suspensionFallbackCandidates?.add(pkg)
                         if (frozen && shellDisable) automaticFreezeRestrictions.record(pkg, mode,
                             cause, android.os.SystemClock.elapsedRealtime())
                     }
@@ -220,12 +290,36 @@ object AppManager {
                         state = packageState@{ pkg ->
                             mutationJob.ensureActive()
                             val record = if (packages.size >= 8) lookup.fromInventory(pkg, forChange = true) else lookup.find(pkg)
-                            // Automation applies to apps that can run in this profile. Explicit
-                            // per-app controls may still change retained system settings.
+                            // Bulk controls apply to installed apps. An explicit per-app control
+                            // may still change a retained system setting.
                             if (installedOnly && record != null && !record.installed) {
                                 trace?.event("package_state", pkg, "installed" to false,
-                                    "retainedMetadata" to true, "automaticSkip" to true)
+                                    "retainedMetadata" to true, "installedOnlySkip" to true)
                                 return@packageState AppInfo.State.NOT_INSTALLED
+                            }
+                            if (rebootSafeDisableFallback && record?.installed == true) {
+                                val fresh = runCatching { lookup.shizuku?.application(pkg) }
+                                    .onFailure { trace?.error("fallback_readback_failed", pkg, it) }.getOrNull()
+                                val blocked = when {
+                                    fresh == null -> "Fresh installed-package state is unavailable"
+                                    !PackageReadbackIdentity.matches(pkg, fresh.packageName, fresh.uid, HPackages.myUserId) ||
+                                        fresh.uid != record.info?.uid -> "Package identity changed before freeze fallback"
+                                    RebootSafeFreeze.isEssential(pkg) -> "Essential apps cannot use a freeze fallback"
+                                    fallbackCapabilities[pkg] != SuspensionCapability.ALLOWED ->
+                                        "Android suspension policy did not authorize a compatibility fallback"
+                                    else -> null
+                                }
+                                if (blocked != null) {
+                                    fallbackBlocked += pkg
+                                    recordFailure(pkg, IllegalStateException(blocked))
+                                    return@packageState AppInfo.State.UNFROZEN
+                                }
+                                if (fresh != null && fresh.flags and ApplicationInfo.FLAG_SUSPENDED != 0) {
+                                    // A concurrently completed suspension already meets the original request.
+                                    preservedSuspensions += pkg
+                                    return@packageState AppInfo.State.FROZEN
+                                }
+                                if (fresh != null) fallbackIdentities[pkg] = fresh.uid
                             }
                             if (shellDisable &&
                                 (record?.enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED ||
@@ -272,7 +366,32 @@ object AppManager {
                                     if (service == null) {
                                         trace?.skipped(null, "Authorized Shizuku package service unavailable")
                                         emptySet()
-                                    } else service.setDisabled(batch, frozen, singleWrites, trace, ::recordFailure)
+                                    } else {
+                                        val permitted = if (rebootSafeDisableFallback) {
+                                            // Revalidate policy and identity immediately before each bounded write.
+                                            val policies = HShizuku.suspensionCapabilities(batch, trace)
+                                            batch.filter { pkg ->
+                                                if (pkg in fallbackBlocked) false else {
+                                                    val fresh = runCatching { service.application(pkg) }.getOrNull()
+                                                    val valid = fresh != null && fresh.enabled &&
+                                                        PackageReadbackIdentity.matches(pkg, fresh.packageName, fresh.uid, HPackages.myUserId) &&
+                                                        fresh.flags and ApplicationInfo.FLAG_SUSPENDED == 0 &&
+                                                        fresh.uid == fallbackIdentities[pkg] &&
+                                                        policies[pkg] == SuspensionCapability.ALLOWED && !RebootSafeFreeze.isEssential(pkg)
+                                                    if (!valid) recordFailure(pkg, IllegalStateException(
+                                                        "Package state, identity or policy changed before freeze fallback"))
+                                                    valid
+                                                }
+                                            }
+                                        } else batch
+                                        if (rebootSafeDisableFallback && !RebootSafeFreeze.beginDisableFallback(permitted.toSet())) {
+                                            permitted.forEach { recordFailure(it, IllegalStateException("Could not persist freeze recovery provenance")) }
+                                            emptySet()
+                                        } else {
+                                            if (rebootSafeDisableFallback) fallbackAttempted += permitted
+                                            service.setDisabled(permitted, frozen, singleWrites, trace, ::recordFailure)
+                                        }
+                                    }
                                 }
                                 HailData.MODE_SHIZUKU_SUSPEND -> {
                                     // Persist the recovery route before writing the Android state.
@@ -310,7 +429,7 @@ object AppManager {
                         scanned.copy(unchanged = emptySet()) else scanned
                     val checks = when {
                         frozen && mode.endsWith(HailData.DISABLE) ->
-                            lookup.verifyDisabled(applied.changed + applied.unchanged, retainedSettings)
+                            lookup.verifyDisabled((applied.changed + applied.unchanged) - preservedSuspensions, retainedSettings)
                         retainedSettings.isNotEmpty() ->
                             lookup.verifyRetainedEnabled(retainedSettings.filterTo(mutableSetOf()) { it in applied.changed || it in applied.unchanged })
                         else -> PackageLookup.Verification()
@@ -328,6 +447,28 @@ object AppManager {
                     if (!frozen && mode == HailData.MODE_SHIZUKU_SUSPEND) {
                         RebootSafeFreeze.forget(result.changed + result.unchanged)
                     }
+                    if (mode == HailData.MODE_SHIZUKU_SUSPEND)
+                        RebootSafeFreeze.forgetDisabledFallbacks(result.changed + result.unchanged)
+                    val verifiedFallbacks = if (rebootSafeDisableFallback)
+                        (result.changed + result.unchanged) - retainedSettings - preservedSuspensions else emptySet()
+                    if (rebootSafeDisableFallback) {
+                        val cleared = (fallbackAttempted - verifiedFallbacks).filterTo(mutableSetOf()) { pkg ->
+                            runCatching { lookup.shizuku?.application(pkg) }.getOrNull()?.let {
+                                it.packageName == pkg && it.uid == fallbackIdentities[pkg] &&
+                                    it.uid >= 0 && it.uid / 100000 == HPackages.myUserId && it.enabled
+                            } == true
+                        }
+                        if (!RebootSafeFreeze.settleDisableFallback(verifiedFallbacks, cleared))
+                            trace?.event("recovery_provenance_pending", null, "packages" to verifiedFallbacks.size)
+                    } else if (!frozen && mode.endsWith(HailData.DISABLE)) {
+                        RebootSafeFreeze.forgetDisabledFallbacks((result.changed + result.unchanged + result.notInstalled) - retainedSettings)
+                    } else if (frozen && mode.endsWith(HailData.DISABLE)) {
+                        // A prior process may have died after writing disable but before journaling readback.
+                        val pending = RebootSafeFreeze.pendingDisabledFallbacks()
+                        val verifiedPending = ((result.changed + result.unchanged) - retainedSettings).intersect(pending)
+                        RebootSafeFreeze.settleDisableFallback(verifiedPending, result.notInstalled.intersect(pending))
+                    }
+                    RebootSafeFreeze.forgetDisabledFallbacks(result.notInstalled)
                     trace?.event("package_verification_complete", null, "changed" to result.changed.size,
                         "unchanged" to result.unchanged.size, "failed" to result.failed.size,
                         "retainedSettings" to checks.retained.size)
@@ -362,10 +503,11 @@ object AppManager {
                     } else null
                     trace?.event("batch_result", null, "changed" to result.changed.size, "unchanged" to result.unchanged.size,
                         "missing" to result.missing.size, "notInstalled" to result.notInstalled.size, "failed" to result.failed.size,
-                        "retainedSettings" to checks.retained.size)
+                        "retainedSettings" to checks.retained.size, "effectiveBackend" to mode,
+                        "recoveryFallbacks" to verifiedFallbacks.size)
                     result.copy(failureMessage = failureMessage, failureReasons = failureReasons,
                         retainedSettings = checks.retained, firewallFailures = firewallFailures,
-                        previouslyFrozen = previouslyFrozen.toSet())
+                        previouslyFrozen = previouslyFrozen.toSet(), recoveryFallbacks = verifiedFallbacks)
                 }
             }
             // Resource loading is presentation work, not part of the serialized Android mutation.
@@ -390,7 +532,7 @@ object AppManager {
                 changed.tryEmit(Unit)
                 app.setAutoFreezeService()
             }
-            trace?.event("operation_returned")
+            trace?.event("backend_returned", null, "effectiveBackend" to mode)
         }
     }
 
@@ -402,11 +544,39 @@ object AppManager {
                 val info = HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
                 if (info == null || !info.enabled || HPackages.isHidden(info) ||
                     info.flags and ApplicationInfo.FLAG_SUSPENDED != 0) return@withContext false
+                RebootSafeFreeze.forgetDisabledFallbacks(setOf(pkg))
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || pkg !in FreezeFirewall.tracked(app))
                     RebootSafeFreeze.forget(setOf(pkg))
                 true
             }
         }
+
+    /** Resolve a write-ahead fallback journal with fresh state before presenting its recovery method. */
+    private fun reconcileRecoveryMethods(packages: Set<String>?, trace: DecisionTrace?) {
+        val recorded = RebootSafeFreeze.disabledFallbacks() + RebootSafeFreeze.pendingDisabledFallbacks()
+        val targets = if (packages == null) recorded else recorded.intersect(packages)
+        if (targets.isEmpty()) return
+        val lookup = PackageLookup(HailData.MODE_SHIZUKU_DISABLE, trace)
+        val disabled = linkedSetOf<String>()
+        val cleared = linkedSetOf<String>()
+        val unsuspended = linkedSetOf<String>()
+        for (pkg in targets) {
+            val record = lookup.find(pkg) ?: continue // Missing evidence does not prove an uninstall.
+            val info = record.info
+            if (info == null || info.packageName != pkg || info.uid < 0 || info.uid / 100000 != HPackages.myUserId) continue
+            when {
+                !record.installed -> { cleared += pkg; unsuspended += pkg }
+                HTarget.N && info.flags and ApplicationInfo.FLAG_SUSPENDED != 0 -> cleared += pkg
+                info.enabled && !HPackages.isHidden(info) -> { cleared += pkg; unsuspended += pkg }
+                !info.enabled && record.enabledSetting in setOf(PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER) -> disabled += pkg
+            }
+        }
+        val saved = RebootSafeFreeze.settleDisableFallback(disabled, cleared)
+        if (saved) RebootSafeFreeze.forget(unsuspended)
+        trace?.event("recovery_methods_reconciled", null, "verifiedDisabled" to disabled.size,
+            "cleared" to cleared.size, "pending" to (targets - disabled - cleared).size, "persisted" to saved)
+    }
 
     /** Package broadcasts are scoped; resume/reconnect requests still verify every tracked rule. */
     suspend fun reconcileFreezeFirewall(packages: Set<String>? = null,
@@ -422,6 +592,7 @@ object AppManager {
                 trace?.event("mutation_started", null,
                     "lockWaitMs" to (android.os.SystemClock.elapsedRealtime() - queuedAt).coerceAtLeast(0))
                 withContext(Dispatchers.IO) {
+                    reconcileRecoveryMethods(request.packages, trace)
                     val tracked = FreezeFirewall.tracked(app)
                     // Pending and unverified rules remain retryable even when a different
                     // tracked package triggered this scan. Never acquire an untracked rule.

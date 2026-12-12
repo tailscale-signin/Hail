@@ -12,7 +12,8 @@ class HelperMigrationPolicyTest {
         assertTrue(HelperMigrationPolicy.mayReplace(4710, false, false))
         assertTrue(HelperMigrationPolicy.mayReplace(4711, false, false))
         assertTrue(HelperMigrationPolicy.mayReplace(4712, false, false))
-        for (version in listOf(-1, 0, 1, 4606, 4713, 4800)) {
+        assertTrue(HelperMigrationPolicy.mayReplace(4713, false, false))
+        for (version in listOf(-1, 0, 1, 4606, HelperMigrationPolicy.CURRENT_VERSION, 4800)) {
             assertFalse(HelperMigrationPolicy.mayReplace(version, false, false))
         }
     }
@@ -31,6 +32,8 @@ class HelperMigrationPolicyTest {
         assertFalse(HelperMigrationPolicy.mayReplace(4711, false, true))
         assertFalse(HelperMigrationPolicy.mayReplace(4712, true, false))
         assertFalse(HelperMigrationPolicy.mayReplace(4712, false, true))
+        assertFalse(HelperMigrationPolicy.mayReplace(4713, true, false))
+        assertFalse(HelperMigrationPolicy.mayReplace(4713, false, true))
     }
 
     @Test fun capabilitiesAreNegotiatedSeparatelyFromBatchSupport() {
@@ -44,6 +47,8 @@ class HelperMigrationPolicyTest {
         assertTrue(HelperMigrationPolicy.supportsDiagnostics(4712))
         assertTrue(HelperMigrationPolicy.supportsUidBatches(4713))
         assertTrue(HelperMigrationPolicy.supportsDiagnostics(4713))
+        assertTrue(HelperMigrationPolicy.supportsUidBatches(HelperMigrationPolicy.CURRENT_VERSION))
+        assertTrue(HelperMigrationPolicy.supportsDiagnostics(HelperMigrationPolicy.CURRENT_VERSION))
         for (version in listOf(null, 0, 4607, 4708, 4800)) {
             assertFalse(HelperMigrationPolicy.supportsUidBatches(version))
             assertFalse(HelperMigrationPolicy.supportsDiagnostics(version))
@@ -53,6 +58,7 @@ class HelperMigrationPolicyTest {
     @Test fun eventOnlyObserverNeverFallsBackToPollingAnOlderHelper() {
         assertTrue(HelperMigrationPolicy.supportsForegroundObserver(4712))
         assertTrue(HelperMigrationPolicy.supportsForegroundObserver(4713))
+        assertTrue(HelperMigrationPolicy.supportsForegroundObserver(HelperMigrationPolicy.CURRENT_VERSION))
         for (version in listOf(null, 0, 4607, 4708, 4709, 4710, 4711, 4800)) {
             assertFalse(HelperMigrationPolicy.supportsForegroundObserver(version))
         }

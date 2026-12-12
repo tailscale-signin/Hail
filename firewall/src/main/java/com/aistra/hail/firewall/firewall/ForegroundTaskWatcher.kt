@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import rikka.shizuku.Shizuku
+import org.json.JSONObject
 
 object ForegroundTaskWatcher {
 
@@ -41,6 +42,45 @@ object ForegroundTaskWatcher {
         private set
     @Volatile private var taskConsumer: ((String) -> Unit)? = null
     fun isStale(now: Long = SystemClock.elapsedRealtime()): Boolean = health.stale(now)
+    enum class StartReason { START_REQUEST, OBSERVE_EVENTS, STALE_SUBSCRIPTION, MODE_CHANGED, DISCONNECTED }
+    private val restartReasons = linkedMapOf<StartReason, Int>()
+    private var lastStartReason: StartReason? = null
+    private var startFailures = 0
+    private var fallbackSampleAt = -1L
+    private var fallbackAvailable = false
+
+    /** Read-only evidence; fallback timestamps never refresh subscription health. */
+    fun diagnosticSnapshot(now: Long = SystemClock.elapsedRealtime()): JSONObject = synchronized(lifecycleLock) {
+        val active = health.state.active
+        val stale = health.stale(now)
+        JSONObject().apply {
+            put("active", active)
+            put("stale", stale)
+            put("subscriptionStale", stale)
+            put("observationOnly", observationOnly)
+            put("mode", if (observationOnly) "EVENT_OBSERVER" else if (mode != null) "ENFORCING" else "INACTIVE")
+            put("status", ForegroundDiagnosticState.status(active, observationOnly, stale, fallbackSampleAt, fallbackAvailable, now))
+            put("sampleAgeMs", ForegroundDiagnosticState.age(health.state.sampleAt, now) ?: JSONObject.NULL)
+            put("fallbackSampleAgeMs", ForegroundDiagnosticState.age(fallbackSampleAt, now) ?: JSONObject.NULL)
+            put("fallbackAvailable", fallbackAvailable)
+            put("fallbackFresh", fallbackAvailable && ForegroundDiagnosticState.age(fallbackSampleAt, now)
+                ?.let { it < ForegroundMonitorPolicy.WATCHDOG_MS } == true)
+            put("watchdogMs", ForegroundMonitorPolicy.WATCHDOG_MS)
+            put("fallbackIntervalMs", ForegroundMonitorPolicy.FALLBACK_PROBE_MS)
+            put("restarts", restartCount)
+            put("restartCounterScope", "CURRENT_PROCESS_START_ATTEMPTS_AFTER_FIRST")
+            put("startFailures", startFailures)
+            put("lastStartReason", lastStartReason?.name ?: JSONObject.NULL)
+            put("restartReasons", JSONObject().apply { restartReasons.forEach { (reason, count) -> put(reason.name, count) } })
+        }
+    }
+
+    internal fun recordFallback(owner: Any, sampledAt: Long, available: Boolean) = synchronized(lifecycleLock) {
+        if (health.belongsTo(owner)) {
+            fallbackSampleAt = sampledAt
+            fallbackAvailable = available
+        }
+    }
 
     @Volatile
     var mode: WorkingMode? = null
@@ -55,7 +95,8 @@ object ForegroundTaskWatcher {
         health.belongsTo(owner) && health.state.active
     }
 
-    suspend fun start(context: Context, owner: Any, observeOnly: Boolean = false, onTask: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    suspend fun start(context: Context, owner: Any, observeOnly: Boolean = false,
+        reason: StartReason = StartReason.START_REQUEST, onTask: (String) -> Unit): Boolean = withContext(Dispatchers.IO) {
         startLock.withLock {
             val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
             val working = WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))
@@ -67,7 +108,11 @@ object ForegroundTaskWatcher {
                 taskConsumer = onTask
                 mode = working
                 observationOnly = observeOnly
-                if (hasStarted) restartCount++
+                if (hasStarted) {
+                    restartCount++
+                    restartReasons[reason] = (restartReasons[reason] ?: 0) + 1
+                }
+                lastStartReason = reason
                 hasStarted = true
                 generation
             }
@@ -91,7 +136,9 @@ object ForegroundTaskWatcher {
                 job.ensureActive()
                 val accepted = synchronized(lifecycleLock) {
                     if (!health.belongsTo(owner) || health.state.generation != expectedGeneration) false
-                    else health.connected(expectedGeneration, started).also { if (!it) closeResourcesLocked() }
+                    else health.connected(expectedGeneration, started).also {
+                        if (!it) { startFailures++; closeResourcesLocked() }
+                    }
                 }
                 if (!accepted && health.state.generation == expectedGeneration) onTask("")
                 accepted
@@ -104,7 +151,7 @@ object ForegroundTaskWatcher {
                 Log.w(TAG, "Foreground watch failed to start", t)
                 val notify = synchronized(lifecycleLock) {
                     if (!health.belongsTo(owner) || health.state.generation != expectedGeneration) false
-                    else { health.failed(expectedGeneration); closeResourcesLocked(); true }
+                    else { health.failed(expectedGeneration); startFailures++; closeResourcesLocked(); true }
                 }
                 if (notify) onTask("")
                 false
@@ -138,6 +185,8 @@ object ForegroundTaskWatcher {
         taskConsumer = null
         mode = null
         observationOnly = false
+        fallbackSampleAt = -1L
+        fallbackAvailable = false
     }
 
     fun invalidateShizuku() {
@@ -151,6 +200,8 @@ object ForegroundTaskWatcher {
                 taskConsumer = null
                 mode = null
                 observationOnly = false
+                fallbackSampleAt = -1L
+                fallbackAvailable = false
                 shizukuListener = null
                 shizukuService = null
                 consumer
