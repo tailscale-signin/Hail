@@ -237,7 +237,13 @@ object ManualFirewallState {
             if (FirewallRetryPolicy.mayRetry(failures)) next.add(key) else next.remove(key)
             if (key !in evidence) evidence[key] = failures.joinToString(" ")
         }
-        val retained = failures(prefs).record(evidence, fullyResolved && errors.isEmpty() && !hasPending(prefs))
+        val previous = failures(prefs)
+        // A newly present verified request resolves only an exact, obsolete
+        // no-target failure. Unrelated and legacy failure evidence stays intact.
+        val requested = requestedKeys(prefs)
+        val withTargets = if (verifiedKeys(prefs).any { it in requested } &&
+            previous.failures["_firewall"] == setOf("NO_TARGETS")) previous.complete(setOf("_firewall")) else previous
+        val retained = withTargets.record(evidence, fullyResolved && errors.isEmpty() && !hasPending(prefs))
         check(writeFailures(prefs.edit().putStringSet(KEY_RETRYABLE, next)
             .remove(KEY_IN_FLIGHT).remove(KEY_CHAIN_IN_FLIGHT), retained).commit()) {
             "Could not persist firewall retry state [POLICY_STORE_FAILED]"

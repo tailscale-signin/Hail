@@ -1,6 +1,7 @@
-Fix freezing when Android refuses reboot-safe suspension, with verified compatibility recovery and standard-freeze fallback for eligible apps.
-Skip unavailable packages in bulk freeze actions.
+Fix Android suspension refusals with verified retries and standard-freeze fallback for eligible apps.
+Skip apps no longer installed in bulk freeze actions.
 Show when a frozen app needs Shizuku after a restart.
 Reduce duplicate Home refreshes.
 Improve firewall target resolution and foreground health reporting.
-Keep complete action summaries, correct batch timings, and report fresh diagnostic readback separately from saved state.
+Prevent false protection when all selected firewall targets are absent.
+Keep action summaries, correct batch timings, and distinguish live rule checks from saved state.

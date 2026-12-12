@@ -81,17 +81,20 @@ object FirewallUtils {
             val absentCandidates = errors.filterValues { "PACKAGE_NOT_INSTALLED" in FirewallFailureCategories.of(listOf(it)) }.keys
             val absent = PerUidFirewall.absentUnownedRequestKeys(context, absentCandidates)
             if (absent.isNotEmpty()) {
+                val exhaustedRequest = ManualFirewallActivationPolicy.allRequestedTargetsAbsent(
+                    ManualFirewallState.intent(prefs), ManualFirewallState.requestedKeys(prefs), absent)
                 ManualFirewallState.retireAbsentRequests(prefs, absent)
                 absent.forEach(errors::remove)
                 // Completing an absent request establishes no block and never adds
                 // it to verifiedKeys. Live or uncertain identities remain pending.
-                if (errors.isEmpty() && !ManualFirewallState.hasPending(prefs)) {
-                    if (ManualFirewallState.intent(prefs) && ManualFirewallState.requestedKeys(prefs).isEmpty() &&
-                        !firewallMode(prefs).allowsDynamicSelection()) {
-                        errors["_firewall"] = "No installed eligible app targets remain [NO_TARGETS]"
-                        success = false
-                    } else success = true
-                }
+                if (exhaustedRequest) {
+                    errors["_firewall"] = listOfNotNull(errors["_firewall"],
+                        "No installed eligible app targets remain [NO_TARGETS]").joinToString("; ")
+                    success = false
+                    // Keep selection, intent and owned-chain recovery. This changes
+                    // only the manual enabled presentation, never another owner's rule.
+                    saveFirewallEnabled(context, prefs, false)
+                } else if (errors.isEmpty() && !ManualFirewallState.hasPending(prefs)) success = true
             }
             if (!success && errors.isEmpty()) errors["_firewall"] = "Firewall operation could not be verified"
             val fullyResolved = performed && success && errors.isEmpty() && !ManualFirewallState.hasPending(prefs) &&
@@ -534,7 +537,7 @@ object FirewallUtils {
         ManualFirewallState.recordResults(prefs, requested.toSet(), allow.toSet(), confirmed, verifiedAllows)
         // Uncertain previous rules remain in the ownership journal, but are not advertised as verified.
         saveActivePackages(prefs, confirmed + protectedActive)
-        if (confirmed.isNotEmpty() || mode.allowsDynamicSelection()) {
+        if (ManualFirewallActivationPolicy.shouldEnable(mode, requested, confirmed)) {
             saveFirewallEnabled(context, prefs, true)
             if (prefs.getBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, false)) {
                 withContext(Dispatchers.Main) { FloatingButtonService.start(context) }

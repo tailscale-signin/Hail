@@ -30,6 +30,72 @@ class ManualFirewallStateTest {
         assertEquals(listOf(250L, 1000L, 3000L), FirewallRetryPolicy.delaysMs)
     }
 
+    @Test fun absentLastRequestRemainsFailedAfterUnrelatedCleanupCompletes() {
+        val prefs = MemoryPreferences()
+        prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, setOf("absent")).commit()
+        ManualFirewallState.recordRequest(prefs, setOf("absent"), setOf("cleanup"), intent = true)
+        assertTrue(ManualFirewallActivationPolicy.allRequestedTargetsAbsent(true,
+            ManualFirewallState.requestedKeys(prefs), setOf("absent")))
+        ManualFirewallState.retireAbsentRequests(prefs, setOf("absent"))
+        ManualFirewallState.recordRetryability(prefs, mapOf("_firewall" to "[NO_TARGETS]",
+            "cleanup" to "[UID_RULE_CONFLICT]"))
+        assertEquals(setOf("cleanup"), ManualFirewallState.pendingAllows(prefs))
+        assertEquals(FirewallProtectionState.FAILED, ManualFirewallState.protection(prefs))
+
+        ManualFirewallState.recordResults(prefs, emptySet(), setOf("cleanup"), emptySet(), setOf("cleanup"))
+        ManualFirewallState.recordRetryability(prefs, emptyMap())
+        assertTrue(ManualFirewallState.requestedKeys(prefs).isEmpty())
+        assertTrue(ManualFirewallState.verifiedKeys(prefs).isEmpty())
+        assertFalse(ManualFirewallState.hasPending(prefs))
+        assertEquals(setOf("NO_TARGETS"), ManualFirewallState.pendingDiagnostics(prefs).outstandingCategories)
+        assertEquals(FirewallProtectionState.FAILED, ManualFirewallState.protection(prefs))
+        assertTrue(ManualFirewallState.intent(prefs))
+        assertEquals(setOf("absent"), prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, null))
+    }
+
+    @Test fun newlyAddedTargetClearsNoTargetsOnlyAfterItsDenyIsVerified() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, emptySet(), emptySet(), intent = true)
+        ManualFirewallState.recordRetryability(prefs, mapOf("_firewall" to "[NO_TARGETS]"))
+        ManualFirewallState.recordRequest(prefs, setOf("live"), emptySet())
+        ManualFirewallState.recordRetryability(prefs, mapOf("live" to "[UID_READBACK_UNAVAILABLE]"))
+        assertTrue("NO_TARGETS" in ManualFirewallState.pendingDiagnostics(prefs).outstandingCategories)
+        assertEquals(FirewallProtectionState.FAILED, ManualFirewallState.protection(prefs))
+
+        ManualFirewallState.recordResults(prefs, setOf("live"), emptySet(), setOf("live"), emptySet())
+        ManualFirewallState.recordRetryability(prefs, emptyMap())
+        assertEquals(setOf("live"), ManualFirewallState.requestedKeys(prefs))
+        assertEquals(setOf("live"), ManualFirewallState.verifiedKeys(prefs))
+        assertFalse(ManualFirewallState.hasPending(prefs))
+        assertEquals(0, ManualFirewallState.pendingDiagnostics(prefs).outstandingFailures)
+        assertEquals(FirewallProtectionState.PROTECTED, ManualFirewallState.protection(prefs))
+    }
+
+    @Test fun noTargetsRecoveryPreservesUnrelatedGlobalAndLegacyFailures() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("live"), emptySet(), intent = true)
+        ManualFirewallState.recordRetryability(prefs, mapOf("_firewall" to "[NO_TARGETS]",
+            "_watcher" to "[BACKEND_NOT_READY]"))
+        prefs.edit().putInt(ManualFirewallState.KEY_FAILURE_COUNT, 3).commit() // One older unclassified failure.
+        ManualFirewallState.recordResults(prefs, setOf("live"), emptySet(), setOf("live"), emptySet())
+        ManualFirewallState.recordRetryability(prefs, emptyMap())
+        val pending = ManualFirewallState.pendingDiagnostics(prefs)
+        assertEquals(2, pending.outstandingFailures)
+        assertEquals(setOf("BACKEND_NOT_READY", "UNCLASSIFIED"), pending.outstandingCategories)
+        assertEquals(FirewallProtectionState.PARTIAL, ManualFirewallState.protection(prefs))
+    }
+
+    @Test fun verifiedTargetDoesNotEraseOtherFailureCategoriesAlongsideNoTargets() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("live"), emptySet(), intent = true)
+        ManualFirewallState.recordRetryability(prefs, mapOf("_firewall" to "[NO_TARGETS] [OPERATION_EXCEPTION]"))
+        ManualFirewallState.recordResults(prefs, setOf("live"), emptySet(), setOf("live"), emptySet())
+        ManualFirewallState.recordRetryability(prefs, emptyMap())
+        assertEquals(setOf("NO_TARGETS", "OPERATION_EXCEPTION"),
+            ManualFirewallState.pendingDiagnostics(prefs).outstandingCategories)
+        assertEquals(FirewallProtectionState.PARTIAL, ManualFirewallState.protection(prefs))
+    }
+
     @Test fun partialCompletionPreservesSelectedAppsAndDurablePendingTargets() {
         val prefs = MemoryPreferences()
         prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, setOf("a", "b")).commit()
