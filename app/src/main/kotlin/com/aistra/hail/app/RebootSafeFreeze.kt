@@ -7,6 +7,7 @@ import androidx.preference.PreferenceManager
 import com.aistra.hail.BuildConfig
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.utils.HPackages
+import com.aistra.hail.utils.PackageReadbackIdentity
 
 /** Pure routing policy: never silently enable an existing hard-disabled app. */
 internal object RebootSafePolicy {
@@ -28,10 +29,40 @@ internal object RebootSafePolicy {
  * turned off without stranding an app. Android's installed/suspended state is authoritative. */
 internal object RebootSafeFreeze {
     private const val TRACKED = "reboot_safe_suspensions_v1"
+    private const val DISABLE_FALLBACKS = "reboot_safe_disable_fallbacks_v1"
+    private const val PENDING_DISABLE_FALLBACKS = "reboot_safe_pending_disable_fallbacks_v1"
     private val preferences get() = PreferenceManager.getDefaultSharedPreferences(app)
     private val supported get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
     @Synchronized fun tracked(): Set<String> = preferences.getStringSet(TRACKED, emptySet())?.toSet().orEmpty()
+
+    /** Only readback-verified ordinary freezes are presented as fallback freezes. */
+    @Synchronized fun disabledFallbacks(): Set<String> =
+        preferences.getStringSet(DISABLE_FALLBACKS, emptySet())?.toSet().orEmpty()
+
+    @Synchronized fun pendingDisabledFallbacks(): Set<String> =
+        preferences.getStringSet(PENDING_DISABLE_FALLBACKS, emptySet())?.toSet().orEmpty()
+
+    /** Preserve provenance before the write; a process death must not imply native offline recovery. */
+    @Synchronized fun beginDisableFallback(packages: Set<String>): Boolean = packages.isEmpty() ||
+        preferences.edit().putStringSet(PENDING_DISABLE_FALLBACKS, pendingDisabledFallbacks() + packages).commit()
+
+    @Synchronized fun settleDisableFallback(verified: Set<String>, cleared: Set<String> = emptySet()): Boolean {
+        if (verified.isEmpty() && cleared.isEmpty()) return true
+        return preferences.edit()
+            .putStringSet(DISABLE_FALLBACKS, (disabledFallbacks() - cleared) + verified)
+            .putStringSet(PENDING_DISABLE_FALLBACKS, pendingDisabledFallbacks() - verified - cleared)
+            .putStringSet(TRACKED, tracked() - verified)
+            .commit()
+    }
+
+    @Synchronized fun forgetDisabledFallbacks(packages: Set<String>): Boolean {
+        if (packages.isEmpty()) return true
+        return preferences.edit()
+            .putStringSet(DISABLE_FALLBACKS, disabledFallbacks() - packages)
+            .putStringSet(PENDING_DISABLE_FALLBACKS, pendingDisabledFallbacks() - packages)
+            .commit()
+    }
 
     @Synchronized fun remember(packages: Set<String>): Boolean {
         if (packages.isEmpty()) return true
@@ -54,12 +85,13 @@ internal object RebootSafeFreeze {
 
     fun offlineRecoveryAllowed(pkg: String, mode: String): Boolean =
         supported && mode.startsWith(HailData.SHIZUKU) && pkg != BuildConfig.APPLICATION_ID &&
+            pkg !in disabledFallbacks() && pkg !in pendingDisabledFallbacks() &&
             (pkg in tracked() || (HailData.rebootSafeFreezing && HailData.isChecked(pkg)))
 
     fun route(pkg: String, frozen: Boolean, enabled: Boolean, tracked: Set<String>): RebootSafePolicy.Route {
         val info = HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
         val managed = HailData.isChecked(pkg)
-        val installed = info != null && info.flags and ApplicationInfo.FLAG_INSTALLED != 0
+        val installed = PackageReadbackIdentity.matches(pkg, info?.packageName, info?.uid, HPackages.myUserId)
         val appEnabled = info?.enabled == true && !HPackages.isHidden(info)
         val protect = frozen && enabled && managed && isEssential(pkg)
         val launchable = frozen && enabled && managed && appEnabled && !protect &&
@@ -68,7 +100,7 @@ internal object RebootSafeFreeze {
             info?.let(::suspended) == true, pkg in tracked, launchable, protect)
     }
 
-    private fun isEssential(pkg: String): Boolean {
+    internal fun isEssential(pkg: String): Boolean {
         if (pkg in setOf(BuildConfig.APPLICATION_ID, "android", "com.android.shell",
                 "com.android.settings", "com.android.systemui", "moe.shizuku.privileged.api")) return true
         val home = runCatching {
@@ -99,7 +131,8 @@ internal object RebootSafeFreeze {
             failureReasons = results.flatMap { it.failureReasons.entries }.associate { it.key to it.value },
             retainedSettings = results.flatMap { it.retainedSettings }.toSet(),
             firewallFailures = results.flatMap { it.firewallFailures.entries }.associate { it.key to it.value },
-            previouslyFrozen = results.flatMap { it.previouslyFrozen }.toSet()
+            previouslyFrozen = results.flatMap { it.previouslyFrozen }.toSet(),
+            recoveryFallbacks = results.flatMap { it.recoveryFallbacks }.toSet()
         )
     }
 }

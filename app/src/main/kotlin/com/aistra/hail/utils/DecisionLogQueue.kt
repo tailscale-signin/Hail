@@ -1,20 +1,29 @@
 package com.aistra.hail.utils
 
 /** Nonblocking admission for event tasks; export/clear barriers never compete for these slots. */
-internal class DecisionLogQueue(val eventLimit: Int, val payloadLimitBytes: Int) {
+internal class DecisionLogQueue(val eventLimit: Int, val payloadLimitBytes: Int,
+                               val reservedEvents: Int = 0, val reservedPayloadBytes: Int = 0) {
+    init {
+        require(eventLimit > 0 && payloadLimitBytes > 0)
+        require(reservedEvents in 0 until eventLimit && reservedPayloadBytes in 0 until payloadLimitBytes)
+    }
     private var pendingEvents = 0
     private var pendingBytes = 0
     private var peakEvents = 0
     private var peakBytes = 0
     private var droppedEvents = 0L
+    private var droppedPriorityEvents = 0L
 
     data class Stats(val pendingEvents: Int, val pendingPayloadBytes: Int, val peakPendingEvents: Int,
-                     val peakPendingPayloadBytes: Int, val droppedEvents: Long)
+                     val peakPendingPayloadBytes: Int, val droppedEvents: Long, val droppedPriorityEvents: Long)
 
-    @Synchronized fun acquire(payloadBytes: Int): Boolean {
+    @Synchronized fun acquire(payloadBytes: Int, priority: Boolean = false): Boolean {
         require(payloadBytes > 0)
-        if (pendingEvents >= eventLimit || payloadBytes > payloadLimitBytes - pendingBytes) {
+        val availableEvents = eventLimit - if (priority) 0 else reservedEvents
+        val availableBytes = payloadLimitBytes - if (priority) 0 else reservedPayloadBytes
+        if (pendingEvents >= availableEvents || payloadBytes > availableBytes - pendingBytes) {
             droppedEvents++
+            if (priority) droppedPriorityEvents++
             return false
         }
         pendingEvents++
@@ -31,5 +40,5 @@ internal class DecisionLogQueue(val eventLimit: Int, val payloadLimitBytes: Int)
         return pendingEvents == 0
     }
 
-    @Synchronized fun stats() = Stats(pendingEvents, pendingBytes, peakEvents, peakBytes, droppedEvents)
+    @Synchronized fun stats() = Stats(pendingEvents, pendingBytes, peakEvents, peakBytes, droppedEvents, droppedPriorityEvents)
 }

@@ -59,6 +59,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayout
 import java.text.Collator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -77,9 +78,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     private var listJob: Job? = null
     private var queryJob: Job? = null
     private var metadata: AppMetadataRepository.Snapshot? = null
-    private var metadataRefreshRequested = true
-    private var forceRefreshRequested = false
-    private var rolesRefreshRequested = false
+    private val refreshRequests = ListRefreshRequests()
     private var baseRows: Pair<Pair<AppMetadataRepository.Snapshot, List<HomeRow>>, List<HomeRow>>? = null
     private var lastLoggedView: Pair<String, String>? = null
     private var operations = 0
@@ -205,112 +204,141 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
 
     private fun updateCurrentList(refreshMetadata: Boolean = true, forceRefresh: Boolean = false,
                                   refreshRoles: Boolean = false, origin: String = "home_change") {
-        metadataRefreshRequested = metadataRefreshRequested || refreshMetadata || forceRefresh || refreshRoles
-        forceRefreshRequested = forceRefreshRequested || forceRefresh
-        rolesRefreshRequested = rolesRefreshRequested || refreshRoles
-        listJob?.cancel()
-        val search = AppSearchIndex.Query(query, HailData.fuzzySearch, HailData.nineKeySearch)
-        val id = tag?.second
-        val gray = HailData.grayscaleIcon
-        val font = HailData.homeFontSize
-        val members = HailData.checkedList.filter { query.isNotEmpty() || id in it.tagIdList }.map {
-            HomeRow(it, null, "", AppInfo.State.NOT_FOUND, it.pinned, it.whitelisted, false, gray, font)
+        refreshRequests.request(refreshMetadata, forceRefresh, refreshRoles, origin)
+        if (_binding == null || listJob?.isActive == true) return
+        // One consumer owns the shared load. State notifications never cancel and resubmit
+        // its role/metadata invalidations; newer requirements remain in the mailbox.
+        val worker = viewLifecycleOwner.lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            while (_binding != null) {
+                val request = refreshRequests.take() ?: break
+                try {
+                    if (!renderCurrentList(request)) {
+                        // Preserve force/role requirements for the next event without
+                        // spinning on a backend that is currently unavailable.
+                        refreshRequests.restore(request)
+                        break
+                    }
+                } catch (cancelled: CancellationException) {
+                    refreshRequests.restore(request)
+                    throw cancelled
+                }
+            }
         }
+        listJob = worker
+        worker.start()
+    }
+
+    private suspend fun renderCurrentList(request: ListRefreshRequests.Request): Boolean {
         val trace = DecisionLog.begin("home", "refresh", HailData.workingMode)
         val loggingView = trace?.let { it.session to HailData.workingMode }
-        trace?.event("refresh_started", null, "origin" to origin, "resumed" to isResumed,
-            "refreshMetadata" to metadataRefreshRequested, "forceRefresh" to forceRefreshRequested,
-            "refreshRoles" to rolesRefreshRequested)
-        listJob = viewLifecycleOwner.lifecycleScope.launch {
-            try {
-                val source = if (metadataRefreshRequested || metadata == null)
-                    AppMetadataRepository.snapshot(forceRefreshRequested, refreshRoles = rolesRefreshRequested)
-                    else requireNotNull(metadata)
-                val reused = source === metadata
-                metadata = source
-                metadataRefreshRequested = false
-                forceRefreshRequested = false
-                rolesRefreshRequested = false
-                trace?.event("metadata_ready", null, "entries" to source.entries.size,
-                    "sameSnapshot" to reused,
-                    "snapshotAgeMs" to (android.os.SystemClock.elapsedRealtime() - source.capturedAt))
-                val baseKey = source to members
-                val previousRows = baseRows
-                val ordered = previousRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.IO) {
-                    // A freeze changes state, not membership, pins or label order. Reuse the
-                    // last ordering on state-only deltas, but sort again after a label change.
-                    val previous = previousRows?.takeIf {
-                        it.first.first.key == source.key && it.first.second == members
-                    }?.second
-                    var orderChanged = previous == null
-                    val updated = (previous ?: members).map { row ->
-                        ensureActive()
-                        val entry = source.entries[row.info.packageName]
-                        val label = entry?.label ?: row.info.packageName
-                        if (row.label != label) orderChanged = true
-                        row.copy(application = entry?.info, label = label,
-                            state = entry?.state ?: AppInfo.State.NOT_FOUND, risk = entry?.risk ?: com.aistra.hail.app.AppRisk(),
-                            iconVersion = entry?.iconVersion ?: AppIconCache.version(row.info.packageName))
-                    }
-                    if (!orderChanged) updated else {
-                        val collator = Collator.getInstance()
-                        updated.sortedWith(compareByDescending<HomeRow> { it.pinned }
-                            .thenComparator { a, b -> collator.compare(a.label, b.label) })
-                    }
-                }.also { baseRows = baseKey to it }
-                val (blocked, pending) = withContext(Dispatchers.IO) {
-                    val verified = FreezeFirewall.activeKeys(app)
-                    val firewallPrefs = app.getSharedPreferences(
-                        com.aistra.hail.firewall.ui.MainActivity.PREF_NAME, android.content.Context.MODE_PRIVATE)
-                    verified to ((FreezeFirewall.tracked(app) - verified) +
-                        ManualFirewallState.pendingBlocks(firewallPrefs) + ManualFirewallState.pendingAllows(firewallPrefs))
+        trace?.event("refresh_started", null, "origin" to request.origins.joinToString(","), "resumed" to isResumed,
+            "refreshMetadata" to request.metadata, "forceRefresh" to request.force,
+            "refreshRoles" to request.roles)
+        try {
+            val source = if (request.metadata || metadata == null)
+                AppMetadataRepository.snapshot(request.force, refreshRoles = request.roles)
+                else requireNotNull(metadata)
+            val reused = source === metadata
+            metadata = source
+            // Read current presentation inputs after the load. A firewall/search event
+            // during that load is already covered; it does not need another snapshot.
+            refreshRequests.consumePresentation()
+            val search = AppSearchIndex.Query(query, HailData.fuzzySearch, HailData.nineKeySearch)
+            val id = tag?.second
+            val gray = HailData.grayscaleIcon
+            val font = HailData.homeFontSize
+            val members = HailData.checkedList.filter { query.isNotEmpty() || id in it.tagIdList }.map {
+                HomeRow(it, null, "", AppInfo.State.NOT_FOUND, it.pinned, it.whitelisted, false, gray, font)
+            }
+            trace?.event("metadata_ready", null, "entries" to source.entries.size,
+                "sameSnapshot" to reused,
+                "snapshotAgeMs" to (android.os.SystemClock.elapsedRealtime() - source.capturedAt))
+            val baseKey = source to members
+            val previousRows = baseRows
+            val ordered = previousRows?.takeIf { it.first == baseKey }?.second ?: withContext(Dispatchers.IO) {
+                // A freeze changes state, not membership, pins or label order. Reuse the
+                // last ordering on state-only deltas, but sort again after a label change.
+                val previous = previousRows?.takeIf {
+                    it.first.first.key == source.key && it.first.second == members
+                }?.second
+                var orderChanged = previous == null
+                val updated = (previous ?: members).map { row ->
+                    ensureActive()
+                    val entry = source.entries[row.info.packageName]
+                    val label = entry?.label ?: row.info.packageName
+                    if (row.label != label) orderChanged = true
+                    row.copy(application = entry?.info, label = label,
+                        state = entry?.state ?: AppInfo.State.NOT_FOUND, risk = entry?.risk ?: com.aistra.hail.app.AppRisk(),
+                        iconVersion = entry?.iconVersion ?: AppIconCache.version(row.info.packageName))
                 }
-                val rows = withContext(Dispatchers.Default) {
-                    ordered.mapNotNull { row ->
-                        ensureActive()
-                        val pkg = row.info.packageName
-                        val index = source.entries[pkg]?.search ?: AppSearchIndex(pkg, row.label)
-                        if (!index.matches(search)) return@mapNotNull null
-                        row.copy(firewallBlocked = pkg in blocked, firewallPending = pkg in pending,
-                            iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))
-                    }
+                if (!orderChanged) updated else {
+                    val collator = Collator.getInstance()
+                    updated.sortedWith(compareByDescending<HomeRow> { it.pinned }
+                        .thenComparator { a, b -> collator.compare(a.label, b.label) })
                 }
-                val previous = if (trace != null && lastLoggedView == loggingView)
-                    pagerAdapter.currentList.associate { it.info.packageName to it.state } else emptyMap()
-                rows.forEach { row ->
-                    if (trace != null && previous[row.info.packageName] != row.state) {
-                        val entry = source.entries[row.info.packageName]
-                        trace.event("home_row", row.info.packageName, "displayedState" to row.state.name,
-                            "installedForUser" to entry?.record?.installed, "hasMetadata" to (entry != null),
-                            "system" to entry?.info?.let(HPackages::isSystemApp), "reason" to when (row.state) {
-                                AppInfo.State.NOT_FOUND -> "No current-user installation evidence"
-                                AppInfo.State.NOT_INSTALLED -> "Retained metadata; no installed app for this user"
-                                AppInfo.State.FROZEN -> "Package matches the selected frozen-state check"
-                                AppInfo.State.UNFROZEN -> "Package is available under the selected mode"
-                            })
-                    }
+            }.also { baseRows = baseKey to it }
+            val (blocked, pending) = withContext(Dispatchers.IO) {
+                val verified = FreezeFirewall.activeKeys(app)
+                val firewallPrefs = app.getSharedPreferences(
+                    com.aistra.hail.firewall.ui.MainActivity.PREF_NAME, android.content.Context.MODE_PRIVATE)
+                verified to ((FreezeFirewall.tracked(app) - verified) +
+                    ManualFirewallState.pendingBlocks(firewallPrefs) + ManualFirewallState.pendingAllows(firewallPrefs))
+            }
+            val rows = withContext(Dispatchers.Default) {
+                ordered.mapNotNull { row ->
+                    ensureActive()
+                    val pkg = row.info.packageName
+                    val index = source.entries[pkg]?.search ?: AppSearchIndex(pkg, row.label)
+                    if (!index.matches(search)) return@mapNotNull null
+                    row.copy(firewallBlocked = pkg in blocked, firewallPending = pkg in pending,
+                        iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))
                 }
-                trace?.event("list_prepared", null, "managedInView" to members.size, "visible" to rows.size,
+            }
+            // A newer search, package change or firewall event wins before publishing rows.
+            if (refreshRequests.hasPending) {
+                trace?.event("refresh_coalesced", null, "reason" to "Newer list state is pending")
+                return true
+            }
+            val previous = if (trace != null && lastLoggedView == loggingView)
+                pagerAdapter.currentList.associate { it.info.packageName to it.state } else emptyMap()
+            rows.forEach { row ->
+                if (trace != null && previous[row.info.packageName] != row.state) {
+                    val entry = source.entries[row.info.packageName]
+                    trace.event("home_row", row.info.packageName, "displayedState" to row.state.name,
+                        "installedForUser" to entry?.record?.installed, "hasMetadata" to (entry != null),
+                        "system" to entry?.info?.let(HPackages::isSystemApp), "reason" to when (row.state) {
+                            AppInfo.State.NOT_FOUND -> "No current-user installation evidence"
+                            AppInfo.State.NOT_INSTALLED -> "Retained metadata; no installed app for this user"
+                            AppInfo.State.FROZEN -> "Package matches the selected frozen-state check"
+                            AppInfo.State.UNFROZEN -> "Package is available under the selected mode"
+                        })
+                }
+            }
+            trace?.event("list_prepared", null, "managedInView" to members.size, "visible" to rows.size,
+                "unavailable" to rows.count { it.state == AppInfo.State.NOT_FOUND },
+                "notInstalled" to rows.count { it.state == AppInfo.State.NOT_INSTALLED })
+            binding.empty.isVisible = rows.isEmpty()
+            val renderedBinding = binding
+            val renderedAdapter = pagerAdapter
+            showSelection(rows) {
+                if (_binding !== renderedBinding || pagerAdapter !== renderedAdapter) return@showSelection
+                lastLoggedView = loggingView
+                updateActionControls()
+                // AsyncListDiffer may skip an obsolete list. Time only a list it actually committed.
+                trace?.event("list_displayed", null, "managedInView" to members.size, "visible" to rows.size,
                     "unavailable" to rows.count { it.state == AppInfo.State.NOT_FOUND },
                     "notInstalled" to rows.count { it.state == AppInfo.State.NOT_INSTALLED })
-                binding.empty.isVisible = rows.isEmpty()
-                showSelection(rows) {
-                    lastLoggedView = loggingView
-                    updateActionControls()
-                    // AsyncListDiffer may skip an obsolete list. Time only a list it actually committed.
-                    trace?.event("list_displayed", null, "managedInView" to members.size, "visible" to rows.size,
-                        "unavailable" to rows.count { it.state == AppInfo.State.NOT_FOUND },
-                        "notInstalled" to rows.count { it.state == AppInfo.State.NOT_INSTALLED })
-                }
-                binding.refresh.isRefreshing = activeOperations > 0
-            } catch (cancelled: CancellationException) {
-                trace?.event("refresh_cancelled")
-                throw cancelled
-            } catch (error: Exception) {
-                trace?.error("refresh_failed", null, error)
-                HLog.e(error)
-                _binding?.refresh?.isRefreshing = activeOperations > 0
             }
+            binding.refresh.isRefreshing = activeOperations > 0
+            return true
+        } catch (cancelled: CancellationException) {
+            trace?.event("refresh_cancelled")
+            throw cancelled
+        } catch (error: Exception) {
+            trace?.error("refresh_failed", null, error)
+            HLog.e(error)
+            _binding?.refresh?.isRefreshing = activeOperations > 0
+            return false
         }
     }
 
@@ -897,6 +925,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         launchingPackages.clear()
         queryJob?.cancel()
         listJob?.cancel()
+        listJob = null
         baseRows = null
         (getActivity() as? MainActivity)?.takeIf { it.homeActionOwner === fabOwner }?.let { host ->
             host.homeActionOwner = null

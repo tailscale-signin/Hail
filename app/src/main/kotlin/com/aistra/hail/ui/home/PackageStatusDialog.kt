@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import com.aistra.hail.R
 import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
+import com.aistra.hail.app.RebootSafeFreeze
 import com.aistra.hail.databinding.DialogPackageStatusBinding
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.HPackages
@@ -129,6 +130,8 @@ class PackageStatusDialog : DialogFragment() {
             null -> if (record == null) R.string.package_unknown_here else R.string.package_retained_here
         }
         val stopConfirmed = record?.info?.let { !it.enabled && it.flags and android.content.pm.ApplicationInfo.FLAG_STOPPED != 0 } == true
+        val recoveryFallback = enabled == false && pkg in RebootSafeFreeze.disabledFallbacks()
+        val recoveryPending = pkg in RebootSafeFreeze.pendingDisabledFallbacks()
         val checkStop = method != null && enabled == false && !upgrade && !manifestDisabled && !stopConfirmed
         val storedStatus = when (storedSetting) {
             PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> R.string.package_retained_setting_default
@@ -154,6 +157,8 @@ class PackageStatusDialog : DialogFragment() {
                 getString(if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) R.string.authorize_shizuku else R.string.start_shizuku)
             else null,
             getString(status),
+            if (recoveryFallback) getString(R.string.reboot_safe_fallback_status) else null,
+            if (recoveryPending) getString(R.string.reboot_safe_fallback_pending) else null,
             if (hasLauncher == false) getString(R.string.package_no_launcher) else null,
             storedStatus?.let { getString(it) },
             if (canChangeStoredSetting) getString(R.string.package_retained_setting_guidance) else null,

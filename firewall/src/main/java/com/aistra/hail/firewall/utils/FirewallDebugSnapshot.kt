@@ -8,6 +8,7 @@ import android.util.Log
 import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 import com.aistra.hail.firewall.firewall.PerUidFirewall
+import com.aistra.hail.firewall.firewall.FirewallDiagnosticVerification
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.shizuku.ShizukuUserServiceManager
 import kotlinx.coroutines.CancellationException
@@ -18,7 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Aggregate export evidence. Exporting a log must never bind a helper or change a rule. */
+/** Aggregate saved evidence, optionally accompanied by an explicit bounded read-only observation. */
 object FirewallDebugSnapshot {
     private const val KEY_AUTOMATIC_REPORT = "firewall_automatic_diagnostic_v1"
 
@@ -41,7 +42,20 @@ object FirewallDebugSnapshot {
         }.onFailure { Log.w("FirewallDebugSnapshot", "Could not retain automatic verification summary", it) }
     }
 
-    suspend fun capture(context: Context): JSONObject {
+    suspend fun capture(context: Context, verifyCurrent: Boolean = false,
+        includeTargetIdentifiers: Boolean = false): JSONObject {
+        val saved = captureSaved(context, includeTargetIdentifiers)
+        if (verifyCurrent && saved.optBoolean("available", false)) {
+            val current = FirewallDiagnosticVerification.capture(context)
+            saved.put("currentNetworkVerification", current)
+            val observed = current.optString("status") == "COMPLETED"
+            saved.put("freshNetworkVerification", observed)
+            if (observed) saved.put("snapshotKind", "SAVED_STATE_WITH_EXPLICIT_READBACK")
+        }
+        return saved
+    }
+
+    private suspend fun captureSaved(context: Context, includeTargetIdentifiers: Boolean): JSONObject {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
             return JSONObject().put("available", false).put("reason", "UNSUPPORTED_ANDROID")
         return try {
@@ -58,10 +72,11 @@ object FirewallDebugSnapshot {
                         val pendingEvidence = ManualFirewallState.pendingDiagnostics(prefs)
                         val journal = PerUidFirewall.savedJournalStatus(context)
                         JSONObject().apply {
-                            put("schema", 1)
+                            put("schema", 2)
                             put("available", true)
                             put("snapshotKind", "SAVED_STATE")
                             put("freshNetworkVerification", false)
+                            put("savedCountsAreLiveVerification", false)
                             put("backend", WorkingMode.of(context).name)
                             put("capturedElapsedRealtimeMs", now)
                             put("manual", JSONObject().apply {
@@ -89,7 +104,7 @@ object FirewallDebugSnapshot {
                                 put("outstandingFailureRecords", pendingEvidence.outstandingFailures)
                                 put("outstandingFailureCategories", JSONArray(FirewallFailureCategories.sanitize(pendingEvidence.outstandingCategories).toList()))
                             })
-                            put("controlEvents", FirewallControlTrace.snapshot(prefs))
+                            put("controlEvents", FirewallControlTrace.snapshot(prefs, includeTargetIdentifiers))
                             put("automatic", JSONObject().apply {
                                 put("tracked", FreezeFirewall.tracked(context).size)
                                 put("owners", FreezeFirewall.owners(prefs).size)
@@ -119,13 +134,7 @@ object FirewallDebugSnapshot {
                                     put("migrationBlockers", JSONArray(helper.blockers.sorted()))
                                 })
                             }
-                            put("watcher", JSONObject().apply {
-                                put("active", ForegroundTaskWatcher.isActive)
-                                put("stale", ForegroundTaskWatcher.isStale(now))
-                                put("restarts", ForegroundTaskWatcher.restartCount)
-                                put("sampleAgeMs", ForegroundTaskWatcher.lastSampleAt.takeIf { it > 0 && it <= now }
-                                    ?.let { now - it } ?: JSONObject.NULL)
-                            })
+                            put("watcher", ForegroundTaskWatcher.diagnosticSnapshot(now))
                             // This report is produced by the receipt's fixed-vocabulary sanitizer.
                             // It contains capabilities and failure stages, never package/UID lists.
                             prefs.getString(ManualFirewallState.KEY_LAST_REPORT, null)
@@ -137,7 +146,7 @@ object FirewallDebugSnapshot {
                                         put("historical", true)
                                         put("currentBoot", history.currentBoot)
                                         put("ageMs", history.ageMs ?: JSONObject.NULL)
-                                        put("errorScope", "CURRENT_OPERATION")
+                                        put("errorScope", "HISTORICAL_OPERATION_ONLY")
                                         val operation = report.lineSequence().firstOrNull { it.startsWith("Operation: ") }
                                             ?.removePrefix("Operation: ")
                                         put("operation", operation?.takeIf { value -> FirewallOperationKind.entries.any { it.name == value } }

@@ -18,6 +18,31 @@ ops = {}
 for event in events:
     ops.setdefault(event["operation"], []).append(event)
 
+# Retention counters describe the exported detail stream, not lifetime writer activity.
+retention = header["detailRetention"]
+assert retention["retainedEvents"] == len(events) and retention["malformedRecords"] == 0
+for retained in retention["sessions"]:
+    sequences = [e["seq"] for e in events if e["session"] == retained["session"]]
+    assert (retained["firstSequence"], retained["lastSequence"], retained["retainedEvents"]) == (
+        sequences[0], sequences[-1], len(sequences))
+    assert retained["missingPrefixSequences"] == max(0, sequences[0] - 1)
+    assert retained["sequenceGaps"] == sum(b - a - 1 for a, b in zip(sequences, sequences[1:]))
+    assert retained["outOfOrderEvents"] == 0
+summaries = header["completedOperations"]
+assert summaries["retained"] == len(summaries["records"]) and summaries["malformedRecords"] == 0
+assert header["writerThisProcess"]["droppedOperationSummaries"] == 0
+summary_ids = [(e["session"], e["operation"]) for e in summaries["records"]]
+assert len(summary_ids) == len(set(summary_ids))
+assert all(e["step"] == "operation_complete" for e in summaries["records"])
+for rows in ops.values():
+    elapsed = [e["elapsedMs"] for e in rows]
+    assert elapsed == sorted(elapsed), (rows[0]["operation"], elapsed)
+    assert all("batchDurationMs" in e for e in rows if e["step"] == "batch_tuned")
+    completed = [e for e in rows if e["step"] == "operation_complete"]
+    assert len(completed) <= 1
+    if not summaries["truncated"]:
+        assert all((e["session"], e["operation"]) in summary_ids for e in completed)
+
 
 def contains(rows, step, **fields):
     return any(row["step"] == step and all(row.get(k) == v for k, v in fields.items()) for row in rows)

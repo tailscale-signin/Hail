@@ -534,7 +534,8 @@ class ForegroundDetectionService : Service() {
                                     ForegroundTaskWatcher.stop(watchOwner)
                                     // Finish any pre-existing smart-mode lease before changing roles.
                                     revokeTemporaryAccess()
-                                    ForegroundTaskWatcher.start(applicationContext, watchOwner, observeOnly = true) {
+                                    ForegroundTaskWatcher.start(applicationContext, watchOwner, observeOnly = true,
+                                        reason = ForegroundTaskWatcher.StartReason.OBSERVE_EVENTS) {
                                         if (sampleGeneration.get() == generation) {
                                             offerSample(it, generation)
                                             reconcile.trySend(Unit)
@@ -583,6 +584,11 @@ class ForegroundDetectionService : Service() {
                             ForegroundTaskWatcher.isStale()
                         val watchNow = SystemClock.elapsedRealtime()
                         if (watchInvalid && ForegroundMonitorPolicy.watchRestartDue(lastWatchAttemptAt, watchNow)) {
+                            val restartReason = when {
+                                ForegroundTaskWatcher.isStale() -> ForegroundTaskWatcher.StartReason.STALE_SUBSCRIPTION
+                                ForegroundTaskWatcher.isActiveFor(watchOwner) -> ForegroundTaskWatcher.StartReason.MODE_CHANGED
+                                else -> ForegroundTaskWatcher.StartReason.DISCONNECTED
+                            }
                             lastWatchAttemptAt = watchNow
                             // A fallback task query cannot keep a dead subscription alive.
                             // Revoke outstanding exceptions before replacing stale evidence.
@@ -592,7 +598,7 @@ class ForegroundDetectionService : Service() {
                                 revokeTemporaryAccess()
                                 lastWatchSampleAt = -1L
                                 lastFallbackSampleAt = -1L
-                                ForegroundTaskWatcher.start(applicationContext, watchOwner) {
+                                ForegroundTaskWatcher.start(applicationContext, watchOwner, reason = restartReason) {
                                     if (sampleGeneration.get() == generation) {
                                         lastWatchSampleAt = SystemClock.elapsedRealtime()
                                         offerSample(it, generation)
@@ -625,7 +631,11 @@ class ForegroundDetectionService : Service() {
                             if (offerSample(key, generation, sequence) && observation == ForegroundTaskProbe.Observation.Unavailable) {
                                 protectionError("The foreground app could not be verified; temporary access is being restored to blocked.")
                             }
-                            if (generation == sampleGeneration.get()) lastFallbackSampleAt = SystemClock.elapsedRealtime()
+                            if (generation == sampleGeneration.get()) {
+                                lastFallbackSampleAt = SystemClock.elapsedRealtime()
+                                ForegroundTaskWatcher.recordFallback(watchOwner, lastFallbackSampleAt,
+                                    observation != ForegroundTaskProbe.Observation.Unavailable)
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e

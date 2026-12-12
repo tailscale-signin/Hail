@@ -3,6 +3,8 @@ package com.aistra.hail.firewall.privacy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import com.aistra.hail.firewall.utils.FirewallControlTrace
+import com.aistra.hail.firewall.utils.FirewallFailureCategories
 
 /** Keep bounded structural evidence; free text is removed and identifiers use per-export pseudonyms. */
 class DiagnosticRedactor(private val salt: String) {
@@ -28,6 +30,10 @@ class DiagnosticRedactor(private val salt: String) {
         is JSONArray -> JSONArray().apply { for (i in 0 until value.length()) put(clean(value.get(i), key)) }
         is String -> when {
             key.lowercase() in operationIds -> pseudonym(value, "id")
+            key.endsWith("categories", ignoreCase = true) && value in FirewallFailureCategories.sanitize(setOf(value)) -> value
+            key == "nextStep" && FirewallControlTrace.NextStep.entries.any { it.name == value } -> value
+            key == "scope" && value in setOf("APP", "OPERATION", "SAVED_SETTLED_DENY_UID_RULES") -> value
+            key == "restartCounterScope" && value == "CURRENT_PROCESS_START_ATTEMPTS_AFTER_FIRST" -> value
             packages.matches(value) || pseudonyms.matches(value) -> scrub(value)
             key.lowercase() in structuralFields && structuralValue.matches(value) -> scrub(value)
             key == "format" && value == "Hail decision log" -> value

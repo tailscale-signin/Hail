@@ -24,7 +24,8 @@ class DecisionLogFilesTest {
             val retained = segments.flatMap { it.decodeToString().lineSequence().filter(String::isNotEmpty).toList() }
             assertEquals(records.takeLast(retained.size).map { it.decodeToString().trimEnd() }, retained)
             assertEquals(records.last().decodeToString().trimEnd(), retained.last())
-            assertTrue(directory.listFiles()!!.sumOf(File::length) <= 256L)
+            assertTrue(directory.listFiles()!!.filter { it.extension == "jsonl" }.sumOf(File::length) <= 256L)
+            assertTrue(files.historyTruncated)
         } finally { files.close() }
     }
 
@@ -72,6 +73,42 @@ class DecisionLogFilesTest {
             File(directory, "previous.jsonl/blocker").writeText("occupied")
             assertThrows(IOException::class.java) { files.append(row(2)) }
             assertArrayEquals(row(1), File(directory, "current.jsonl").readBytes())
+            assertFalse(files.historyTruncated)
         } finally { files.close() }
+    }
+
+    @Test fun truncationIsMarkedOnlyAfterHistoryIsDiscardedAndSurvivesRestart() {
+        val directory = temporary.newFolder()
+        val files = DecisionLogFiles(directory, row(1).size.toLong())
+        files.append(row(1))
+        files.append(row(2))
+        assertFalse(files.historyTruncated)
+        files.append(row(3))
+        assertTrue(files.historyTruncated)
+        files.close()
+        val restarted = DecisionLogFiles(directory, row(1).size.toLong())
+        try {
+            assertTrue(restarted.historyTruncated)
+            assertArrayEquals(row(2) + row(3), restarted.snapshot().reduce(ByteArray::plus))
+            restarted.clear()
+            assertFalse(restarted.historyTruncated)
+            assertTrue(restarted.snapshot().isEmpty())
+        } finally { restarted.close() }
+    }
+
+    @Test fun compactSummaryOutlivesItsVerboseOperationWithBoundedIndependentStorage() {
+        val directory = temporary.newFolder()
+        val details = DecisionLogFiles(directory, 128)
+        val summaries = DecisionLogFiles(File(directory, "operation-summaries"), 128)
+        try {
+            details.append(row(1))
+            summaries.append(row(1))
+            (2..40).forEach { details.append(row(it)) }
+            assertFalse(details.snapshot().any { it.decodeToString().contains("\"seq\":1,") })
+            assertArrayEquals(row(1), summaries.snapshot().single())
+            (2..40).forEach { summaries.append(row(it)) }
+            assertTrue(summaries.snapshot().sumOf { it.size } <= 256)
+            assertTrue(summaries.historyTruncated)
+        } finally { details.close(); summaries.close() }
     }
 }

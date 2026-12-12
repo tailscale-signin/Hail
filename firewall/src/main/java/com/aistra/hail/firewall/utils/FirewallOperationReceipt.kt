@@ -28,7 +28,11 @@ data class FirewallOperationReceipt(
     val pendingAllowCount: Int = 0,
     val watcherRestarts: Int? = null,
     val watcherSampleAgeMs: Long? = null,
-    val pendingDiagnostics: FirewallPendingDiagnostics = FirewallPendingDiagnostics(unclassifiedTargets = pendingCount)
+    val pendingDiagnostics: FirewallPendingDiagnostics = FirewallPendingDiagnostics(unclassifiedTargets = pendingCount),
+    val skippedNotInstalled: Set<String> = emptySet(),
+    val watcherObservationOnly: Boolean? = null,
+    val watcherStatus: String? = null,
+    val watcherFallbackSampleAgeMs: Long? = null
 ) {
     val canRecover: Boolean get() = !success &&
         RecoveryEligibility.canRestore(backend, manualEnabled || manualIntent,
@@ -48,10 +52,15 @@ data class FirewallOperationReceipt(
         appendLine("Automatic protection present or pending: $automaticProtection")
         appendLine("Foreground watcher active: $watcherActive")
         appendLine("Foreground watcher restarts: ${watcherRestarts?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        appendLine("Foreground watcher restart counter scope: CURRENT_PROCESS_START_ATTEMPTS_AFTER_FIRST")
         appendLine("Foreground watcher sample age ms: ${watcherSampleAgeMs?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        appendLine("Foreground watcher observation only: ${watcherObservationOnly ?: "UNKNOWN"}")
+        appendLine("Foreground watcher health: ${watcherStatus?.takeIf { it in setOf("EVENT_OBSERVER_IDLE", "EVENT_OBSERVER_ACTIVE", "SUBSCRIPTION_CURRENT", "FALLBACK_CURRENT", "FOREGROUND_EVIDENCE_STALE", "INACTIVE") } ?: "UNKNOWN"}")
+        appendLine("Foreground fallback sample age ms: ${watcherFallbackSampleAgeMs?.takeIf { it >= 0 } ?: "UNKNOWN"}")
         appendLine("Requested app targets: ${requestedCount.coerceAtLeast(0)}")
         appendLine("Verified app targets: ${verifiedCount.coerceAtLeast(0)}")
         appendLine("Pending app targets: ${pendingCount.coerceAtLeast(0)}")
+        appendLine("Absent unowned app targets skipped: ${skippedNotInstalled.size}")
         appendLine("Pending block targets: ${pendingBlockCount.coerceAtLeast(0)}")
         appendLine("Pending allow targets: ${pendingAllowCount.coerceAtLeast(0)}")
         appendLine("Pending targets eligible for automatic retry: ${pendingDiagnostics.retryableTargets.coerceIn(0, pendingCount.coerceAtLeast(0))}")
@@ -101,7 +110,7 @@ internal object FirewallFailureCategories {
         "SHIZUKU_BIND_INVALIDATED", "SHIZUKU_BIND_TIMEOUT", "SHIZUKU_SERVER_TOO_OLD",
         "SHIZUKU_MIGRATION_RECOVERY", "SHIZUKU_MIGRATION_DEFERRED", "SHIZUKU_HELPER_UPGRADE_REQUIRED", "ROOT_HELPER_VERSION",
         "ROOT_HELPER_START", "ROOT_REPLY_PENDING", "ROOT_WRITE_UNCERTAIN", "LADB_REPLY_UNCERTAIN",
-        "UID_BATCH_SNAPSHOT", "UID_BATCH_READBACK", "UID_RULE_CONFLICT", "UID_RULE_UNCERTAIN", "UID_NOT_BLOCKABLE", "UID_UNRESOLVED",
+        "UID_BATCH_SNAPSHOT", "UID_BATCH_READBACK", "UID_RULE_CONFLICT", "UID_RULE_UNCERTAIN", "UID_NOT_BLOCKABLE", "UID_UNRESOLVED", "PACKAGE_NOT_INSTALLED",
         "UID_BATCH_REPLY_UNCERTAIN", "SHIZUKU_REPLY_UNCERTAIN",
         "UID_READBACK_UNAVAILABLE", "UID_WRITE_REPLY_UNCERTAIN", "UID_CAPABILITY_UNAVAILABLE", "UID_CHAIN_READBACK", "UID_VERIFY_INTERRUPTED",
         "LADB_AUTH_MISSING", "LADB_READ_TIMEOUT", "LADB_REPLY_TOO_LARGE", "LADB_ENDPOINT_OCCUPIED",

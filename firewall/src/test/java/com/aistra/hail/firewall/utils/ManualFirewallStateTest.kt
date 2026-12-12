@@ -6,6 +6,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ManualFirewallStateTest {
+    @Test fun confirmedAbsentUnownedTargetIsRetiredWithoutClaimingProtectionOrLosingSelection() {
+        val prefs = MemoryPreferences()
+        prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, setOf("com.live.app", "com.removed.app")).commit()
+        ManualFirewallState.recordRequest(prefs, setOf("com.live.app", "com.removed.app"), emptySet(), intent = true)
+        ManualFirewallState.recordResults(prefs, setOf("com.live.app", "com.removed.app"), emptySet(), setOf("com.live.app"), emptySet())
+        ManualFirewallState.recordRetryability(prefs, mapOf("com.removed.app" to "[PACKAGE_NOT_INSTALLED]"))
+        ManualFirewallState.retireAbsentRequests(prefs, setOf("com.removed.app"))
+        assertEquals(setOf("com.live.app"), ManualFirewallState.requestedKeys(prefs))
+        assertEquals(setOf("com.live.app"), ManualFirewallState.verifiedKeys(prefs))
+        assertTrue(ManualFirewallState.pendingBlocks(prefs).isEmpty())
+        assertEquals(0, ManualFirewallState.pendingDiagnostics(prefs).outstandingFailures)
+        assertEquals(setOf("com.live.app", "com.removed.app"), prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, null))
+    }
+
+    @Test fun transientLookupFailureRetainsTargetAndGetsOnlyTheExistingBoundedRetryPolicy() {
+        val prefs = MemoryPreferences()
+        ManualFirewallState.recordRequest(prefs, setOf("com.unavailable.app", "com.changed.app"), emptySet(), intent = true)
+        ManualFirewallState.recordRetryability(prefs, mapOf("com.unavailable.app" to "[PACKAGE_STATE_UNAVAILABLE]",
+            "com.changed.app" to "[UID_UNRESOLVED]"))
+        assertEquals(setOf("com.unavailable.app"), ManualFirewallState.retryableKeys(prefs))
+        assertEquals(setOf("com.unavailable.app", "com.changed.app"), ManualFirewallState.pendingBlocks(prefs))
+        assertEquals(listOf(250L, 1000L, 3000L), FirewallRetryPolicy.delaysMs)
+    }
+
     @Test fun partialCompletionPreservesSelectedAppsAndDurablePendingTargets() {
         val prefs = MemoryPreferences()
         prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, setOf("a", "b")).commit()

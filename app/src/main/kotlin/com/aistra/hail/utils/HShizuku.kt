@@ -7,10 +7,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.os.UserManager
 import android.view.InputEvent
 import android.view.KeyEvent
 import androidx.annotation.RequiresApi
 import com.aistra.hail.BuildConfig
+import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.shizuku.PackageCommands
 import kotlinx.coroutines.CancellationException
 import org.lsposed.hiddenapibypass.HiddenApiBypass
@@ -252,100 +254,157 @@ object HShizuku {
             HLog.e(error)
         })
 
-    /** Android accepts a package array; retain its individual refusals and verify every accepted target. */
+    /** Capabilities are request-scoped; no denial or allowance survives a server/package/user change. */
+    internal fun suspensionCapabilities(packages: List<String>, trace: DecisionTrace? = null): Map<String, SuspensionCapability> =
+        try {
+            suspensionCapabilities(asInterface("android.content.pm.IPackageManager", "package"), packages, trace)
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            trace?.error("suspension_capability_failed", null, error)
+            packages.associateWith { SuspensionCapability.UNKNOWN }
+        }
+
+    private fun suspensionCapabilities(pm: Any, packages: List<String>, trace: DecisionTrace?): Map<String, SuspensionCapability> {
+        val restrictions = try {
+            val manager = requireNotNull(app.getSystemService(UserManager::class.java)) {
+                "Android user policy service is unavailable"
+            }
+            listOf(UserManager.DISALLOW_APPS_CONTROL, UserManager.DISALLOW_UNINSTALL_APPS)
+                .filter(manager::hasUserRestriction)
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            trace?.error("suspension_user_policy_failed", null, error)
+            return packages.associateWith { SuspensionCapability.UNKNOWN }
+        }
+        if (restrictions.isNotEmpty()) {
+            trace?.event("suspension_capability", null, "status" to "USER_RESTRICTION",
+                "restrictions" to restrictions.joinToString(","), "packages" to packages.size)
+            return packages.associateWith { SuspensionCapability.USER_RESTRICTED }
+        }
+        val response = if (HTarget.P) HiddenApiBypass.invoke(pm.javaClass, pm,
+            "getUnsuspendablePackagesForUser", packages.toTypedArray(), HPackages.myUserId)
+        else pm.javaClass.getMethod("getUnsuspendablePackagesForUser", Array<String>::class.java, Int::class.java)
+            .invoke(pm, packages.toTypedArray(), HPackages.myUserId)
+        check(response is Array<*> && response.all { it is String && it in packages }) {
+            "Android returned an unrecognized suspension capability result"
+        }
+        val protected = response.filterIsInstance<String>().toSet()
+        trace?.event("suspension_capability", null, "status" to "VERIFIED", "packages" to packages.size,
+            "allowed" to packages.size - protected.size, "protected" to protected.size)
+        return packages.associateWith {
+            if (it in protected) SuspensionCapability.PROTECTED else SuspensionCapability.ALLOWED
+        }
+    }
+
+    /** Verify fresh state and isolate explicit OEM bulk refusals, without replaying uncertain writes. */
     fun setAppsSuspended(packages: List<String>, suspended: Boolean, trace: DecisionTrace?,
                          onFailure: (String, Exception) -> Unit, checkActive: () -> Unit = {}): Set<String> {
         require(packages.size in 1..64 && packages.distinct().size == packages.size)
         if (!HTarget.N) return emptySet()
         checkActive()
         val pm: Any
-        val refused: Set<String>
+        val server: IBinder
+        val epoch: Long
+        val caller: String
+        val user = HPackages.myUserId
         try {
+            check(isAuthorized(trace)) { "Authorized Shizuku package service unavailable" }
+            server = requireNotNull(Shizuku.getBinder())
+            epoch = serviceEpoch.get()
+            caller = callerPackage
             pm = asInterface("android.content.pm.IPackageManager", "package")
-            val names = packages.toTypedArray()
-            val response = when {
-                HTarget.U -> runCatching {
-                    HiddenApiBypass.invoke(
-                        pm::class.java,
-                        pm,
-                        "setPackagesSuspendedAsUser",
-                        names,
-                        suspended,
-                        null,
-                        null,
-                        if (suspended) suspendDialogInfo else null,
-                        0,
-                        callerPackage,
-                        HPackages.myUserId /*suspendingUserId*/,
-                        HPackages.myUserId /*targetUserId*/
-                    )
-                }.getOrElse {
-                    if (it is NoSuchMethodException) setPackagesSuspendedAsUserSinceQ(pm, names, suspended)
-                    else throw it
-                }
-
-                HTarget.Q -> runCatching {
-                    setPackagesSuspendedAsUserSinceQ(pm, names, suspended)
-                }.getOrElse {
-                    if (it is NoSuchMethodException) setPackagesSuspendedAsUserSinceP(pm, names, suspended)
-                    else throw it
-                }
-
-                HTarget.P -> setPackagesSuspendedAsUserSinceP(pm, names, suspended)
-
-                HTarget.N -> pm::class.java.getMethod(
-                    "setPackagesSuspendedAsUser", Array<String>::class.java, Boolean::class.java, Int::class.java
-                ).invoke(pm, names, suspended, HPackages.myUserId)
-
-                else -> return emptySet()
-            }
-            check(response is Array<*> && response.all { it is String && it in packages }) {
-                "Android returned an unrecognized suspension result; inspect state before retrying"
-            }
-            refused = response.filterIsInstance<String>().toSet()
-            trace?.event("bulk_write", null, "method" to "IPackageManager.setPackagesSuspendedAsUser",
-                "size" to packages.size, "refused" to refused.size, "suspended" to suspended)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            // A submitted mutation may have reached Android. Never replay it on an uncertain reply.
             packages.forEach { onFailure(it, error) }
             return emptySet()
         }
-        val reader = Packages(pm)
-        val activity by lazy { runCatching { asInterface("android.app.IActivityManager", Context.ACTIVITY_SERVICE) } }
-        val stopMethod by lazy { activity.getOrThrow().javaClass.getMethod(
-            "forceStopPackage", String::class.java, Int::class.java) }
-        val verified = linkedSetOf<String>()
-        for (pkg in packages) {
+        fun checkConnection() {
             checkActive()
-            try {
-                check(pkg !in refused) { "Android refused to change suspension for $pkg" }
-                val info = reader.application(pkg)
-                val reached = info != null && (info.flags and ApplicationInfo.FLAG_SUSPENDED != 0) == suspended
-                trace?.event("readback", pkg, "reader" to "Shizuku IPackageManager", "suspended" to suspended,
-                    "verified" to reached)
-                check(reached) { "Android suspension state could not be verified for $pkg" }
-                if (suspended) {
-                    val stopped = runCatching {
-                        val am = activity.getOrThrow()
-                        if (HTarget.P) HiddenApiBypass.invoke(am.javaClass, am, "forceStopPackage", pkg, HPackages.myUserId)
-                        else stopMethod.invoke(am, pkg, HPackages.myUserId)
-                    }.onFailure { trace?.error("force_stop_failed", pkg, it) }.isSuccess
-                    trace?.event("force_stop", pkg, "succeeded" to stopped)
-                }
-                verified += pkg
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                onFailure(pkg, error)
+            check(server.isBinderAlive && Shizuku.getBinder() == server && serviceEpoch.get() == epoch) {
+                "Shizuku connection changed during suspension"
             }
         }
-        return verified
+        val capabilities = if (!suspended) emptyMap() else try {
+            checkConnection()
+            suspensionCapabilities(pm, packages, trace)
+        } catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            trace?.error("suspension_capability_failed", null, error)
+            packages.associateWith { SuspensionCapability.UNKNOWN }
+        }
+        val reader = Packages(pm)
+        val result = SuspensionRecovery.run(packages, suspended, capabilities,
+            write = { targets ->
+                checkConnection()
+                trace?.event("suspension_call", null, "size" to targets.size,
+                    "callingPackage" to caller, "user" to user, "suspended" to suspended)
+                val response = writeSuspension(pm, targets.toTypedArray(), suspended, caller, user)
+                check(response is Array<*> && response.all { it is String && it in targets }) {
+                    "Android returned an unrecognized suspension result; inspect state before retrying"
+                }
+                response.filterIsInstance<String>().toSet().also { refused ->
+                    trace?.event("bulk_write", null, "method" to "IPackageManager.setPackagesSuspendedAsUser",
+                        "size" to targets.size, "refused" to refused.size, "suspended" to suspended)
+                }
+            },
+            observe = { pkg ->
+                checkConnection()
+                val info = reader.application(pkg)
+                val observed = when {
+                    info == null -> SuspensionObservation.NOT_INSTALLED
+                    !PackageReadbackIdentity.matches(pkg, info.packageName, info.uid, user) -> SuspensionObservation.UNKNOWN
+                    info.flags and ApplicationInfo.FLAG_SUSPENDED != 0 -> SuspensionObservation.SUSPENDED
+                    else -> SuspensionObservation.UNSUSPENDED
+                }
+                trace?.event("readback", pkg, "reader" to "Shizuku IPackageManager", "suspended" to suspended,
+                    "observedState" to observed.name,
+                    "verified" to (observed == if (suspended) SuspensionObservation.SUSPENDED else SuspensionObservation.UNSUSPENDED))
+                observed
+            }, checkActive = checkActive,
+            onRetry = { pkg -> trace?.event("suspension_singleton_retry", pkg,
+                "reason" to "Explicit bulk refusal with verified capability and unchanged state") })
+        for (pkg in result.verified) {
+            checkActive()
+            if (suspended) {
+                try {
+                    checkConnection()
+                    val stopped = forceStopApp(pkg, trace)
+                    trace?.event("force_stop", pkg, "succeeded" to stopped)
+                } catch (error: CancellationException) { throw error }
+                catch (error: Exception) {
+                    // The verified suspension remains real if a later best-effort stop loses Binder.
+                    trace?.error("force_stop_failed", pkg, error)
+                }
+            }
+        }
+        result.failures.forEach { (pkg, error) ->
+            trace?.event("suspension_failure", pkg, "category" to error.category,
+                "disableFallbackEligible" to error.mayUseRequestedDisable)
+            onFailure(pkg, error)
+        }
+        return result.verified
+    }
+
+    private fun writeSuspension(pm: Any, names: Array<String>, suspended: Boolean, caller: String, user: Int): Any? = when {
+        HTarget.U -> try {
+            HiddenApiBypass.invoke(pm.javaClass, pm, "setPackagesSuspendedAsUser", names, suspended,
+                null, null, if (suspended) suspendDialogInfo else null, 0, caller, user, user)
+        } catch (error: NoSuchMethodException) {
+            setPackagesSuspendedAsUserSinceQ(pm, names, suspended, caller, user)
+        }
+        HTarget.Q -> try {
+            setPackagesSuspendedAsUserSinceQ(pm, names, suspended, caller, user)
+        } catch (error: NoSuchMethodException) {
+            setPackagesSuspendedAsUserSinceP(pm, names, suspended, caller, user)
+        }
+        HTarget.P -> setPackagesSuspendedAsUserSinceP(pm, names, suspended, caller, user)
+        else -> pm.javaClass.getMethod("setPackagesSuspendedAsUser", Array<String>::class.java,
+            Boolean::class.java, Int::class.java).invoke(pm, names, suspended, user)
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun setPackagesSuspendedAsUserSinceQ(pm: Any, packages: Array<String>, suspended: Boolean): Any =
+    private fun setPackagesSuspendedAsUserSinceQ(pm: Any, packages: Array<String>, suspended: Boolean, caller: String, user: Int): Any =
         HiddenApiBypass.invoke(
             pm::class.java,
             pm,
@@ -355,12 +414,12 @@ object HShizuku {
             null,
             null,
             if (suspended) suspendDialogInfo else null,
-            callerPackage,
-            HPackages.myUserId
+            caller,
+            user
         )
 
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun setPackagesSuspendedAsUserSinceP(pm: Any, packages: Array<String>, suspended: Boolean): Any =
+    private fun setPackagesSuspendedAsUserSinceP(pm: Any, packages: Array<String>, suspended: Boolean, caller: String, user: Int): Any =
         HiddenApiBypass.invoke(
             pm::class.java,
             pm,
@@ -370,8 +429,8 @@ object HShizuku {
             null,
             null,
             null /*dialogMessage*/,
-            callerPackage,
-            HPackages.myUserId
+            caller,
+            user
         )
 
     private val suspendDialogInfo: Any

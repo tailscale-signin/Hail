@@ -62,7 +62,7 @@ object FirewallUtils {
             var operation = kind
             var performed = true
             var before = "UNKNOWN operation not started" to "UNKNOWN operation not started"
-            val success = try {
+            var success = try {
                 ManualFirewallState.initialize(context, prefs)
                 if (prepare != null) {
                     val prepared = prepare()
@@ -78,6 +78,21 @@ object FirewallUtils {
                 errors["_firewall"] = "Operation failed [OPERATION_EXCEPTION]: ${failure.javaClass.simpleName}: ${failure.message.orEmpty()}"
                 false
             }
+            val absentCandidates = errors.filterValues { "PACKAGE_NOT_INSTALLED" in FirewallFailureCategories.of(listOf(it)) }.keys
+            val absent = PerUidFirewall.absentUnownedRequestKeys(context, absentCandidates)
+            if (absent.isNotEmpty()) {
+                ManualFirewallState.retireAbsentRequests(prefs, absent)
+                absent.forEach(errors::remove)
+                // Completing an absent request establishes no block and never adds
+                // it to verifiedKeys. Live or uncertain identities remain pending.
+                if (errors.isEmpty() && !ManualFirewallState.hasPending(prefs)) {
+                    if (ManualFirewallState.intent(prefs) && ManualFirewallState.requestedKeys(prefs).isEmpty() &&
+                        !firewallMode(prefs).allowsDynamicSelection()) {
+                        errors["_firewall"] = "No installed eligible app targets remain [NO_TARGETS]"
+                        success = false
+                    } else success = true
+                }
+            }
             if (!success && errors.isEmpty()) errors["_firewall"] = "Firewall operation could not be verified"
             val fullyResolved = performed && success && errors.isEmpty() && !ManualFirewallState.hasPending(prefs) &&
                 ((operation == FirewallOperationKind.ENABLE && ManualFirewallState.intent(prefs)) ||
@@ -92,6 +107,7 @@ object FirewallUtils {
             val requested = ManualFirewallState.requestedKeys(prefs)
             val verified = ManualFirewallState.verifiedKeys(prefs)
             val pending = ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs)
+            val watcher = ForegroundTaskWatcher.diagnosticSnapshot()
             val receipt = FirewallOperationReceipt(operation, backend, success, snapshot,
                 runCatching { loadFirewallEnabled(prefs) }.getOrDefault(true),
                 runCatching { ManualFirewallState.intent(prefs) }.getOrDefault(true),
@@ -110,7 +126,10 @@ object FirewallUtils {
                 watcherRestarts = ForegroundTaskWatcher.restartCount,
                 watcherSampleAgeMs = ForegroundTaskWatcher.lastSampleAt.takeIf { it > 0 }
                     ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) },
-                pendingDiagnostics = ManualFirewallState.pendingDiagnostics(prefs))
+                pendingDiagnostics = ManualFirewallState.pendingDiagnostics(prefs), skippedNotInstalled = absent,
+                watcherObservationOnly = watcher.optBoolean("observationOnly", false),
+                watcherStatus = watcher.optString("status"),
+                watcherFallbackSampleAgeMs = watcher.optLong("fallbackSampleAgeMs", -1).takeIf { it >= 0 })
             ManualFirewallState.recordDiagnostic(prefs, receipt,
                 Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1), SystemClock.elapsedRealtime())
             if (operation != FirewallOperationKind.RECONCILE && ManualFirewallState.hasPending(prefs)) FirewallReconciler.request(context)

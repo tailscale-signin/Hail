@@ -58,7 +58,7 @@ for build, version, code in (("baseline", "1.13.3", 40), ("current", release_ver
                 ("queue", "queued", "mutation_started"),
                 ("package and verification", "mutation_started", "package_verification_complete"),
                 ("firewall", "freeze_firewall_started", "freeze_firewall_complete"),
-                ("post-mutation", "mutation_released", "operation_returned"),
+                ("post-mutation", "mutation_released", "backend_returned"),
             ):
                 measurements = []
                 matching = [trace for trace in operations.values() if trace[0]["action"] == action]

@@ -59,4 +59,28 @@ class DecisionLogQueueTest {
             assertEquals(0, stats.pendingPayloadBytes)
         } finally { executor.shutdownNow() }
     }
+
+    @Test fun verboseBurstsLeaveReservedCapacityForCompletedOperationSummaries() {
+        val queue = DecisionLogQueue(eventLimit = 4, payloadLimitBytes = 100,
+            reservedEvents = 1, reservedPayloadBytes = 20)
+        repeat(3) { assertTrue(queue.acquire(25)) }
+        assertFalse(queue.acquire(1))
+        assertTrue(queue.acquire(20, priority = true))
+        assertFalse(queue.acquire(1, priority = true))
+        assertEquals(2L, queue.stats().droppedEvents)
+        assertEquals(1L, queue.stats().droppedPriorityEvents)
+        repeat(3) { assertFalse(queue.release(25)) }
+        assertTrue(queue.release(20))
+    }
+
+    @Test fun byteReservationProtectsSummariesBeforeTheEventLimitIsReached() {
+        val queue = DecisionLogQueue(eventLimit = 10, payloadLimitBytes = 100,
+            reservedEvents = 1, reservedPayloadBytes = 20)
+        assertTrue(queue.acquire(80))
+        assertFalse(queue.acquire(1))
+        assertTrue(queue.acquire(20, priority = true))
+        assertEquals(100, queue.stats().peakPendingPayloadBytes)
+        assertFalse(queue.release(80))
+        assertTrue(queue.release(20))
+    }
 }
