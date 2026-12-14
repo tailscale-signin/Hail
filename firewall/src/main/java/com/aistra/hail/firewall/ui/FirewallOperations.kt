@@ -143,12 +143,16 @@ object FirewallOperations {
         }
     }
 
-    fun delta(context: Context, keys: List<String>, block: Boolean): Deferred<FirewallOperationReceipt> {
+    fun delta(context: Context, keys: List<String>, block: Boolean,
+        syncSelection: Boolean = false): Deferred<FirewallOperationReceipt> {
         val targets = keys.toList()
-        return submit(context, null) { app ->
+        val operation = submit(context, null) { app ->
             FirewallUtils.deltaResult(app, app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE),
-                targets, block, syncSelection = false)
+                targets, block, syncSelection = syncSelection)
         }
+        // A notification receiver has a bounded lifetime; the existing service owns ongoing work.
+        if (syncSelection) FirewallControlService.start(context.applicationContext)
+        return operation
     }
 
     /** Fresh per-app settings and mode migration are serialized with the actual firewall policy. */

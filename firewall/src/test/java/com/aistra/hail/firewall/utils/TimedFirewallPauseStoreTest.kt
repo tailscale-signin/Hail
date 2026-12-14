@@ -45,4 +45,13 @@ class TimedFirewallPauseStoreTest {
         assertTrue(runCatching { TimedFirewallPauses.records(prefs) }.isFailure)
         assertEquals("broken", prefs.getString(TimedFirewallPauses.KEY_LEASES, null))
     }
+
+    @Test fun lateBackendCompletionCannotRestoreACancelledLease() {
+        val prefs = ManualFirewallStateTest.MemoryPreferences()
+        val original = record()
+        TimedFirewallPauses.save(prefs, mapOf(original.key to original))
+        TimedFirewallPauses.remove(prefs, original.key)
+        assertFalse(TimedFirewallPauses.update(prefs, original.copy(phase = TimedFirewallPausePolicy.Phase.RESTORING)))
+        assertTrue(TimedFirewallPauses.records(prefs).isEmpty())
+    }
 }

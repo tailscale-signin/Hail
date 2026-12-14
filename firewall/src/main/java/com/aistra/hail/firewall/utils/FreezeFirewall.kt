@@ -749,11 +749,13 @@ object FreezeFirewall {
             if (!result.success) return@withLock result.error
             val remaining = oldOwners - pkg
             ManualFirewallState.recordResults(prefs, emptySet(), aliases, emptySet(), aliases)
-            val next = if (whitelist) selected + pkg else selected - pkg
             val after = active - aliases
             val currentBoot = boot(context)
             if (currentBoot < 0) return@withLock "Could not identify this boot; firewall removal cleanup remains pending"
-            if (!prefs.edit().putStringSet(KEY_OWNERS, remaining)
+            val saved = TimedFirewallPauses.withSelectionEdit {
+                val latest = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty()
+                val next = if (whitelist) latest + pkg else latest - pkg
+                prefs.edit().putStringSet(KEY_OWNERS, remaining)
                     .putStringSet(KEY_PENDING, pending(prefs) - pkg)
                     .putStringSet(KEY_RELEASES, releases(prefs) - pkg)
                     .putInt(KEY_BOOT, currentBoot)
@@ -762,7 +764,9 @@ object FreezeFirewall {
                     .putLong(MainActivity.KEY_FIREWALL_UPDATE_TS, System.currentTimeMillis())
                     .putStringSet(MainActivity.KEY_SELECTED_APPS, next)
                     .putInt(MainActivity.KEY_SELECTED_COUNT, next.size)
-                    .remove(MainActivity.KEY_ACTIVE_PROFILE_ID).commit()) return@withLock "Could not save firewall removal"
+                    .remove(MainActivity.KEY_ACTIVE_PROFILE_ID).commit()
+            }
+            if (!saved) return@withLock "Could not save firewall removal"
             if (!FirewallUtils.loadFirewallEnabled(prefs) && remaining.isEmpty() && after.isEmpty() &&
                 PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty() && !PerUidFirewall.setChainEnabled(context, false)) {
                 // The per-app rule has been removed. Never reacquire it after an explicit user override.

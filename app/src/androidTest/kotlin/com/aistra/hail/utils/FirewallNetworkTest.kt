@@ -53,6 +53,7 @@ import com.aistra.hail.firewall.services.ScreenLockMonitorService
 import com.aistra.hail.firewall.profiles.ProfileActivator
 import com.aistra.hail.firewall.profiles.ProfilesStore
 import com.aistra.hail.firewall.receivers.ProfileControlReceiver
+import com.aistra.hail.firewall.receivers.NotificationActionReceiver
 import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.utils.FirewallControlTrace
 import com.aistra.hail.firewall.utils.FirewallOperationKind
@@ -378,6 +379,52 @@ class FirewallNetworkTest {
                 FreezeFirewall.reconcile(context, emptySet(), emptySet(), setOf(target, control))
                 AppManager.changeFrozen(listOf(target, control), false, mode = HailData.MODE_SHIZUKU_DISABLE)
                 FreezeFirewall.setAutomaticEnabled(context, true)
+            }
+        }
+    }
+
+    @Test fun notificationAllowsReleaseOnlyManualOwnershipThroughTheQueue() = runBlocking {
+        fixtureSession {
+            try {
+                val frozen = AppManager.changeFrozen(listOf(target), true, mode = HailData.MODE_SHIZUKU_DISABLE)
+                assertTrue(frozen.toString(), frozen.reachedTarget(target, true))
+                val lockdown = PrivacyEnforcementCoordinator.acquireLockdown(context, setOf(control))
+                assertTrue(lockdown.failed.toString(), lockdown.failed.isEmpty())
+                assertTrue(prefs.edit().putStringSet(FirewallSettings.KEY_SELECTED_APPS, setOf(target, control)).commit())
+                val manual = FirewallUtils.toggleResult(context, prefs, true)
+                assertTrue(manual.diagnosticSummary(), manual.success)
+
+                // Exercise the actual registered receiver. Both notifications must wait for the
+                // same operation lock; neither may issue a standalone UID allow on its own.
+                val actions = listOf(target to NotificationActionReceiver.ACTION_ALLOW_AND_UNSELECT,
+                    control to NotificationActionReceiver.ACTION_WHITELIST_APP)
+                for ((key, action) in actions) {
+                    FirewallUtils.stateLock.withLock {
+                        context.sendBroadcast(Intent(context, NotificationActionReceiver::class.java)
+                            .setAction(action).putExtra(NotificationActionReceiver.EXTRA_PACKAGE_NAME, key))
+                        waitFor("Notification is accepted by the canonical queue") { FirewallOperations.state.value.busy }
+                        assertTrue("Selection is unchanged while the operation lock is held",
+                            key in prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()).orEmpty())
+                    }
+                    waitFor("Notification releases the manual selection") {
+                        !FirewallOperations.state.value.busy &&
+                            key !in prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()).orEmpty()
+                    }
+                }
+                assertTrue(ManualFirewallState.requestedKeys(prefs).intersect(setOf(target, control)).isEmpty())
+                assertTrue(ManualFirewallState.pendingAllows(prefs).isEmpty())
+                assertTrue("Automatic ownership survives the notification", target in FreezeFirewall.owners(context))
+                assertEquals(setOf(control), PrivacyEnforcementCoordinator.lockdownKeys(context))
+                assertEquals("Automatic deny survives manual allow", 2, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals("Lockdown deny survives manual allow", 2, PerUidFirewall.readRule(context, controlUid, 9))
+
+                AppManager.changeFrozen(listOf(target), false, mode = HailData.MODE_SHIZUKU_DISABLE)
+                PrivacyEnforcementCoordinator.releaseLockdown(context, setOf(control))
+                assertEquals("The released manual owner is not reacquired", 0, PerUidFirewall.readRule(context, targetUid, 9))
+                assertEquals(0, PerUidFirewall.readRule(context, controlUid, 9))
+            } finally {
+                PrivacyEnforcementCoordinator.releaseLockdown(context, setOf(control))
+                AppManager.changeFrozen(listOf(target), false, mode = HailData.MODE_SHIZUKU_DISABLE)
             }
         }
     }

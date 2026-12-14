@@ -139,8 +139,12 @@ tasks.register("writeDependencyQualificationInventory") {
         val report = layout.buildDirectory.file("reports/hail/dependency-inventory.tsv").get().asFile
         report.parentFile.mkdirs()
         val rows = listOf("releaseRuntimeClasspath", "debugAndroidTestRuntimeClasspath").flatMap { name ->
-            configurations.getByName(name).resolvedConfiguration.resolvedArtifacts.map { artifact ->
-                listOf(name, artifact.moduleVersion.id.toString(), artifact.type, artifact.file.absolutePath)
+            // Project components expose several AGP secondary artifacts. Their manifests
+            // are checked by the normal build; inspect published dependency AARs here.
+            configurations.getByName(name).incoming.artifactView {
+                componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            }.artifacts.artifacts.map { artifact ->
+                listOf(name, artifact.id.componentIdentifier.displayName, artifact.file.extension, artifact.file.absolutePath)
                     .joinToString("\t")
             }
         }

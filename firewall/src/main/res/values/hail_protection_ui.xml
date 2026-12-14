@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="hail_protection_version_unavailable">Unavailable</string>
     <string name="hail_protection_title">Protection status</string>
     <string name="hail_protection_loading">Checking saved protection…</string>
     <string name="hail_protection_blocked">Blocked · rule verified</string>

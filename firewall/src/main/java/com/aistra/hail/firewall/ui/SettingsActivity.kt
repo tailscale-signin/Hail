@@ -145,7 +145,7 @@ class SettingsActivity : BaseActivity() {
 
         findViewById<LinearLayout>(R.id.hail_fw_btnWhatsNew).setOnClickListener {
             com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                .setTitle(getString(R.string.hail_fw_changelog_title, com.aistra.hail.firewall.BuildConfig.VERSION_NAME))
+                .setTitle(getString(R.string.hail_fw_changelog_title, UpdateChecker.installedVersionLabel(this)))
                 .setMessage(getString(R.string.hail_fw_changelog_message))
                 .setPositiveButton(R.string.hail_fw_ok, null)
                 .show()
@@ -161,9 +161,10 @@ class SettingsActivity : BaseActivity() {
             button.isEnabled = false
             lifecycleScope.launch {
                 val release = withContext(Dispatchers.IO) { runCatching { UpdateChecker.fetchLatest() }.getOrNull() }
+                val installedVersion = UpdateChecker.installedVersion(this@SettingsActivity)
                 when {
-                    release == null -> Toast.makeText(this@SettingsActivity, R.string.hail_fw_update_check_failed, Toast.LENGTH_SHORT).show()
-                    UpdateChecker.isNewer(release.tag, com.aistra.hail.firewall.BuildConfig.VERSION_NAME) -> UpdateChecker.showDialog(this@SettingsActivity, release)
+                    release == null || installedVersion == null -> Toast.makeText(this@SettingsActivity, R.string.hail_fw_update_check_failed, Toast.LENGTH_SHORT).show()
+                    UpdateChecker.isNewer(release.tag, installedVersion) -> UpdateChecker.showDialog(this@SettingsActivity, release)
                     else -> Toast.makeText(this@SettingsActivity, R.string.hail_fw_update_up_to_date, Toast.LENGTH_SHORT).show()
                 }
                 button.isEnabled = true
@@ -190,7 +191,7 @@ class SettingsActivity : BaseActivity() {
         }
 
         val tvVersion = findViewById<TextView>(R.id.hail_fw_tvVersion)
-        tvVersion.text = getString(R.string.hail_fw_version_format, com.aistra.hail.firewall.BuildConfig.VERSION_NAME)
+        tvVersion.text = getString(R.string.hail_fw_version_format, UpdateChecker.installedVersionLabel(this))
     }
 
     @SuppressLint("RestrictedApi")
@@ -257,7 +258,11 @@ class SettingsActivity : BaseActivity() {
                             ProfileTileSlots.releaseSlot(this@SettingsActivity, profile)
                         }
                         val stores = firewallPreferenceFiles() + setOf(TrackerRegistry.PREFS_NAME, "hail_firewall_adb_logs", "hail_firewall_adb_ui")
-                        val cleared = stores.map { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }.all { it }
+                        val cleared = stores.map { store ->
+                            com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+                                getSharedPreferences(store, MODE_PRIVATE).edit().clear().commit()
+                            }
+                        }.all { it }
                         check(cleared) { "Firewall settings could not be cleared" }
                         check(createDeviceProtectedStorageContext().getSharedPreferences(MainActivity.PREF_NAME, MODE_PRIVATE).edit().clear().commit()) {
                             "Firewall boot settings could not be cleared"
@@ -550,14 +555,18 @@ class SettingsActivity : BaseActivity() {
                 continue
             }
 
-            val editor = getSharedPreferences(sharedPreferencesName, MODE_PRIVATE).edit()
-            for (i in 0 until entries.length()) {
-                val entry = entries.optJSONObject(i) ?: continue
-                if (entry.optString("key") in excludedBackupKeys()) continue
-                if (!FirewallBackupPolicy.shouldImport(sharedPreferencesName, entry.optString("key"), entry.optString("type"), entry.opt("value"))) continue
-                applyPreferenceEntry(editor, entry)
+            com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+                if (sharedPreferencesName == MainActivity.PREF_NAME)
+                    com.aistra.hail.firewall.utils.TimedFirewallPauses.cancelAllForProfile(getSharedPreferences(sharedPreferencesName, MODE_PRIVATE))
+                val editor = getSharedPreferences(sharedPreferencesName, MODE_PRIVATE).edit()
+                for (i in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(i) ?: continue
+                    if (entry.optString("key") in excludedBackupKeys()) continue
+                    if (!FirewallBackupPolicy.shouldImport(sharedPreferencesName, entry.optString("key"), entry.optString("type"), entry.opt("value"))) continue
+                    applyPreferenceEntry(editor, entry)
+                }
+                check(editor.commit()) { "Firewall settings could not be saved" }
             }
-            check(editor.commit()) { "Firewall settings could not be saved" }
             success = true
         }
         return success
@@ -597,9 +606,11 @@ class SettingsActivity : BaseActivity() {
         val filtered = selected
             .filterNot { ShizukuPackageResolver.isShizukuPackage(this, it) }
             .filterTo(mutableSetOf()) { PerUidFirewall.isBlockableKey(this, it) }
-        sp.edit()
-            .putStringSet(MainActivity.KEY_SELECTED_APPS, filtered)
-            .putInt(MainActivity.KEY_SELECTED_COUNT, filtered.size)
-            .apply()
+        val excluded = selected - filtered
+        com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+            val latest = sp.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty() - excluded
+            sp.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, latest)
+                .putInt(MainActivity.KEY_SELECTED_COUNT, latest.size).apply()
+        }
     }
 }

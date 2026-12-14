@@ -39,6 +39,7 @@
                 android:maxLines="2"
                 android:textAppearance="@style/TextAppearance.Hail.BodySmall"
                 tools:text="com.aistra.hail"
+                android:minWidth="48dp"
                 android:minHeight="48dp"
             android:gravity="center_vertical"
             />

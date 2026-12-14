@@ -689,9 +689,17 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         binding.root.showActionFeedback(null)
         viewLifecycleOwner.lifecycleScope.launch {
             var dispatched = false
+            var observationScheduled = false
+            var recoveryRequested = false
+            var changed = 0
+            var prerequisiteFailures = 0
             var outcome = "NOT_DISPATCHED"
             try {
-                val target = AppManager.prepareLaunch(packageName, mode, trace)
+                val target = AppManager.prepareLaunch(packageName, mode, trace,
+                    onUnfreezeResult = { result ->
+                        changed += result.changed.size
+                        prerequisiteFailures += result.failed.size + result.missing.size + result.firewallFailures.size
+                    }, onRecoveryRequested = { recoveryRequested = true })
                 if (!isResumed) {
                     trace?.skipped(packageName, "Home is no longer in the foreground")
                     return@launch
@@ -700,11 +708,14 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     val fence = LaunchDiagnostics.beforeDispatch()
                     startActivity(target)
                     dispatched = true
-                    LaunchDiagnostics.dispatched(packageName, trace, fence)
-                    app.recordLaunch(packageName)
+                    if (recoveryRequested) app.observeNativeRebootRecovery(packageName)
+                    else app.recordLaunch(packageName)
+                    LaunchDiagnostics.dispatched(packageName, trace, fence, recoveryRequested, prerequisiteFailures)
+                    observationScheduled = true
                 }
             } catch (e: CancellationException) {
-                outcome = "CANCELLED"
+                outcome = "CANCELLED_UNKNOWN"
+                app.recheckSavedProtection()
                 throw e
             } catch (e: FreezeActionException) {
                 outcome = "DISPATCH_FAILED"
@@ -718,7 +729,14 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 trace?.error("launch_failed", packageName, e)
                 _binding?.root?.showActionFeedback(e.localizedMessage ?: getString(R.string.activity_not_found))
             } finally {
-                if (!dispatched) trace?.complete(outcome, "dispatched" to false, "foregroundConfirmed" to false)
+                if (!observationScheduled) trace?.complete(
+                    if (outcome == "CANCELLED_UNKNOWN") outcome else if (changed > 0 || dispatched) "PARTIAL" else outcome,
+                    "launchOutcome" to if (dispatched) {
+                        if (recoveryRequested) "RECOVERY_DISPATCHED" else "DISPATCHED"
+                    } else outcome,
+                    "dispatched" to dispatched, "foregroundConfirmed" to false,
+                    "changed" to changed, "prerequisiteFailures" to prerequisiteFailures,
+                    "reconciliationRequired" to (outcome == "CANCELLED_UNKNOWN"), "rollbackVerified" to false)
                 launchingPackages.remove(packageName)
                 if (_binding != null) pagerAdapter.setPendingPackages(
                     activity.homeActions.state.value.pendingPackages + launchingPackages)

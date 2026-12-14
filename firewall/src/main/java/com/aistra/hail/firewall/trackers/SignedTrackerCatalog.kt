@@ -80,7 +80,9 @@ internal object SignedTrackerCatalog {
             require(item.get("is_tracker") is Boolean) { "Invalid tracker classification" }
             val classes = strings(item.getJSONArray("signatures"), 128, 256) +
                 strings(item.getJSONArray("component_signatures"), 128, 256)
-            require(classes.isNotEmpty() && classes.all { literalClass.matches(it) }) { "Catalog matches must be literal class or package names" }
+            require(classes.isNotEmpty() && classes.all { it.length >= 4 && literalClass.matches(it) }) {
+                "Catalog matches must be supported literal class or package names"
+            }
             signatureCount += classes.size
             require(signatureCount <= MAX_SIGNATURES) { "Catalog contains too many signatures" }
         }

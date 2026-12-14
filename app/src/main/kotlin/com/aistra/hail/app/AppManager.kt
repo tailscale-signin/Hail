@@ -838,6 +838,7 @@ object AppManager {
                               trace: DecisionTrace? = DecisionLog.begin("app_manager", "launch", mode, pkg),
                               onUnfrozen: suspend (Int) -> Unit = {},
                               onUnfreezeResult: (FreezeResult) -> Unit = {},
+                              onRecoveryRequested: () -> Unit = {},
                               beforeUnfreeze: suspend () -> Unit = {}): Intent? {
         val trackerPause = com.aistra.hail.firewall.trackers.TrackerRepository.pauseAutomaticAdmission()
         try {
@@ -865,6 +866,7 @@ object AppManager {
                     if (recoveryIntent != null) {
                         com.aistra.hail.privacy.ProtectedLaunchGuard.verify(pkg, notifyFailure = true)
                         trace?.event("offline_recovery_launch_requested", pkg)
+                        onRecoveryRequested()
                         return recoveryIntent
                     }
                 } else if (info != null && withContext(Dispatchers.IO) {

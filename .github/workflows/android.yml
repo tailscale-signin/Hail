@@ -68,13 +68,15 @@ jobs:
         run: |
           python3 scripts/check-privacy-boundary.py
           python3 -m unittest discover -s scripts -p 'test_privacy_boundary.py'
-      - name: Test and build the candidate once for every device gate
-        run: ./gradlew :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :firewall:assembleDebugAndroidTest :app:assembleRelease
+      - name: Test performance evidence parsing and matched-trial requirements
+        run: python3 -m unittest discover -s scripts -p 'test_hail_performance_baseline.py'
       - name: Audit resolved runtime and instrumentation dependency requirements
         run: |
           python3 -m unittest discover -s scripts -p 'test_qualify_dependencies.py'
           ./gradlew :app:writeDependencyQualificationInventory
           python3 scripts/qualify-dependencies.py app/build/reports/hail/dependency-inventory.tsv --min-sdk 23 --output app/build/reports/hail/dependency-qualification.json
+      - name: Test and build the candidate once for every device gate
+        run: ./gradlew :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :firewall:assembleDebugAndroidTest :app:assembleRelease
       - name: Verify merged APK manifests preserve the permission boundary
         run: |
           python3 - <<'PY'

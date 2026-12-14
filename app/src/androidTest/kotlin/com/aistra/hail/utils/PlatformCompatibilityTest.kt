@@ -31,6 +31,9 @@ class PlatformCompatibilityTest {
             val own = context.packageManager.getApplicationInfo(context.packageName, 0)
             assertEquals(android.os.Process.myUid(), own.uid)
             assertNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName))
+            @Suppress("DEPRECATION")
+            val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            assertEquals(version, com.aistra.hail.firewall.utils.UpdateChecker.installedVersion(context))
         }
     }
 

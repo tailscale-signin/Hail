@@ -27,4 +27,8 @@ internal object TimedFirewallPausePolicy {
 
     fun mayRelease(aliases: Set<String>, selectedManual: Set<String>, independentOwners: Set<String>): Boolean =
         aliases.isNotEmpty() && aliases.none { it in selectedManual || it in independentOwners }
+
+    /** Phase changes belong to the same request; a removed or replaced lease is never resurrected. */
+    fun sameRequest(current: Record?, expected: Record): Boolean =
+        current != null && current.copy(phase = expected.phase) == expected
 }

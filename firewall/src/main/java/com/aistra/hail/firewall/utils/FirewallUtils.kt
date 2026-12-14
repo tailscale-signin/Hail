@@ -184,12 +184,14 @@ object FirewallUtils {
             prefs.getBoolean(MainActivity.KEY_AUTO_FIREWALL_NEW_APPS, false) &&
             mode != FirewallMode.WHITELIST
         if (autoFirewalled) {
-            val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet())?.toMutableSet() ?: mutableSetOf()
-            if (selected.add(packageName)) {
-                prefs.edit()
-                    .putStringSet(MainActivity.KEY_SELECTED_APPS, selected)
-                    .putInt(MainActivity.KEY_SELECTED_COUNT, selected.size)
-                    .apply()
+            TimedFirewallPauses.withSelectionEdit {
+                val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet())?.toMutableSet() ?: mutableSetOf()
+                if (selected.add(packageName)) {
+                    prefs.edit()
+                        .putStringSet(MainActivity.KEY_SELECTED_APPS, selected)
+                        .putInt(MainActivity.KEY_SELECTED_COUNT, selected.size)
+                        .apply()
+                }
             }
         }
         if (autoFirewalled || (enabled && implicitEligible && mode == FirewallMode.WHITELIST)) {
@@ -388,7 +390,7 @@ object FirewallUtils {
         if (!requireReady(context, errors)) return@performOperation false
         val protected = if (block) emptySet() else automaticProtectedKeys(context, prefs)
         val cancelled = cancelUnownedAllows(context, allows - protected)
-        val toApply = requested.filterNot { it in protected || it in cancelled }
+        val toApply = FirewallDeltaPolicy.mutableTargets(requested, protected, cancelled)
         val executor = ShellExecutorProvider.forContext(context)
         if (block) {
             val chain = executor.exec(FirewallCommands.CHAIN3_ENABLE)
@@ -490,12 +492,13 @@ object FirewallUtils {
         )
 
     private fun writeSelection(prefs: SharedPreferences, selection: List<String>, block: Boolean) {
-        val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty().toMutableSet()
-        if (block != (firewallMode(prefs) == FirewallMode.WHITELIST)) selected.addAll(selection)
-        else selected.removeAll(selection.toSet())
-        check(prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, selected)
-            .putInt(MainActivity.KEY_SELECTED_COUNT, selected.size).commit()) {
-            "Could not persist selected apps [POLICY_STORE_FAILED]"
+        TimedFirewallPauses.withSelectionEdit {
+            val selected = FirewallDeltaPolicy.selection(prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty(),
+                selection, block, firewallMode(prefs) == FirewallMode.WHITELIST)
+            check(prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, selected)
+                .putInt(MainActivity.KEY_SELECTED_COUNT, selected.size).commit()) {
+                "Could not persist selected apps [POLICY_STORE_FAILED]"
+            }
         }
     }
 
@@ -505,6 +508,7 @@ object FirewallUtils {
         val target = AppKey.normalize(key)
         val mode = firewallMode(prefs)
         val selected = loadSelectedApps(context, prefs).toSet()
+        val savedSelection = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty().toSet()
         val boot = TimedFirewallPauses.boot(context)
         if (durationMs !in TimedFirewallPauses.MIN_DURATION_MS..TimedFirewallPauses.MAX_DURATION_MS ||
             AppKey.isSecondary(target) || mode in setOf(FirewallMode.WHITELIST, FirewallMode.FOCUS_TRACKER) ||
@@ -534,7 +538,19 @@ object FirewallUtils {
         val lease = TimedFirewallPausePolicy.Record(target, identity.first, identity.second,
             TimedFirewallPauses.policy(context, prefs, target), now, now + durationMs, boot)
         TimedFirewallPauses.ensureScheduled(context, target, durationMs)
-        TimedFirewallPauses.save(prefs, leases + (target to lease), selected - target)
+        val accepted = TimedFirewallPauses.withSelectionEdit {
+            if (savedSelection != prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty() ||
+                lease.policy != TimedFirewallPauses.policy(context, prefs, target) || !ManualFirewallState.intent(prefs) ||
+                FirewallControlRequests.hasPendingProfile(prefs)) false
+            else {
+                TimedFirewallPauses.save(prefs, TimedFirewallPauses.records(prefs) + (target to lease), savedSelection - target)
+                true
+            }
+        }
+        if (!accepted) {
+            errors[target] = "Selection or policy changed while admitting the timed pause [UID_RULE_CONFLICT]"
+            return@performOperation false
+        }
         val completed = finishTimedPauseLocked(context, prefs, lease, errors)
         TimedFirewallPauses.records(prefs)[target]?.let { TimedFirewallPauses.scheduleInProcess(context, it) }
         notifyProfileSurfaces(context)
@@ -584,6 +600,7 @@ object FirewallUtils {
 
     private suspend fun finishTimedPauseLocked(context: Context, prefs: SharedPreferences,
         record: TimedFirewallPausePolicy.Record, errors: MutableMap<String, String>): Boolean {
+        if (!TimedFirewallPauses.current(context, prefs, record)) return true
         if (record.expired(TimedFirewallPauses.boot(context), SystemClock.elapsedRealtime()))
             return restoreTimedPauseLocked(context, prefs, record, errors)
         val aliases = PerUidFirewall.foregroundGroup(context, record.uid).toSet()
@@ -597,8 +614,6 @@ object FirewallUtils {
             TimedFirewallPauses.remove(prefs, record.key)
             return true
         }
-        val independent = FreezeFirewall.protectionOwners(context)
-        val mayRelease = TimedFirewallPausePolicy.mayRelease(aliases, selected, independent)
         ManualFirewallState.recordRequest(prefs, emptySet(), setOf(record.key))
         if (!requireReady(context, errors)) return false
         // Recheck identity immediately before the existing journal's own identity/readback guards.
@@ -606,6 +621,9 @@ object FirewallUtils {
             errors[record.key] = "Installation identity changed during timed pause [UID_UNRESOLVED]"
             return false
         }
+        if (!TimedFirewallPauses.current(context, prefs, record)) return true
+        val mayRelease = TimedFirewallPausePolicy.mayRelease(aliases, loadSelectedApps(context, prefs).toSet(),
+            FreezeFirewall.protectionOwners(context))
         if (mayRelease) {
             val result = ShellExecutorProvider.forContext(context).exec(FirewallCommands.unblock(record.key))
             if (!result.isEffectivelySuccess) { errors[record.key] = detail(result); return false }
@@ -618,17 +636,17 @@ object FirewallUtils {
 
     private suspend fun restoreTimedPauseLocked(context: Context, prefs: SharedPreferences,
         record: TimedFirewallPausePolicy.Record, errors: MutableMap<String, String>): Boolean {
+        if (!TimedFirewallPauses.current(context, prefs, record)) return true
         val identity = TimedFirewallPauses.installation(context, record.key)
         if (identity == null || identity.second != record.installation || identity.first != record.uid) {
             errors[record.key] = "Timed pause restoration awaits its original installation [UID_UNRESOLVED]"
             return false
         }
         val restoring = record.copy(phase = TimedFirewallPausePolicy.Phase.RESTORING)
-        val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty() + record.key
-        TimedFirewallPauses.update(prefs, restoring)
+        if (!TimedFirewallPauses.current(context, prefs, record) || !TimedFirewallPauses.update(prefs, restoring)) return true
         if (!ManualFirewallState.intent(prefs)) {
             // Restore the setting without turning an explicit Off or disabled boot policy back on.
-            TimedFirewallPauses.save(prefs, TimedFirewallPauses.records(prefs) - record.key, selected)
+            TimedFirewallPauses.completeRestoration(context, prefs, record)
             return true
         }
         ManualFirewallState.recordBoot(context, prefs)
@@ -641,12 +659,18 @@ object FirewallUtils {
                 return false
             }
             if (!requireReady(context, errors)) return false
-            if (TimedFirewallPausePolicy.mayRelease(aliases, selected - record.key, FreezeFirewall.protectionOwners(context))) {
+            if (TimedFirewallPauses.installation(context, record.key)?.second != record.installation) {
+                errors[record.key] = "Installation changed before pause restoration [UID_UNRESOLVED]"
+                return false
+            }
+            if (!TimedFirewallPauses.current(context, prefs, record)) return true
+            if (TimedFirewallPausePolicy.mayRelease(aliases, loadSelectedApps(context, prefs).toSet() - record.key,
+                    FreezeFirewall.protectionOwners(context))) {
                 val result = ShellExecutorProvider.forContext(context).exec(FirewallCommands.unblock(record.key))
                 if (!result.isEffectivelySuccess) { errors[record.key] = detail(result); return false }
             }
             ManualFirewallState.recordResults(prefs, emptySet(), setOf(record.key), emptySet(), setOf(record.key))
-            TimedFirewallPauses.save(prefs, TimedFirewallPauses.records(prefs) - record.key, selected)
+            TimedFirewallPauses.completeRestoration(context, prefs, record)
             return true
         }
         ManualFirewallState.requestChain(prefs, true)
@@ -655,12 +679,24 @@ object FirewallUtils {
         val chain = executor.exec(FirewallCommands.CHAIN3_ENABLE)
         if (!chain.isEffectivelySuccess) { errors["_chain3"] = detail(chain); return false }
         ManualFirewallState.verifyChain(prefs)
+        if (!TimedFirewallPauses.current(context, prefs, record)) return true
+        if (!ManualFirewallState.intent(prefs)) {
+            // An Off accepted while the chain call suspended wins over this expired lease.
+            ManualFirewallState.recordRequest(prefs, emptySet(), setOf(record.key))
+            TimedFirewallPauses.completeRestoration(context, prefs, record)
+            return true
+        }
+        if (TimedFirewallPauses.installation(context, record.key)?.second != record.installation) {
+            errors[record.key] = "Installation changed before pause restoration [UID_UNRESOLVED]"
+            return false
+        }
+        if (!TimedFirewallPauses.current(context, prefs, record) || !ManualFirewallState.intent(prefs)) return true
         val verified = applyPendingBlocks(context, prefs, executor, blocks, errors)
         ManualFirewallState.recordResults(prefs, blocks, emptySet(), verified, emptySet())
         saveActivePackages(prefs, (loadActivePackages(prefs) - blocks) + verified + FreezeFirewall.verifiedProtection(context, prefs))
         if (verified == blocks) {
-            TimedFirewallPauses.save(prefs, TimedFirewallPauses.records(prefs) - record.key, selected)
-            saveFirewallEnabled(context, prefs, true)
+            TimedFirewallPauses.completeRestoration(context, prefs, record)
+            if (ManualFirewallState.intent(prefs)) saveFirewallEnabled(context, prefs, true)
             return true
         }
         return false

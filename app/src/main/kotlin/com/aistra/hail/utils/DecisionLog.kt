@@ -309,6 +309,9 @@ object DecisionLog {
                         .put("waiting", stats.waiting).put("peakWaiting", stats.peakWaiting)
                         .put("maximumWaitMs", stats.maximumWaitMs).put("totalWaitMs", stats.totalWaitMs)
                         .put("priorityOvertakes", stats.priorityOvertakes).put("scope", "CURRENT_PROCESS")
+                        .put("running", stats.running).put("completedHolds", stats.completedHolds)
+                        .put("totalHoldMs", stats.totalHoldMs).put("maximumHoldMs", stats.maximumHoldMs)
+                        .put("holdScope", "MUTATION_GATE_OWNERSHIP_WALL_TIME")
                 })
                 put("retentionBytes", 2 * SEGMENT_BYTES)
                 put("detailRetention", JSONObject().apply {

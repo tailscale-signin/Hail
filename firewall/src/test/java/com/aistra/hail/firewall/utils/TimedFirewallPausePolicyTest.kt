@@ -53,4 +53,12 @@ class TimedFirewallPausePolicyTest {
         assertTrue(TimedFirewallPausePolicy.mayRelease(aliases, setOf("com.unrelated.app"), emptySet()))
         assertFalse(TimedFirewallPausePolicy.mayRelease(emptySet(), emptySet(), emptySet()))
     }
+
+    @Test fun delayedPhaseCompletionCannotResurrectCancelledOrReplacedLease() {
+        assertTrue(TimedFirewallPausePolicy.sameRequest(record.copy(phase = TimedFirewallPausePolicy.Phase.RESTORING), record))
+        assertFalse(TimedFirewallPausePolicy.sameRequest(null, record))
+        assertFalse(TimedFirewallPausePolicy.sameRequest(record.copy(installation = "replacement"), record))
+        assertFalse(TimedFirewallPausePolicy.sameRequest(record.copy(createdElapsed = 200, expiresElapsed = 60_200), record))
+        assertFalse(TimedFirewallPausePolicy.sameRequest(record.copy(policy = "new-owner-policy"), record))
+    }
 }

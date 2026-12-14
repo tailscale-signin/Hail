@@ -66,6 +66,9 @@ class SignedTrackerCatalogTest {
                 getJSONArray("trackers").getJSONObject(0).put("signatures", JSONArray().put("com.example.*"))
             },
             JSONObject(payload().toString(Charsets.UTF_8)).apply {
+                getJSONArray("trackers").getJSONObject(0).put("signatures", JSONArray().put("a.b"))
+            },
+            JSONObject(payload().toString(Charsets.UTF_8)).apply {
                 getJSONArray("trackers").getJSONObject(0).put("website", "javascript:alert(1)")
             },
             JSONObject(payload().toString(Charsets.UTF_8)).apply {

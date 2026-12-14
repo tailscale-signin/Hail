@@ -9,12 +9,12 @@ import kotlinx.coroutines.ensureActive
  * pass unrelated queued work, but never an earlier overlapping package request.
  * A running Android transaction is never interrupted by priority.
  */
-internal class PriorityMutationGate {
+internal class PriorityMutationGate(private val nanoTime: () -> Long = System::nanoTime) {
     enum class Priority { BACKGROUND, AUTOMATIC, BULK, MANUAL_FREEZE, MANUAL_UNFREEZE, LAUNCH }
 
-    private class Ticket(val priority: Priority, val packages: Set<String>?) {
+    private class Ticket(val priority: Priority, val packages: Set<String>?, val queuedAt: Long) {
         val ready = CompletableDeferred<Unit>()
-        val queuedAt = System.nanoTime()
+        var admittedAt = queuedAt
     }
 
     private val monitor = Any()
@@ -27,11 +27,16 @@ internal class PriorityMutationGate {
     private var maximumWaitNanos = 0L
     private var totalWaitNanos = 0L
     private var priorityOvertakes = 0L
+    private var completedHolds = 0L
+    private var totalHoldNanos = 0L
+    private var maximumHoldNanos = 0L
     data class Stats(val admissions: Long, val cancellations: Long, val waiting: Int,
-        val peakWaiting: Int, val maximumWaitMs: Long, val totalWaitMs: Long, val priorityOvertakes: Long)
+        val peakWaiting: Int, val maximumWaitMs: Long, val totalWaitMs: Long, val priorityOvertakes: Long,
+        val running: Boolean, val completedHolds: Long, val totalHoldMs: Long, val maximumHoldMs: Long)
     fun stats(): Stats = synchronized(monitor) {
         Stats(admissions, cancellations, waiting.size, peakWaiting, maximumWaitNanos / 1_000_000,
-            totalWaitNanos / 1_000_000, priorityOvertakes)
+            totalWaitNanos / 1_000_000, priorityOvertakes, owner != null, completedHolds,
+            totalHoldNanos / 1_000_000, maximumHoldNanos / 1_000_000)
     }
 
     suspend fun <T> withLock(
@@ -39,7 +44,7 @@ internal class PriorityMutationGate {
         packages: Set<String>? = null,
         action: suspend () -> T
     ): T {
-        val ticket = Ticket(priority, packages?.toSet())
+        val ticket = Ticket(priority, packages?.toSet(), nanoTime())
         val admitted = synchronized(monitor) {
             waiting.add(ticket)
             peakWaiting = maxOf(peakWaiting, waiting.size)
@@ -52,7 +57,13 @@ internal class PriorityMutationGate {
             return action()
         } finally {
             val next = synchronized(monitor) {
-                if (owner === ticket) owner = null else if (waiting.remove(ticket)) cancellations++
+                if (owner === ticket) {
+                    val held = (nanoTime() - ticket.admittedAt).coerceAtLeast(0)
+                    completedHolds++
+                    totalHoldNanos += held
+                    maximumHoldNanos = maxOf(maximumHoldNanos, held)
+                    owner = null
+                } else if (waiting.remove(ticket)) cancellations++
                 chooseLocked()
             }
             next?.ready?.complete(Unit)
@@ -79,7 +90,8 @@ internal class PriorityMutationGate {
         return waiting.removeAt(selected).also {
             owner = it
             admissions++
-            val wait = (System.nanoTime() - it.queuedAt).coerceAtLeast(0)
+            it.admittedAt = nanoTime()
+            val wait = (it.admittedAt - it.queuedAt).coerceAtLeast(0)
             maximumWaitNanos = maxOf(maximumWaitNanos, wait)
             totalWaitNanos += wait
         }

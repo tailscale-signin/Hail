@@ -6,12 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import com.aistra.hail.firewall.R
-import com.aistra.hail.firewall.shell.ShellExecutorProvider
 import com.aistra.hail.firewall.ui.MainActivity
+import com.aistra.hail.firewall.ui.FirewallOperations
+import com.aistra.hail.firewall.utils.FirewallControlPresentation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import com.aistra.hail.firewall.firewall.FirewallCommands
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class NotificationActionReceiver : BroadcastReceiver() {
 
@@ -63,56 +65,51 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     private fun whitelistApp(context: Context, packageName: String, pending: PendingResult) {
-        addToList(context, packageName, showToast = false)
-
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val result = ShellExecutorProvider.forContext(context).exec(FirewallCommands.unblock(packageName))
-                if (result.isEffectivelySuccess) {
-                    val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-                    val activePkgs = prefs.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet())?.toMutableSet() ?: mutableSetOf()
-                    activePkgs.remove(packageName)
-                    prefs.edit().putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, activePkgs).apply()
-                }
-            } finally {
-                pending.finish()
-            }
-        }
-        Toast.makeText(context, context.getString(R.string.hail_fw_allowing_app, packageName), Toast.LENGTH_SHORT).show()
+        allowWithCurrentPolicy(context, packageName, pending)
     }
 
     private fun allowAndUnselect(context: Context, packageName: String, pending: PendingResult) {
+        allowWithCurrentPolicy(context, packageName, pending)
+    }
+
+    /** Current mode determines whitelist/deny-list selection; independent UID owners remain guarded. */
+    private fun allowWithCurrentPolicy(context: Context, packageName: String, pending: PendingResult) {
+        val app = context.applicationContext
+        val operation = FirewallOperations.delta(app, listOf(packageName), block = false, syncSelection = true)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val result = ShellExecutorProvider.forContext(context).exec(FirewallCommands.unblock(packageName))
-                if (result.isEffectivelySuccess) {
-                    val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-                    val selected = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet())?.toMutableSet() ?: mutableSetOf()
-                    val active = prefs.getStringSet(MainActivity.KEY_ACTIVE_PACKAGES, emptySet())?.toMutableSet() ?: mutableSetOf()
-                    selected.remove(packageName)
-                    active.remove(packageName)
-                    prefs.edit()
-                        .putStringSet(MainActivity.KEY_SELECTED_APPS, selected)
-                        .putInt(MainActivity.KEY_SELECTED_COUNT, selected.size)
-                        .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, active)
-                        .apply()
+                // Timeout detaches only this receiver's wait; the queue/service keep the operation.
+                val receipt = withTimeoutOrNull(8_000L) { operation.await() }
+                if (receipt != null) withContext(Dispatchers.Main) {
+                    val prefs = app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
+                    val state = FirewallControlPresentation.state(app, prefs)
+                    val message = listOf(FirewallControlPresentation.title(app, state),
+                        FirewallControlPresentation.detail(app, state)).filter(String::isNotBlank).joinToString(" · ")
+                    Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
                 }
+            } catch (_: Exception) {
+                // Durable ledger/operation feedback remains available on the normal Firewall surface.
             } finally {
                 pending.finish()
             }
         }
-        Toast.makeText(context, context.getString(R.string.hail_fw_allowing_app, packageName), Toast.LENGTH_SHORT).show()
     }
 
     private fun addToList(context: Context, packageName: String, showToast: Boolean = true) {
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
-        val selectedApps = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val added = com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+            com.aistra.hail.firewall.utils.TimedFirewallPauses.cancelForExplicitEdit(context, setOf(packageName))
+            val selectedApps = prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet())?.toMutableSet() ?: mutableSetOf()
         
-        if (selectedApps.add(packageName)) {
-            prefs.edit()
-                .putStringSet(MainActivity.KEY_SELECTED_APPS, selectedApps)
-                .putInt(MainActivity.KEY_SELECTED_COUNT, selectedApps.size)
-                .apply()
+            if (selectedApps.add(packageName)) {
+                prefs.edit()
+                    .putStringSet(MainActivity.KEY_SELECTED_APPS, selectedApps)
+                    .putInt(MainActivity.KEY_SELECTED_COUNT, selectedApps.size)
+                    .apply()
+                true
+            } else false
+        }
+        if (added) {
             if (showToast) {
                 Toast.makeText(context, context.getString(R.string.hail_fw_added_to_selected_list, packageName), Toast.LENGTH_SHORT).show()
             }

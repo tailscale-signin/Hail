@@ -38,6 +38,9 @@ object TimedFirewallPauses {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val timers = mutableMapOf<String, Job>()
 
+    /** Shared short read/modify/write section for selection preferences. Never perform IPC here. */
+    fun <T> withSelectionEdit(edit: () -> T): T = synchronized(storageLock, edit)
+
     data class Lease(val key: String, val uid: Int, val expiresElapsedRealtimeMs: Long,
         val remainingMs: Long, val restorePending: Boolean, val identityChanged: Boolean,
         val owner: ProtectionOwner = ProtectionOwner.MANUAL, val policyChanged: Boolean = false)
@@ -130,10 +133,27 @@ object TimedFirewallPauses {
         }
     }
 
-    internal fun update(prefs: SharedPreferences, record: TimedFirewallPausePolicy.Record) =
-        save(prefs, records(prefs) + (record.key to record))
+    internal fun update(prefs: SharedPreferences, record: TimedFirewallPausePolicy.Record): Boolean = synchronized(storageLock) {
+        val current = records(prefs)
+        if (!TimedFirewallPausePolicy.sameRequest(current[record.key], record)) return@synchronized false
+        save(prefs, current + (record.key to record))
+        true
+    }
 
-    internal fun remove(prefs: SharedPreferences, key: String) = save(prefs, records(prefs) - key)
+    internal fun remove(prefs: SharedPreferences, key: String) = synchronized(storageLock) { save(prefs, records(prefs) - key) }
+
+    internal fun current(context: Context, prefs: SharedPreferences, record: TimedFirewallPausePolicy.Record): Boolean =
+        TimedFirewallPausePolicy.sameRequest(records(prefs)[record.key], record) &&
+            policy(context, prefs, record.key) == record.policy && !FirewallControlRequests.hasPendingProfile(prefs)
+
+    /** Read the latest selection immediately at the commit, never retain one across backend IPC. */
+    internal fun completeRestoration(context: Context, prefs: SharedPreferences,
+        record: TimedFirewallPausePolicy.Record): Boolean = synchronized(storageLock) {
+        if (!current(context, prefs, record)) return@synchronized false
+        save(prefs, records(prefs) - record.key,
+            prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty() + record.key)
+        true
+    }
 
     internal fun policy(context: Context, prefs: SharedPreferences, key: String): String {
         val modes = FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))

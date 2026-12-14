@@ -165,19 +165,22 @@ class FirewallSettingsActivity : BaseActivity() {
         sharedPreferences.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()) ?: emptySet()
 
     private fun dropSelectionKeys(keys: Set<String>) {
-        val remaining = selectedKeys() - keys
-        val modes = try {
-            JSONObject(sharedPreferences.getString(MainActivity.KEY_APP_MODES, "{}") ?: "{}")
-        } catch (e: Exception) {
-            JSONObject()
-        }
-        keys.forEach { modes.remove(it) }
+        com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+            com.aistra.hail.firewall.utils.TimedFirewallPauses.cancelForExplicitEdit(this, keys)
+            val remaining = selectedKeys() - keys
+            val modes = try {
+                JSONObject(sharedPreferences.getString(MainActivity.KEY_APP_MODES, "{}") ?: "{}")
+            } catch (e: Exception) {
+                JSONObject()
+            }
+            keys.forEach { modes.remove(it) }
 
-        sharedPreferences.edit()
-            .putStringSet(MainActivity.KEY_SELECTED_APPS, remaining)
-            .putInt(MainActivity.KEY_SELECTED_COUNT, remaining.size)
-            .putString(MainActivity.KEY_APP_MODES, modes.toString())
-            .apply()
+            sharedPreferences.edit()
+                .putStringSet(MainActivity.KEY_SELECTED_APPS, remaining)
+                .putInt(MainActivity.KEY_SELECTED_COUNT, remaining.size)
+                .putString(MainActivity.KEY_APP_MODES, modes.toString())
+                .apply()
+        }
     }
 
     private fun selectedSystemAppKeys(): Set<String> = selectedKeys().filterTo(mutableSetOf()) { key ->
