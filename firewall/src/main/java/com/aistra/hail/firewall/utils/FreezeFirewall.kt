@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import com.aistra.hail.firewall.FirewallMode
+import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
 import com.aistra.hail.firewall.firewall.FirewallTargets
 import com.aistra.hail.firewall.firewall.PerUidFirewall
@@ -23,6 +24,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Automatic freeze ownership is independent of manual selection/profile/global mode.
@@ -38,8 +42,11 @@ object FreezeFirewall {
     private const val KEY_RELEASES = "freeze_firewall_pending_releases_v2"
     private const val KEY_BOOT = "freeze_firewall_verified_boot"
     private const val KEY_VERIFIED = "freeze_firewall_verified_keys"
+    private const val KEY_FAILURE_CATEGORIES = "freeze_firewall_failure_categories_v1"
     private const val TAG = "FreezeFirewall"
     private val unsupportedBackoff = AutomaticUnsupportedBackoff()
+    // Only fresh known-UID safety exclusions are eligible for event-invalidated caching.
+    private val excludedUids = ConcurrentHashMap<String, Int>()
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cleanupRequests = Channel<Context>(Channel.CONFLATED)
     private val cleanupWorker by lazy {
@@ -66,7 +73,7 @@ object FreezeFirewall {
     private fun prefs(context: Context) = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
     fun automaticEnabled(context: Context): Boolean = automaticEnabled(prefs(context))
     internal fun automaticEnabled(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_AUTOMATIC_ENABLED, true)
-    private fun automaticRevision(prefs: SharedPreferences): Long = prefs.getLong(KEY_AUTOMATIC_REVISION, 0L)
+    internal fun automaticRevision(prefs: SharedPreferences): Long = prefs.getLong(KEY_AUTOMATIC_REVISION, 0L)
     private fun automaticReleases(prefs: SharedPreferences): Set<String> =
         prefs.getStringSet(KEY_AUTOMATIC_RELEASES, emptySet()).orEmpty().toSet()
     private fun automaticCleanupTargets(prefs: SharedPreferences): Set<String> =
@@ -149,7 +156,7 @@ object FreezeFirewall {
                 }
             }.commit()
         }
-        if (saved) unsupportedBackoff.clear()
+        if (saved) { unsupportedBackoff.clear(); excludedUids.clear() }
         return saved
     }
 
@@ -159,6 +166,15 @@ object FreezeFirewall {
     private fun releases(prefs: SharedPreferences): Set<String> = prefs.getStringSet(KEY_RELEASES, emptySet()).orEmpty().toSet()
     internal fun hasPendingReleases(prefs: SharedPreferences): Boolean =
         releases(prefs).isNotEmpty() || automaticReleases(prefs).isNotEmpty()
+    internal fun pendingReleaseKeys(prefs: SharedPreferences): Set<String> = releases(prefs) + automaticCleanupTargets(prefs)
+    internal fun failureCategories(prefs: SharedPreferences): Map<String, Set<String>> {
+        val raw = prefs.getString(KEY_FAILURE_CATEGORIES, null)?.takeIf { it.length <= 524_288 } ?: return emptyMap()
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+        return json.keys().asSequence().take(1024).associateWith { key ->
+            val list = json.optJSONArray(key)
+            FirewallFailureCategories.sanitize((0 until minOf(list?.length() ?: 0, 32)).map { list?.optString(it).orEmpty() })
+        }
+    }
     fun tracked(context: Context): Set<String> = prefs(context).let {
         owners(it) + pending(it) + releases(it) + automaticReleases(it)
     }
@@ -183,18 +199,33 @@ object FreezeFirewall {
     fun deferredUnsupported(context: Context, candidates: Set<String>, explicitlyRequested: Set<String> = emptySet()): Set<String> {
         val prefs = prefs(context)
         val unowned = pending(prefs) - owners(prefs) - releases(prefs) - automaticCleanupTargets(prefs)
-        return unsupportedBackoff.deferred(candidates.intersect(unowned), explicitlyRequested, SystemClock.elapsedRealtime())
+        return unsupportedBackoff.deferred(candidates.intersect(unowned), explicitlyRequested, SystemClock.elapsedRealtime(),
+            excludedUids.mapValues { (key, uid) -> exclusionIdentity(context, key, uid) })
     }
 
     fun invalidateUnsupportedAcquisitions(packageName: String? = null) {
-        if (packageName == null) unsupportedBackoff.clear()
-        else unsupportedBackoff.invalidate { AppKey.packageOf(it) == packageName }
+        if (packageName == null) { unsupportedBackoff.clear(); excludedUids.clear() }
+        else {
+            unsupportedBackoff.invalidate { AppKey.packageOf(it) == packageName }
+            excludedUids.keys.removeAll { AppKey.packageOf(it) == packageName }
+        }
     }
 
-    private fun recordUnsupported(prefs: SharedPreferences, examined: Set<String>, errors: Map<String, String>) {
+    private fun exclusionIdentity(context: Context, key: String, uid: Int): String =
+        "1|${AppKey.normalize(key)}|$uid|${boot(context)}|${WorkingMode.of(context).name}|${Build.FINGERPRINT}|${automaticRevision(prefs(context))}"
+
+    private fun recordUnsupported(context: Context, prefs: SharedPreferences, examined: Set<String>, errors: Map<String, String>) {
         val unowned = pending(prefs) - owners(prefs) - releases(prefs) - automaticCleanupTargets(prefs)
         val refused = errors.filterValues { FirewallFailureCategories.of(listOf(it)) == setOf("UID_NOT_BLOCKABLE") }.keys
-        unsupportedBackoff.record(examined, refused.intersect(unowned), SystemClock.elapsedRealtime())
+        excludedUids.keys.removeAll { it in examined && it !in refused }
+        unsupportedBackoff.record(examined, refused.intersect(unowned), SystemClock.elapsedRealtime(),
+            excludedUids.mapValues { (key, uid) -> exclusionIdentity(context, key, uid) })
+        val retained = failureCategories(prefs).toMutableMap()
+        examined.forEach(retained::remove)
+        errors.forEach { (key, detail) -> retained[key] = FirewallFailureCategories.of(listOf(detail)) }
+        val json = JSONObject()
+        retained.entries.toList().takeLast(1024).forEach { (key, categories) -> json.put(key, JSONArray(categories.toList().sorted())) }
+        prefs.edit().putString(KEY_FAILURE_CATEGORIES, json.toString()).apply()
     }
 
     private fun boot(context: Context): Int = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
@@ -369,7 +400,7 @@ object FreezeFirewall {
             val result = releaseErrors + changes
             // Direct transitions always reach current eligibility checks; a successful
             // thaw or a changed failure category removes any earlier refusal.
-            FirewallUtils.stateLock.withLock { recordUnsupported(prefs(context), packages, result) }
+            FirewallUtils.stateLock.withLock { recordUnsupported(context, prefs(context), packages, result) }
             result
         }
     }
@@ -397,6 +428,10 @@ object FreezeFirewall {
 
     private suspend fun eligibilityError(context: Context, key: String, aliases: Set<String>, frozen: Boolean): String? {
         val uid = if (frozen) PerUidFirewall.resolveUidChecked(context, key) else null
+        if (frozen && uid != null && uid >= 0 && !AppIds.isImplicitlyBlockable(uid)) {
+            if (excludedUids.size >= 1024 && key !in excludedUids) excludedUids.keys.firstOrNull()?.let(excludedUids::remove)
+            excludedUids[key] = uid
+        } else excludedUids.remove(key)
         return FreezeFirewallPolicy.eligibilityError(frozen, uid,
             protectedAlias = aliases.any { AppKey.packageOf(it) == context.packageName ||
                 ShizukuPackageResolver.isShizukuPackage(context, AppKey.packageOf(it)) },
@@ -656,7 +691,7 @@ object FreezeFirewall {
             val verified = fresh.intersect(owners(prefs)).intersect(verifiedKeys(context, prefs)) - releases(prefs) -
                 automaticCleanupTargets(prefs)
             ManualFirewallState.recordFreshVerification(prefs, boot(context), verified)
-            recordUnsupported(prefs, considered, errors)
+            recordUnsupported(context, prefs, considered, errors)
             FreezeFirewallReconcileResult(checked.size, verified.size, (remaining - verified).size,
                 (original - remaining).size, errors.filterKeys { it in remaining }.toMap())
         }
@@ -686,6 +721,7 @@ object FreezeFirewall {
             if (group(context, pkg).any { it in PrivacyEnforcementCoordinator.trackedLockdownKeys(context) })
                 return@withLock "Release privacy lockdown before removing this app's network block"
             val prefs = prefs(context)
+            TimedFirewallPauses.cancelForExplicitEdit(context, listOf(pkg))
             if (!prepareBoot(prefs, boot(context)))
                 return@withLock "Could not persist automatic reboot recovery [POLICY_STORE_FAILED]"
             val active = FirewallUtils.loadActivePackages(prefs)

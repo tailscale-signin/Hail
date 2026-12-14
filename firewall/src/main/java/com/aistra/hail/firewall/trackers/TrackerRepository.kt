@@ -204,6 +204,20 @@ object TrackerRepository {
         // APK fingerprints also invalidate disk records after process death, without discarding history.
     }
 
+    /** Catalog revisions invalidate positive and empty results together, including in-flight work. */
+    internal fun invalidateCatalog() {
+        synchronized(lock) {
+            val keys = mutableResults.value.keys + pending.keys + generations.keys + listOfNotNull(running?.key)
+            keys.forEach { key -> generations[key] = (generations[key] ?: 0L) + 1L }
+            pending.values.forEach { it.reply.complete(TrackerScanAttempt(TrackerScanner.ScanResult.Failed, superseded = true)) }
+            pending.clear()
+            validatedAt.clear()
+            mutableResults.value = emptyMap()
+            // Disk records keep their old catalog fingerprint. They cannot be reused or reported
+            // as APK changes after this update; TrackerHistory requires an equal catalog stamp.
+        }
+    }
+
     /** A real uninstall begins a new history; package replacement must use invalidate instead. */
     fun forget(context: Context, packageName: String, userId: Int) {
         invalidate(context, packageName, userId)

@@ -48,6 +48,7 @@ class DebugLogTest {
             assertTrue((missing to "Duplicate in the same request") in skipped)
             assertTrue((ctx.packageName to "Hail cannot freeze itself") in skipped)
             val completed = requireNotNull(DecisionLog.begin("retained_summary_test", "freeze"))
+            completed.failure("example.retained.target", "READBACK_FAILED", "Fresh package state unavailable")
             completed.complete("FAILED", "failed" to 171, "changed" to 0)
             completed.complete("SUCCESS", "changed" to 171) // A duplicate completion cannot replace the first result.
             val trace = requireNotNull(DecisionLog.begin("test", "retention_test"))
@@ -113,6 +114,12 @@ class DebugLogTest {
             assertEquals(1, retained.size)
             assertEquals("FAILED", retained.single().getString("status"))
             assertEquals(171, retained.single().getInt("failed"))
+            assertEquals(com.aistra.hail.BuildConfig.VERSION_CODE, retained.single().getInt("build"))
+            assertEquals(com.aistra.hail.BuildConfig.GIT_COMMIT_SHA, retained.single().getString("buildCommit"))
+            assertTrue(retained.single().has("bootCount"))
+            assertTrue(retained.single().has("backendEpochAtStart"))
+            assertEquals("READBACK_FAILED", retained.single().getJSONArray("failures")
+                .getJSONObject(0).getString("category"))
             val events = lines.drop(1).map(::JSONObject)
             val seq = events.map { it.getLong("seq") }
             assertEquals(seq.sorted().distinct(), seq)

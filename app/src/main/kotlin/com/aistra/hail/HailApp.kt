@@ -47,6 +47,7 @@ import java.io.File
 class HailApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.aistra.hail.utils.PlatformDebugDiagnostics.enableBlockedLaunchDetection()
         app = this
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
@@ -372,6 +373,10 @@ class HailApp : Application() {
                     candidates.any { pkg ->
                         ensureActive()
                         HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)?.let {
+                        // Android clears force-stop on an external launch without a package-state broadcast.
+                        // Keep the event receiver while stop-mode automation has installed candidates,
+                        // otherwise completing the first cycle disables observation of the next lock.
+                        mode.endsWith(HailData.STOP) ||
                         (mode.endsWith(HailData.DISABLE) && it.flags and android.content.pm.ApplicationInfo.FLAG_STOPPED == 0) ||
                             !AppManager.isAppFrozen(it, mode)
                     } == true }

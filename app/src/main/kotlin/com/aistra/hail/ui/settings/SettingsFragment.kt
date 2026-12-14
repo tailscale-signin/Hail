@@ -219,6 +219,19 @@ class SettingsFragment : MainFragment(), MenuProvider {
                     summary = { Text(stringResource(R.string.debug_logging_summary)) },
                     icon = { Icon(Icons.Outlined.BugReport, contentDescription = null) })
             }
+            item(key = "diagnostic_detail") {
+                val detail = remember { mutableStateOf(DecisionLog.verbosity) }
+                ListPreference(value = detail.value, onValueChange = {
+                    DecisionLog.setVerbosity(it)
+                    detail.value = it
+                }, values = DecisionLog.Verbosity.entries,
+                    title = { Text(stringResource(R.string.debug_verbosity)) },
+                    summary = { Text(stringResource(R.string.debug_verbosity_help)) },
+                    icon = { Icon(Icons.AutoMirrored.Outlined.ManageSearch, contentDescription = null) },
+                    type = ListPreferenceType.ALERT_DIALOG,
+                    valueToText = { AnnotatedString(getString(if (it == DecisionLog.Verbosity.SUMMARY)
+                        R.string.debug_verbosity_summary else R.string.debug_verbosity_verbose)) })
+            }
             preference(key = "erase_debug_log", title = { Text(stringResource(R.string.erase_debug_log)) },
                 icon = { Icon(Icons.Outlined.CleaningServices, contentDescription = null) },
                 onClick = {

@@ -672,6 +672,42 @@ class FirewallNetworkTest {
         }
     }
 
+    @Test fun networkProbeRequiresControlsForTcpUdpAndExistingConnections() = runBlocking {
+        // 10.0.2.2 is emulator-only. Physical IPv4/IPv6 and transport claims need their own reachable endpoint.
+        assumeTrue(InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
+        fixtureSession {
+            val counters = listOf("firewall-acks.txt", "firewall-udp-acks.txt", "firewall-existing-tcp-acks.txt")
+            launch(control)
+            launch(target)
+            openHail()
+            val baselineReady = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                while (!counters.all { counter(target, it) >= 3 && counter(control, it) >= 3 }) delay(100)
+                true
+            } == true
+            assumeTrue("INCONCLUSIVE: protocol baseline or independent endpoint unavailable", baselineReady)
+            val persistentAcks = counter(target, "firewall-existing-tcp-acks.txt")
+            val connections = counter(target, "firewall-existing-tcp-connections.txt")
+            assertTrue("Baseline includes messages over an existing connection", persistentAcks > connections)
+            assertTrue(PerUidFirewall.lastError, PerUidFirewall.setChainEnabled(context, true))
+            assertRuleResults(PerUidFirewall.setRules(context, listOf(target to PerUidFirewall.RULE_DENY)))
+            waitFor("Android confirms target deny") { PerUidFirewall.readRule(context, targetUid, 9) == 2 }
+            delay(900)
+            val denied = counters.associateWith { counter(target, it) }
+            val controls = counters.associateWith { counter(control, it) }
+            delay(1800)
+            assumeTrue("INCONCLUSIVE: independent connectivity changed during the denied trial",
+                counters.all { counter(control, it) > controls.getValue(it) })
+            counters.forEach {
+                assertEquals("Denied protocol $it", denied.getValue(it), counter(target, it))
+                assertTrue("Live independent control for $it", counter(control, it) > controls.getValue(it))
+            }
+            assertTrue(PerUidFirewall.lastError, PerUidFirewall.setChainEnabled(context, false))
+            waitFor("Every tested protocol must recover after unblock") {
+                counters.all { counter(target, it) >= denied.getValue(it) + 3 }
+            }
+        }
+    }
+
     @Test fun firewallBlocksTrafficWithoutFreezingAndExpiresTemporaryAccess() = runBlocking {
         fixtureSession {
             launch(control)

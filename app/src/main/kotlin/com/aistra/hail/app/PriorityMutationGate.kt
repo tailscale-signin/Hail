@@ -14,12 +14,25 @@ internal class PriorityMutationGate {
 
     private class Ticket(val priority: Priority, val packages: Set<String>?) {
         val ready = CompletableDeferred<Unit>()
+        val queuedAt = System.nanoTime()
     }
 
     private val monitor = Any()
     private val waiting = mutableListOf<Ticket>()
     private var owner: Ticket? = null
     private var bypasses = 0
+    private var admissions = 0L
+    private var cancellations = 0L
+    private var peakWaiting = 0
+    private var maximumWaitNanos = 0L
+    private var totalWaitNanos = 0L
+    private var priorityOvertakes = 0L
+    data class Stats(val admissions: Long, val cancellations: Long, val waiting: Int,
+        val peakWaiting: Int, val maximumWaitMs: Long, val totalWaitMs: Long, val priorityOvertakes: Long)
+    fun stats(): Stats = synchronized(monitor) {
+        Stats(admissions, cancellations, waiting.size, peakWaiting, maximumWaitNanos / 1_000_000,
+            totalWaitNanos / 1_000_000, priorityOvertakes)
+    }
 
     suspend fun <T> withLock(
         priority: Priority = Priority.BACKGROUND,
@@ -29,6 +42,7 @@ internal class PriorityMutationGate {
         val ticket = Ticket(priority, packages?.toSet())
         val admitted = synchronized(monitor) {
             waiting.add(ticket)
+            peakWaiting = maxOf(peakWaiting, waiting.size)
             chooseLocked()
         }
         admitted?.ready?.complete(Unit)
@@ -38,7 +52,7 @@ internal class PriorityMutationGate {
             return action()
         } finally {
             val next = synchronized(monitor) {
-                if (owner === ticket) owner = null else waiting.remove(ticket)
+                if (owner === ticket) owner = null else if (waiting.remove(ticket)) cancellations++
                 chooseLocked()
             }
             next?.ready?.complete(Unit)
@@ -61,7 +75,14 @@ internal class PriorityMutationGate {
             }
         }
         bypasses = if (selected == 0) 0 else bypasses + 1
-        return waiting.removeAt(selected).also { owner = it }
+        if (selected != 0) priorityOvertakes++
+        return waiting.removeAt(selected).also {
+            owner = it
+            admissions++
+            val wait = (System.nanoTime() - it.queuedAt).coerceAtLeast(0)
+            maximumWaitNanos = maxOf(maximumWaitNanos, wait)
+            totalWaitNanos += wait
+        }
     }
 
     companion object {

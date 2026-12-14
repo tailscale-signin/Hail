@@ -32,6 +32,8 @@ class DecisionTrace internal constructor(internal val session: String, source: S
     internal val mode = mode.take(80)
     internal val id = UUID.randomUUID().toString()
     internal val started = SystemClock.elapsedRealtime()
+    internal val backendEpoch = ShizukuConnection.state.value.generation
+    internal val failureEvidence = OperationFailureEvidence()
     private val completed = AtomicBoolean()
 
     fun event(step: String, pkg: String? = null, vararg fields: Pair<String, Any?>) =
@@ -39,8 +41,11 @@ class DecisionTrace internal constructor(internal val session: String, source: S
 
     fun error(step: String, pkg: String?, error: Throwable) {
         val cause = (error as? InvocationTargetException)?.targetException ?: error
+        failureEvidence.record(pkg, cause.javaClass.simpleName, cause.message)
         event(step, pkg, "errorType" to cause.javaClass.name, "error" to cause.message?.take(600))
     }
+
+    fun failure(pkg: String?, category: String, reason: String?) = failureEvidence.record(pkg, category, reason)
 
     fun skipped(pkg: String?, reason: String) = event("skipped", pkg, "reason" to reason)
 
@@ -60,11 +65,21 @@ class DecisionTrace internal constructor(internal val session: String, source: S
 /** Only Hail's own package decisions enter this log. A single queue orders writes, rotation and snapshots. */
 object DecisionLog {
     const val PREF = "debug_decision_logging"
+    private const val VERBOSITY_PREF = "debug_decision_verbosity"
+    enum class Verbosity { SUMMARY, VERBOSE }
     private const val SEGMENT_BYTES = 2 * 1024 * 1024L
     private const val SUMMARY_SEGMENT_BYTES = 64 * 1024L
     private val preferences by lazy { PreferenceManager.getDefaultSharedPreferences(app) }
     @Volatile var enabled = preferences.getBoolean(PREF, false)
         private set
+    @Volatile var verbosity = runCatching {
+        Verbosity.valueOf(preferences.getString(VERBOSITY_PREF, Verbosity.VERBOSE.name)!!)
+    }.getOrDefault(Verbosity.VERBOSE)
+        private set
+    fun setVerbosity(value: Verbosity) {
+        verbosity = value
+        preferences.edit().putString(VERBOSITY_PREF, value.name).apply()
+    }
     private var session: String? = null
     private var sequence = 0L
     private val worker by lazy { Executors.newSingleThreadExecutor { task -> Thread(task, "Hail decision log") } }
@@ -81,6 +96,11 @@ object DecisionLog {
     private var maxQueueDelayMs = 0L
     private var flushes = 0L
     private var maxFlushMs = 0L
+    private val bootCount by lazy {
+        runCatching { android.provider.Settings.Global.getInt(app.contentResolver, "boot_count", -1) }
+            .getOrDefault(-1)
+    }
+    private var filteredDetails = 0L
     private val utc by lazy {
         SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
     }
@@ -131,6 +151,12 @@ object DecisionLog {
     @Synchronized internal fun record(trace: DecisionTrace, step: String, pkg: String?, fields: Array<out Pair<String, Any?>>,
                                      retainSummary: Boolean = false) {
         if (!enabled || session != trace.session) return
+        if (!retainSummary && verbosity == Verbosity.SUMMARY && step !in setOf(
+                "request", "session_started", "logging_stopped", "connection_state", "launch_dispatched") &&
+            fields.none { it.first in setOf("error", "errorType") }) {
+            filteredDetails++
+            return
+        }
         val seq = ++sequence
         val time = System.currentTimeMillis()
         val enqueuedAt = SystemClock.elapsedRealtime()
@@ -139,10 +165,13 @@ object DecisionLog {
         val packageName = pkg?.take(256)
         val boundedStep = step.take(80)
         val values = DecisionLogFields.bounded(fields, summary = retainSummary)
+        val retainedFailures = if (retainSummary) trace.failureEvidence.snapshot() else null
+        val completionEpoch = ShizukuConnection.state.value.generation
         // This bounds retained string/field payload as well as the number of queued tasks.
         val payloadBytes = (512L + 2L * (packageName?.length ?: 0) +
             2L * (trace.source.length + trace.action.length + trace.mode.length + boundedStep.length) +
-            values.sumOf { (key, value) -> 64L + 2L * key.length + if (value is String) 2L * value.length else 16L })
+            values.sumOf { (key, value) -> 64L + 2L * key.length + if (value is String) 2L * value.length else 16L } +
+            (retainedFailures?.first?.sumOf { 256L + 2L * ((it.packageName?.length ?: 0) + it.category.length + it.reason.length) } ?: 0L))
             .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         if (!queue.acquire(payloadBytes, priority = retainSummary)) return
         worker.execute {
@@ -161,6 +190,25 @@ object DecisionLog {
                     put("step", boundedStep)
                     packageName?.let { put("package", it) }
                     values.forEach { (key, value) -> put(key, value ?: JSONObject.NULL) }
+                    if (retainSummary || boundedStep == "session_started") {
+                        put("version", BuildConfig.VERSION_NAME)
+                        put("build", BuildConfig.VERSION_CODE)
+                        put("buildCommit", BuildConfig.GIT_COMMIT_SHA)
+                        put("bootCount", bootCount.takeIf { it >= 0 } ?: JSONObject.NULL)
+                        put("backendEpochAtStart", trace.backendEpoch)
+                        put("backendEpochAtCompletion", completionEpoch)
+                    }
+                    if (retainSummary) {
+                        put("evidenceScope", "OPERATION_RESULT")
+                        put("failures", JSONArray().apply {
+                            retainedFailures?.first?.forEach { failure -> put(JSONObject().apply {
+                                failure.packageName?.let { put("package", it) }
+                                put("category", failure.category)
+                                put("reason", failure.reason)
+                            }) }
+                        })
+                        put("omittedFailures", retainedFailures?.second ?: 0)
+                    }
                 }
                 val output = if (DiagnosticPrivacy.enabled(app)) DiagnosticPrivacy.recorder.redact(row) else row
                 val bytes = (output.toString() + "\n").toByteArray(Charsets.UTF_8)
@@ -253,7 +301,15 @@ object DecisionLog {
                 put("androidUser", HPackages.myUserId)
                 put("workingModeAtExport", HailData.workingMode)
                 put("recordingAtExport", enabled)
+                put("recordingVerbosity", verbosity.name)
+                put("bootCount", bootCount.takeIf { it >= 0 } ?: JSONObject.NULL)
                 put("firewall", firewallSnapshot)
+                put("mutationScheduler", com.aistra.hail.app.AppManager.schedulingDiagnostics().let { stats ->
+                    JSONObject().put("admissions", stats.admissions).put("cancelledWhileQueued", stats.cancellations)
+                        .put("waiting", stats.waiting).put("peakWaiting", stats.peakWaiting)
+                        .put("maximumWaitMs", stats.maximumWaitMs).put("totalWaitMs", stats.totalWaitMs)
+                        .put("priorityOvertakes", stats.priorityOvertakes).put("scope", "CURRENT_PROCESS")
+                })
                 put("retentionBytes", 2 * SEGMENT_BYTES)
                 put("detailRetention", JSONObject().apply {
                     put("retainedBytes", detailSegments.sumOf { it.size.toLong() })
@@ -285,6 +341,7 @@ object DecisionLog {
                 put("writerThisProcess", JSONObject().apply {
                     val stats = queue.stats()
                     put("eventsWritten", eventsWritten)
+                    put("filteredDetails", filteredDetails)
                     put("droppedEvents", stats.droppedEvents)
                     put("droppedOperationSummaries", stats.droppedPriorityEvents)
                     put("pendingEvents", stats.pendingEvents)

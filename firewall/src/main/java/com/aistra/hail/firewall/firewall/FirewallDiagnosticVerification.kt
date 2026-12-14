@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.json.JSONObject
+import org.json.JSONArray
 
 /** Explicit-export readback. Never binds, migrates the journal, holds mutation locks, or writes a rule. */
 internal object FirewallDiagnosticVerification {
@@ -22,11 +23,27 @@ internal object FirewallDiagnosticVerification {
         records.filterValues { it.last == 2 && it.pending == null && !it.leased && it.keys.isNotEmpty() }
             .keys.sortedWith(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
 
-    suspend fun capture(context: Context): JSONObject {
+    internal fun skipReason(record: FirewallOwnership.Record): String? = when {
+        record.pending != null -> "PENDING_MUTATION"
+        record.leased -> "TEMPORARY_LEASE"
+        record.keys.isEmpty() -> "NO_PACKAGE_OWNERS"
+        record.last != 2 -> "NOT_A_SETTLED_DENY"
+        else -> null
+    }
+
+    internal fun counts(records: Map<Pair<Int, Int>, FirewallOwnership.Record>): Map<String, Int> = buildMap {
+        put("journalRecords", records.size)
+        put("uniqueUids", records.keys.map { it.first }.distinct().size)
+        put("packageOwnerKeys", records.values.flatMap { it.keys }.toSet().size)
+        put("settledDenyRules", records.values.count { skipReason(it) == null })
+        records.values.mapNotNull(::skipReason).groupingBy { it }.eachCount().forEach { (reason, count) -> put(reason, count) }
+    }
+
+    suspend fun capture(context: Context, includeTargetIdentifiers: Boolean = false): JSONObject {
         if (Build.VERSION.SDK_INT < 33) return status("UNSUPPORTED_ANDROID")
         if (WorkingMode.of(context) != WorkingMode.SHIZUKU) return status("CACHED_SHIZUKU_REQUIRED")
         return try {
-            when (val result = probe.sample { read(context.applicationContext) }) {
+            when (val result = probe.sample { read(context.applicationContext, includeTargetIdentifiers) }) {
                 is DiagnosticSample.Value -> result.value
                 DiagnosticSample.Busy -> status("BUSY")
                 DiagnosticSample.TimedOut -> status("TIMED_OUT")
@@ -45,7 +62,7 @@ internal object FirewallDiagnosticVerification {
         put("packetConnectivityTest", false)
     }
 
-    private fun read(context: Context): JSONObject {
+    private fun read(context: Context, includeTargetIdentifiers: Boolean): JSONObject {
         val started = SystemClock.elapsedRealtime()
         fun inBudget(): Boolean = SystemClock.elapsedRealtime() - started < TIMEOUT_MS
         val helper = ShizukuUserServiceManager.peek() ?: return status("HELPER_NOT_CACHED")
@@ -89,6 +106,21 @@ internal object FirewallDiagnosticVerification {
             put("unavailableUidRules", observed.count { it.isFailure })
             put("chainVerified", chainVerified)
             put("skippedJournalRecords", before.records.size - targets.size)
+            put("countUnits", "PACKAGE_OWNER_KEYS_UIDS_AND_CHAIN_RULES_ARE_DISTINCT")
+            put("journalCounts", JSONObject(counts(before.records)))
+            put("targetIdentifiersIncluded", includeTargetIdentifiers)
+            if (includeTargetIdentifiers) {
+                put("journalRuleDetails", JSONArray(before.records.entries.take(TARGET_LIMIT).map { (target, record) ->
+                    JSONObject().apply {
+                        put("uid", target.first)
+                        put("chain", target.second)
+                        put("savedOwnerKeys", JSONArray(record.keys.sorted().take(64)))
+                        put("ownerKeysOmitted", (record.keys.size - 64).coerceAtLeast(0))
+                        put("skipReason", skipReason(record) ?: JSONObject.NULL)
+                    }
+                }))
+                put("journalRuleDetailsOmitted", (before.records.size - TARGET_LIMIT).coerceAtLeast(0))
+            }
         }
     }
 }

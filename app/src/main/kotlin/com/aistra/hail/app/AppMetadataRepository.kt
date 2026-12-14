@@ -99,6 +99,7 @@ object AppMetadataRepository {
     fun invalidate(packages: Collection<String>? = null, metadataChanged: Boolean = false,
                    coalesce: Boolean = false) {
         if (packages != null && packages.isEmpty()) return
+        PackageLookup.invalidateCachedAbsence(packages)
         dirty.invalidate(packages, metadataChanged)
         // Mark dirty immediately even when the UI notification is delayed for a broadcast burst.
         changes.request(coalesce)

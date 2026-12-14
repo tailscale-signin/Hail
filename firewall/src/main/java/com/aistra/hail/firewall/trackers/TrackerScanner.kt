@@ -90,9 +90,10 @@ object TrackerScanner {
         val coroutine = currentCoroutineContext()
         val checkCancelled = { coroutine.ensureActive(); Unit }
         return try {
-            val definitions = TrackerRegistry.trackers(context)
-            val database = TrackerRegistry.stamp(context)
-            val index = TrackerRegistry.index(context)
+            val catalog = TrackerRegistry.snapshot(context)
+            val definitions = catalog.trackers
+            val database = catalog.stamp
+            val index = catalog.index
             val snapshot = packageSnapshot(context, packageName, userId) ?: return ScanResult.Failed
             val inventories = snapshot.apks.take(MAX_APKS).map { path -> inventory(path, checkCancelled) }
             if (inventories.isEmpty()) return ScanResult.Failed

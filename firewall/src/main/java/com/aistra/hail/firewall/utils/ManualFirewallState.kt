@@ -347,6 +347,8 @@ object ManualFirewallState {
             FirewallTargets.parseAppModes(prefs.getString(MainActivity.KEY_APP_MODES, "{}"))).toSet()
     }
 
+    internal fun failureCategories(prefs: SharedPreferences): Map<String, Set<String>> = failures(prefs).failures
+
     private fun failures(prefs: SharedPreferences): FirewallFailureLedger {
         val known = keys(prefs, KEY_FAILURE_KEYS)
         val raw = prefs.getString(KEY_FAILURE_CATEGORIES, null)?.takeIf { it.length <= 1_048_576 }

@@ -1,5 +1,7 @@
 [versions]
-# Biometric 1.4 beta, Compose BOM 2026.11, Navigation 2.10 and WorkManager 2.12 require API 24.
+# Keep the API 23 runtime path. Validate each resolved AAR minSdk and toolchain before upgrades;
+# a BOM version alone does not establish every artifact's minimum Android API.
+# Newer Biometric, Navigation and WorkManager candidates require a separate compatibility review.
 activity = "1.13.0"
 androidGradlePlugin = "9.5.2"
 kotlin = "2.4.21"

@@ -46,7 +46,7 @@ object FirewallDebugSnapshot {
         includeTargetIdentifiers: Boolean = false): JSONObject {
         val saved = captureSaved(context, includeTargetIdentifiers)
         if (verifyCurrent && saved.optBoolean("available", false)) {
-            val current = FirewallDiagnosticVerification.capture(context)
+            val current = FirewallDiagnosticVerification.capture(context, includeTargetIdentifiers)
             saved.put("currentNetworkVerification", current)
             val observed = current.optString("status") == "COMPLETED"
             saved.put("freshNetworkVerification", observed)
@@ -71,6 +71,7 @@ object FirewallDebugSnapshot {
                         val pendingTargets = ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.pendingAllows(prefs)
                         val pendingEvidence = ManualFirewallState.pendingDiagnostics(prefs)
                         val journal = PerUidFirewall.savedJournalStatus(context)
+                        val protection = ProtectionSnapshots.captureLocked(context)
                         JSONObject().apply {
                             put("schema", 2)
                             put("available", true)
@@ -78,6 +79,17 @@ object FirewallDebugSnapshot {
                             put("freshNetworkVerification", false)
                             put("savedCountsAreLiveVerification", false)
                             put("backend", WorkingMode.of(context).name)
+                            put("protectionSnapshot", JSONObject().apply {
+                                put("revision", protection.revision)
+                                put("evidenceScope", "SAVED_STATE_WITH_CURRENT_BOOT_READBACK_MARKERS")
+                                put("livePacketTest", false)
+                                put("manualRequested", protection.manualRequested)
+                                put("verifiedBlockTargets", protection.activeVerifiedKeys.size)
+                                put("outstandingProtectionPending", protection.pendingKeys.size)
+                                put("outstandingProtectionUnsupported", protection.unsupportedKeys.size)
+                                put("categories", JSONArray(protection.targets.values.mapNotNull { it.exclusion?.name }.distinct().sorted()))
+                                put("scopeNames", JSONArray(protection.targets.values.map { it.networkScope.name }.distinct().sorted()))
+                            })
                             put("capturedElapsedRealtimeMs", now)
                             put("manual", JSONObject().apply {
                                 put("mode", FirewallUtils.firewallMode(prefs).name)
@@ -125,14 +137,7 @@ object FirewallDebugSnapshot {
                                 put("automatic", journal.automaticCount.takeIf { it >= 0 } ?: JSONObject.NULL)
                             })
                             if (WorkingMode.of(context) == WorkingMode.SHIZUKU) {
-                                val helper = ShizukuUserServiceManager.cachedStatus()
-                                put("helper", JSONObject().apply {
-                                    put("source", "CACHED_BINDING")
-                                    put("expectedProtocol", helper.expectedVersion)
-                                    put("observedProtocol", helper.observedVersion ?: JSONObject.NULL)
-                                    put("available", helper.available)
-                                    put("migrationBlockers", JSONArray(helper.blockers.sorted()))
-                                })
+                                put("helper", ShizukuUserServiceManager.diagnosticSnapshot(context, now))
                             }
                             put("watcher", ForegroundTaskWatcher.diagnosticSnapshot(now))
                             // This report is produced by the receipt's fixed-vocabulary sanitizer.

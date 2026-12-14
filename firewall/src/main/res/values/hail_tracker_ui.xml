@@ -18,7 +18,7 @@
     <string name="hail_tracker_partial_empty">Partial scan · no matches so far</string>
     <string name="hail_tracker_partial_help">Some APK code or package information could not be read. More SDKs may be present.</string>
     <string name="hail_tracker_unavailable_help">The APK or package information could not be read. This is not a clean result. Try scanning again after the app becomes accessible.</string>
-    <string name="hail_tracker_complete_help">The readable app and split APKs were checked against the bundled catalog. An unknown, obfuscated or dynamically loaded SDK may still be present.</string>
+    <string name="hail_tracker_complete_help">The readable app and split APKs were checked against the active catalog. No known trackers is not a safety rating: unknown, obfuscated or dynamically loaded SDKs may still be present.</string>
     <string name="hail_tracker_caution">Labels describe known libraries packaged in the app. They do not prove that tracking, location access or network activity is happening. Categories overlap; the same SDK is counted once in the total.</string>
     <string name="hail_tracker_tap_details">%1$s. Show SDK evidence and app components.</string>
     <string name="hail_tracker_category_count">%1$s %2$d</string>
@@ -74,7 +74,13 @@
     <string name="hail_tracker_labels_enabled">Show privacy labels</string>
     <string name="hail_tracker_visible_categories">Visible label categories</string>
     <string name="hail_tracker_auto_scan">Scan installed and updated apps automatically</string>
-    <string name="hail_tracker_offline_note">Scans run on the device using the bundled definitions. Scan results are shared between Apps and Firewall. Catalog updates arrive with Hail releases.</string>
+    <string name="hail_tracker_offline_note">Scans run on the device. Results are shared between Apps and Firewall. Definitions are bundled with Hail, or you can import a newer catalog signed by the Hail publisher. A catalog update refreshes matches; it is not an app update.</string>
+    <string name="hail_tracker_catalog_import">Import signed SDK catalog</string>
+    <string name="hail_tracker_catalog_trust">Choose a catalog signed by every current signer of this Hail app. Certificates inside a file are never trusted. Hail does not download catalogs automatically. Bundled definitions remain available if imported data cannot be used.</string>
+    <string name="hail_tracker_catalog_installed">Publisher catalog revision %1$d installed. Previous scan labels were cleared. Scanning follows your existing preference. Changed definitions are not reported as SDKs added by an app update.</string>
+    <string name="hail_tracker_catalog_rejected">Catalog could not be imported</string>
+    <string name="hail_tracker_catalog_rejected_help">The file must use the supported schema, fit the size limits, have a revision newer than any accepted import, and carry valid signatures from every current Hail APK signer. The active catalog was kept.</string>
+    <string name="hail_tracker_catalog_size_error">Catalog file is unavailable or exceeds 3 MiB.</string>
     <string name="hail_tracker_automatic_rules">Automatic firewall selection</string>
     <string name="hail_tracker_auto_firewall">Add matching new or updated apps to Firewall</string>
     <string name="hail_tracker_auto_firewall_help">Requires automatic scanning. Select matching new or updated apps only when the existing block-list firewall is already enabled. It does not enable the firewall or change allow-list mode. Hail, system UIDs, protected apps and your exclusions are skipped. A match describes packaged code, not observed traffic.</string>

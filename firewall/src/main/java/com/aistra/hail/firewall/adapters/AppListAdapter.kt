@@ -39,6 +39,10 @@ import com.aistra.hail.firewall.utils.MultiUserApps
 import com.aistra.hail.firewall.utils.UiUtils
 import com.aistra.hail.firewall.trackers.TrackerScanner
 import com.aistra.hail.firewall.trackers.ui.TrackerPresentation
+import com.aistra.hail.firewall.ui.ProtectionPresentation
+import com.aistra.hail.firewall.ui.UiMotion
+import com.aistra.hail.firewall.utils.ProtectionSnapshot
+import com.aistra.hail.firewall.utils.ProtectionTarget
 
 class AppInfoDiffCallback : DiffUtil.ItemCallback<AppInfo>() {
     override fun areItemsTheSame(oldItem: AppInfo, newItem: AppInfo): Boolean {
@@ -76,6 +80,16 @@ class AppListAdapter(
     private var currentMode: FirewallMode = FirewallMode.DEFAULT
     private val expanded = linkedSetOf<String>()
     private var trackerResults: Map<String, TrackerScanner.ScanResult> = emptyMap()
+    private var protection: ProtectionSnapshot? = null
+
+    fun setProtectionSnapshot(snapshot: ProtectionSnapshot) {
+        val previous = protection
+        if (previous?.revision == snapshot.revision) return
+        protection = snapshot
+        currentList.forEachIndexed { index, app ->
+            if (previous?.target(app.key) != snapshot.target(app.key)) notifyItemChanged(index, PROTECTION_PAYLOAD)
+        }
+    }
 
     /** Scan completions change only the privacy line, leaving rule controls and icons alone. */
     fun setTrackerResults(results: Map<String, TrackerScanner.ScanResult>) {
@@ -170,6 +184,7 @@ class AppListAdapter(
         private val expandedControls: View = itemView.findViewById(R.id.hail_fw_appExpandedControls)
         private val expandButton: ImageView = itemView.findViewById(R.id.hail_fw_appExpand)
         private val globalPolicy: TextView = itemView.findViewById(R.id.hail_fw_appGlobalPolicy)
+        private val modeExplanation: TextView = itemView.findViewById(R.id.hail_fw_appModeExplanation)
         private val networkControls: LinearLayout = itemView.findViewById(R.id.hail_fw_appNetworkControls)
         private val scopeControls: MaterialButtonToggleGroup = itemView.findViewById(R.id.hail_fw_appScopeControls)
         private val allScope: MaterialButton = itemView.findViewById(R.id.hail_fw_scopeAll)
@@ -228,16 +243,7 @@ class AppListAdapter(
             boundScope = scope
             if (fromScope != null) animateScope(fromScope, scope, appInfo.isSelected) else appSwitch.setImageResource(switchIcon(appInfo.key, appInfo.isSelected, false))
             if (isWhitelistMode && !appInfo.isSelectableIn(true)) appSwitch.setImageResource(R.drawable.hail_fw_circle_24dp)
-            val ruleBlocks = appInfo.isSelectableIn(isWhitelistMode) && (appInfo.isSelected != isWhitelistMode)
-            val tintColor = when {
-                ruleBlocks -> MaterialColors.getColor(itemView, androidx.appcompat.R.attr.colorError)
-                isWhitelistMode && appInfo.isSelected -> ContextCompat.getColor(itemView.context, R.color.hail_fw_network_allowed_color)
-                else -> MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnSurfaceVariant)
-            }
-            appSwitch.imageTintList = android.content.res.ColorStateList.valueOf(tintColor)
-            itemView.contentDescription = "${appInfo.appName}. ${packageName.text}"
-            appSwitch.contentDescription = itemView.context.getString(R.string.hail_fw_app_rule_description,
-                appInfo.appName, packageName.text, appInfo.packageName)
+            bindProtection(appInfo)
 
             val surfaceColor = MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorSurface)
             val surfaceVariantColor = MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorSurfaceVariant)
@@ -247,7 +253,7 @@ class AppListAdapter(
             } else {
                 ColorUtils.blendARGB(surfaceColor, surfaceVariantColor, 0.25f)
             }
-            val animateSelection = boundKey == appInfo.key && boundSelected != null &&
+            val animateSelection = UiMotion.enabled(itemView.context) && boundKey == appInfo.key && boundSelected != null &&
                 boundSelected != appInfo.isSelected
             boundSelected = appInfo.isSelected
             cardColorAnimator?.cancel()
@@ -264,7 +270,7 @@ class AppListAdapter(
             }
             favoriteBadge.imageTintList = android.content.res.ColorStateList.valueOf(accent)
             favoriteBadge.backgroundTintList = android.content.res.ColorStateList.valueOf(cardBgColor)
-            val animateFavorite = boundKey == appInfo.key && boundFavorite != null &&
+            val animateFavorite = UiMotion.enabled(itemView.context) && boundKey == appInfo.key && boundFavorite != null &&
                 boundFavorite != appInfo.isFavorite
             boundKey = appInfo.key
             boundFavorite = appInfo.isFavorite
@@ -298,6 +304,18 @@ class AppListAdapter(
             onTrackerVisible(appInfo)
         }
 
+        fun bindProtection(app: AppInfo) {
+            val target = protection?.target(app.key) ?: ProtectionTarget(app.key)
+            val state = if (protection == null) itemView.context.getString(R.string.hail_protection_loading)
+                else ProtectionPresentation.stateLabel(itemView.context, target)
+            packageName.text = "${ruleSummary(app)} · $state"
+            appSwitch.imageTintList = ColorStateList.valueOf(ProtectionPresentation.color(itemView, target))
+            itemView.contentDescription = "${app.appName}. ${packageName.text}"
+            appSwitch.contentDescription = itemView.context.getString(R.string.hail_fw_app_rule_description,
+                app.appName, packageName.text, app.packageName)
+            appInfoButton.contentDescription = itemView.context.getString(R.string.hail_protection_row_details, app.appName, state)
+        }
+
         private fun animateSelection(fromColor: Int, toColor: Int) {
             cardColorAnimator = ValueAnimator.ofArgb(fromColor, toColor).apply {
                 duration = SELECTION_ANIM_MS
@@ -316,6 +334,10 @@ class AppListAdapter(
             SWITCH_ICONS[scopeOf(key)][(if (animated) 2 else 0) + slashIndex(selected)]
 
         private fun animateScope(from: Int, to: Int, selected: Boolean) {
+            if (!UiMotion.enabled(itemView.context)) {
+                appSwitch.setImageResource(SWITCH_ICONS[to][slashIndex(selected)])
+                return
+            }
             val res = if (to != 0) SCOPE_IN[to] else SCOPE_OUT[from]
             appSwitch.setImageResource(res[slashIndex(selected)])
             (appSwitch.drawable as? Animatable)?.start()
@@ -324,6 +346,22 @@ class AppListAdapter(
         /** Every mode remains configurable even while its saved selection is off. */
         private fun bindModeControls(appInfo: AppInfo) {
             modeControls.visibility = View.VISIBLE
+            val largeText = itemView.resources.configuration.fontScale >= 1.5f
+            (modeControls as LinearLayout).orientation = if (largeText) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            listOf(screenOffButton, foregroundButton, alwaysButton).forEach { button ->
+                button.layoutParams = (button.layoutParams as LinearLayout.LayoutParams).apply {
+                    width = if (largeText) ViewGroup.LayoutParams.MATCH_PARENT else 0
+                    weight = if (largeText) 0f else 1f
+                }
+                button.maxLines = 3
+                button.isSingleLine = false
+                button.iconGravity = if (largeText) MaterialButton.ICON_GRAVITY_TEXT_START else MaterialButton.ICON_GRAVITY_TEXT_TOP
+            }
+            modeExplanation.setText(when (effectiveMode(appInfo)) {
+                FirewallTargets.APP_MODE_SCREEN_LOCK -> R.string.hail_fw_rule_help_screen
+                FirewallTargets.APP_MODE_SMART_FOREGROUND -> R.string.hail_fw_rule_help_foreground
+                else -> R.string.hail_fw_rule_help_always
+            })
             val canEdit = policyEditingEnabled && appInfo.isSelectable
             val primary = MaterialColors.getColor(itemView, android.R.attr.colorPrimary)
             val onPrimary = MaterialColors.getColor(itemView, com.google.android.material.R.attr.colorOnPrimary)
@@ -390,6 +428,7 @@ class AppListAdapter(
             }
             val overridden = currentMode == FirewallMode.WHITELIST || currentMode == FirewallMode.FOCUS_TRACKER
             globalPolicy.visibility = if (overridden) View.VISIBLE else View.GONE
+            modeExplanation.visibility = if (overridden) View.GONE else View.VISIBLE
             if (overridden) {
                 val label = if (currentMode == FirewallMode.WHITELIST) R.string.hail_fw_firewall_mode_whitelist else R.string.hail_fw_firewall_mode_focus_tracker
                 val global = itemView.context.getString(R.string.hail_fw_rules_global_override, itemView.context.getString(label))
@@ -397,7 +436,7 @@ class AppListAdapter(
                     itemView.context.getString(modeLabel(app.appFirewallMode)))
                 globalPolicy.text = "$global · $saved"
                 TooltipCompat.setTooltipText(globalPolicy, itemView.context.getString(R.string.hail_fw_rules_global_help))
-                itemView.contentDescription = "${app.appName}. ${ruleSummary(app)}"
+                bindProtection(app)
             }
             if (!isExpanded) return
             bindNetworkControls(app)
@@ -417,9 +456,9 @@ class AppListAdapter(
         }
 
         private fun bindNetworkControls(app: AppInfo) {
-            // Granular network rows are root-only presentation. The UID engine still
-            // rejects unsupported independent scope writes, even when Root is selected.
-            if (WorkingMode.of(itemView.context) != WorkingMode.ROOT) {
+            // A backend name is not evidence that an independent scope can be changed.
+            val controls = NetworkControls.snapshot(itemView.context, app.key)
+            if (controls.none { it.available }) {
                 networkControls.visibility = View.GONE
                 networkControls.removeAllViews()
                 networkControls.contentDescription = null
@@ -428,7 +467,6 @@ class AppListAdapter(
                 return
             }
             networkControls.visibility = View.VISIBLE
-            val controls = NetworkControls.snapshot(itemView.context, app.key)
             if (networkControls.childCount != controls.size) {
                 networkControls.removeAllViews()
                 controls.forEach { _ ->
@@ -584,8 +622,9 @@ class AppListAdapter(
     }
 
     override fun onBindViewHolder(holder: AppViewHolder, position: Int, payloads: MutableList<Any>) {
-        if (payloads.isNotEmpty() && payloads.all { it == TRACKER_PAYLOAD }) {
-            holder.bindTrackers(getItem(position))
+        if (payloads.isNotEmpty() && payloads.all { it == TRACKER_PAYLOAD || it == PROTECTION_PAYLOAD }) {
+            if (TRACKER_PAYLOAD in payloads) holder.bindTrackers(getItem(position))
+            if (PROTECTION_PAYLOAD in payloads) holder.bindProtection(getItem(position))
         } else {
             holder.bind(getItem(position))
         }
@@ -593,6 +632,7 @@ class AppListAdapter(
 
     private companion object {
         const val TRACKER_PAYLOAD = "tracker_labels"
+        const val PROTECTION_PAYLOAD = "protection_state"
         const val FAVORITE_FADE_IN_MS = 260L
         const val FAVORITE_FADE_OUT_MS = 160L
         const val FAVORITE_SCALE_FROM = 0.4f

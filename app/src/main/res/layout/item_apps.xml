@@ -38,7 +38,10 @@
                 android:ellipsize="end"
                 android:maxLines="2"
                 android:textAppearance="@style/TextAppearance.Hail.BodySmall"
-                tools:text="com.aistra.hail"/>
+                tools:text="com.aistra.hail"
+                android:minHeight="48dp"
+            android:gravity="center_vertical"
+            />
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/app_privacy_labels"
@@ -76,7 +79,10 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:textAppearance="@style/TextAppearance.Hail.BodySmall"
-                tools:text="Core Android component. Disabling can break system functions or prevent startup."/>
+                tools:text="Core Android component. Disabling can break system functions or prevent startup."
+                android:minHeight="48dp"
+            android:gravity="center_vertical"
+            />
     </LinearLayout>
 
     <com.google.android.material.checkbox.MaterialCheckBox

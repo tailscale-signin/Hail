@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.aistra.hail.R
@@ -50,9 +54,13 @@ class AllAppsWidgetService : RemoteViewsService() {
 
 internal class AllAppsWidgetFactory(private val context: Context) : RemoteViewsService.RemoteViewsFactory {
     @Volatile private var entries = emptyList<AllAppsWidgetCatalog.Entry>()
-    private val iconLoader by lazy {
-        AppIconLoader(context.resources.getDimensionPixelSize(R.dimen.app_icon_size),
-            HailData.synthesizeAdaptiveIcons, context)
+    private data class Loader(val edge: Int, val adaptive: Boolean, val value: AppIconLoader)
+    private var loader: Loader? = null
+
+    @Synchronized private fun iconLoader(edge: Int): AppIconLoader {
+        val adaptive = HailData.synthesizeAdaptiveIcons
+        return loader?.takeIf { it.edge == edge && it.adaptive == adaptive }?.value
+            ?: AppIconLoader(edge, adaptive, context).also { loader = Loader(edge, adaptive, it) }
     }
 
     override fun onCreate() = Unit
@@ -64,7 +72,10 @@ internal class AllAppsWidgetFactory(private val context: Context) : RemoteViewsS
             HLog.e(e)
         }
     }
-    override fun onDestroy() { entries = emptyList() }
+    override fun onDestroy() {
+        entries = emptyList()
+        synchronized(this) { loader = null }
+    }
     override fun getCount() = entries.size
     override fun getViewTypeCount() = 1
     override fun getLoadingView(): RemoteViews = RemoteViews(context.packageName, R.layout.widget_all_apps_item)
@@ -76,10 +87,31 @@ internal class AllAppsWidgetFactory(private val context: Context) : RemoteViewsS
         return RemoteViews(context.packageName, R.layout.widget_all_apps_item).apply {
             setTextViewText(R.id.widget_app_label, entry.label)
             setContentDescription(R.id.widget_app_item, context.getString(R.string.all_apps_widget_launch, entry.label))
-            val icon = runCatching { IconPack.loadIcon(entry.packageName) ?: iconLoader.loadIcon(entry.info) }.getOrNull()
+            val edge = WidgetIconBudget.edge(context.resources.getDimensionPixelSize(R.dimen.app_icon_size))
+            val icon = runCatching {
+                val source = IconPack.loadIcon(entry.packageName, targetSize = edge)
+                    ?: iconLoader(edge).loadIcon(entry.info)
+                boundedIcon(source, edge)
+            }.getOrNull()
             if (icon != null) setImageViewBitmap(R.id.widget_app_icon, icon)
             else setImageViewResource(R.id.widget_app_icon, R.drawable.ic_baseline_android)
             setOnClickFillInIntent(R.id.widget_app_item, Intent().putExtra(HailData.KEY_PACKAGE, entry.packageName))
+        }
+    }
+
+    /** Copy into a bounded allocation; a reused loader bitmap may own a larger buffer. */
+    private fun boundedIcon(source: Bitmap?, edge: Int): Bitmap? {
+        if (source == null || source.isRecycled) return null
+        val size = WidgetIconBudget.fit(source.width, source.height, edge) ?: return null
+        val bounded = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+        try {
+            Canvas(bounded).drawBitmap(source, null, Rect(0, 0, size.width, size.height),
+                Paint(Paint.FILTER_BITMAP_FLAG))
+            check(bounded.allocationByteCount <= WidgetIconBudget.MAX_BYTES)
+            return bounded
+        } catch (failure: RuntimeException) {
+            bounded.recycle()
+            throw failure
         }
     }
 }

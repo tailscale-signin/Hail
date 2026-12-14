@@ -517,7 +517,8 @@ class FirewallFragment : FirewallFragmentHost() {
         val scrollTopButton = findViewById<FloatingActionButton>(R.id.hail_fw_scrollTopButton)
         scrollTopButton.setOnClickListener {
             if (filteredAppList.isNotEmpty()) {
-                recyclerView.smoothScrollToPosition(0)
+                if (UiMotion.enabled(requireContext())) recyclerView.smoothScrollToPosition(0)
+                else recyclerView.scrollToPosition(0)
             }
             findViewById<com.google.android.material.appbar.AppBarLayout>(R.id.hail_fw_firewallHeader)
                 .setExpanded(true)
@@ -897,7 +898,9 @@ class FirewallFragment : FirewallFragmentHost() {
                 toggleFavorite(appInfo)
             },
             onAppIconClick = { appInfo ->
-                AppInfoDialog.show(firewallContext, viewLifecycleOwner, appInfo.packageName, appInfo.appName, appInfo.userId)
+                ProtectionDetailsDialog.show(firewallContext, viewLifecycleOwner, appInfo.key, appInfo.appName) {
+                    AppInfoDialog.show(firewallContext, viewLifecycleOwner, appInfo.packageName, appInfo.appName, appInfo.userId)
+                }
             },
             onAppSwitchLongClick = { app ->
                 val allowedSelection = firewallMode == FirewallMode.WHITELIST
@@ -2346,6 +2349,7 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     private fun saveSelectedApps(changedKeys: Set<String>? = null) {
+        val oldSelection = loadSelectedApps()
         val selectedInList = appList
             .filter { it.isSelected && !ShizukuPackageResolver.isShizukuPackage(firewallContext, it.packageName) }
             .map { it.key }
@@ -2354,6 +2358,8 @@ class FirewallFragment : FirewallFragmentHost() {
         // User actions update only their targets, retaining unrelated freshly persisted rules.
         val selectedPackages = if (changedKeys == null) selectedInList
             else AppSelectionEdits.merge(loadSelectedApps(), selectedInList, changedKeys)
+        com.aistra.hail.firewall.utils.TimedFirewallPauses.cancelForExplicitEdit(requireContext(),
+            changedKeys ?: ((oldSelection - selectedPackages) + (selectedPackages - oldSelection)))
         if (changedKeys != null) {
             appList.replaceAll { app ->
                 if (app.key !in changedKeys && app.isSelected != (app.key in selectedPackages)) {
@@ -2425,20 +2431,14 @@ class FirewallFragment : FirewallFragmentHost() {
         }
     }
 
-    private fun updateProtectionStatus(state: com.aistra.hail.firewall.repo.FirewallState) {
-        val status = when (state.protectionState) {
-            FirewallProtectionState.PROTECTED -> R.string.hail_fw_status_protected
-            FirewallProtectionState.PARTIAL -> R.string.hail_fw_status_partial
-            FirewallProtectionState.RECOVERING -> R.string.hail_fw_status_recovering
-            FirewallProtectionState.FAILED -> R.string.hail_fw_status_failed
-            FirewallProtectionState.DISABLED -> R.string.hail_fw_status_disabled
-        }
-        val targetCount = state.requestedPackages.size
-        val verified = state.verifiedPackages.intersect(state.requestedPackages).size
-        val pending = (state.pendingBlocks + state.pendingAllows + state.pendingScopes).size
+    private suspend fun updateProtectionStatus(state: com.aistra.hail.firewall.repo.FirewallState) {
+        val snapshot = com.aistra.hail.firewall.utils.ProtectionSnapshots.capture(requireContext())
+        appListAdapter.setProtectionSnapshot(snapshot)
         val label = findViewById<TextView>(R.id.hail_fw_protectionStatus)
-        label.text = getString(R.string.hail_fw_status_details, getString(status), verified, targetCount, pending)
-        label.setOnClickListener { showLatestProtectionReport() }
+        ProtectionPresentation.bindSummary(label, snapshot) {
+            ProtectionDetailsDialog.showSummary(firewallContext, viewLifecycleOwner)
+        }
+        label.setOnLongClickListener { showLatestProtectionReport(); true }
         if (firewallToggleRef.isInitialized) firewallToggle.contentDescription = label.text
     }
 

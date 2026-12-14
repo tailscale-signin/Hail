@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_undo_freeze">Undo</string>
+    <string name="home_undo_freeze_description">Undo the last explicit freeze while its receipt is still valid</string>
+    <string name="home_undo_unavailable">This freeze can no longer be undone safely. Review current app controls.</string>
+    <string name="home_undo_failed">Undo could not be completed. Review the current app state.</string>
+    <string name="home_bulk_preview_title">Preview freeze targets</string>
+    <string name="home_bulk_preview_summary">Freeze preview · %1$d ready to attempt · %2$d already frozen · %3$d unavailable · %4$d excluded\n%5$d apps share a UID; their firewall rules can affect siblings. This is a snapshot, not a guarantee. Freeze rechecks current state. Tap to hide.</string>
+    <string name="home_bulk_preview_dismiss">%1$s. Hide preview.</string>
+    <string name="app_state_frozen">Frozen</string>
+    <string name="app_state_available">Available</string>
+    <string name="debug_verbosity">Diagnostic detail</string>
+    <string name="debug_verbosity_summary">Operation summaries and errors</string>
+    <string name="debug_verbosity_verbose">Detailed events</string>
+    <string name="debug_verbosity_help">Summary keeps operation results and errors. Detailed events also records bounded event evidence. Existing privacy redaction applies to both.</string>
+    <string name="privacy_state_waiting">Unavailable: %1$s</string>
+</resources>

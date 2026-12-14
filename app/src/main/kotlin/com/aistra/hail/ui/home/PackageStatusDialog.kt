@@ -31,6 +31,10 @@ import kotlinx.coroutines.withContext
 import com.aistra.hail.utils.HShizuku
 import com.aistra.hail.utils.PackageLookup
 import rikka.shizuku.Shizuku
+import com.aistra.hail.firewall.ui.ProtectionDetailsDialog
+import com.aistra.hail.firewall.ui.ProtectionPresentation
+import com.aistra.hail.firewall.utils.ProtectionSnapshots
+import com.aistra.hail.firewall.utils.AppKey
 
 class PackageStatusDialog : DialogFragment() {
     companion object {
@@ -142,14 +146,11 @@ class PackageStatusDialog : DialogFragment() {
             else -> null
         }
         // Explain a pending change on inspection without interrupting freeze completion.
-        val firewallUnverified = withContext(Dispatchers.IO) {
-            val context = com.aistra.hail.HailApp.app
-            val firewall = com.aistra.hail.firewall.utils.FreezeFirewall
-            val firewallPrefs = context.getSharedPreferences(
-                com.aistra.hail.firewall.ui.MainActivity.PREF_NAME, android.content.Context.MODE_PRIVATE)
-            (pkg in firewall.tracked(context) && pkg !in firewall.activeKeys(context)) ||
-                pkg in com.aistra.hail.firewall.utils.ManualFirewallState.pendingBlocks(firewallPrefs) ||
-                pkg in com.aistra.hail.firewall.utils.ManualFirewallState.pendingAllows(firewallPrefs)
+        val protection = if (android.os.Build.VERSION.SDK_INT >= 30)
+            ProtectionSnapshots.capture(requireContext()).target(AppKey.of(HPackages.myUserId, pkg)) else null
+        binding.protectionDetails.isVisible = protection != null
+        binding.protectionDetails.setOnClickListener {
+            ProtectionDetailsDialog.show(requireContext(), this@PackageStatusDialog, AppKey.of(HPackages.myUserId, pkg), label)
         }
         binding.report.text = listOfNotNull(pkg, getString(R.string.package_user_mode, HPackages.myUserId, modeName),
             shizukuUid?.let { getString(if (it == 0) R.string.package_shizuku_root else R.string.package_shizuku_uid, it) },
@@ -166,7 +167,7 @@ class PackageStatusDialog : DialogFragment() {
             if (method == HailData.MODE_SHIZUKU_DISABLE && shizukuUid == 2000 &&
                 setting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED) getString(R.string.package_until_used_shell) else null,
             if (enabled != null && method == null) getString(R.string.package_native_guidance) else null,
-            if (firewallUnverified) getString(R.string.firewall_pending_description) else null,
+            protection?.let { ProtectionPresentation.stateLabel(requireContext(), it) },
             message).joinToString("\n\n")
         alert.getButton(DialogInterface.BUTTON_POSITIVE).isVisible = record != null
         binding.removeFromHome.isVisible = enabled == null && HailData.isChecked(pkg)

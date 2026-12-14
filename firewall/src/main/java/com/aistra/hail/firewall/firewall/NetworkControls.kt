@@ -13,6 +13,17 @@ enum class NetworkScope { WIFI, MOBILE, LOCAL, VPN }
  * grant alone does not install an interface/destination/loopback filtering engine.
  */
 object NetworkControls {
+    data class Capabilities(
+        val supportsAllCoveredNetworks: Boolean,
+        val supportsMeteredNetworks: Boolean,
+        val independentScopes: Set<NetworkScope> = emptySet(),
+        val independentLocalIncludesLoopback: Boolean = false
+    )
+
+    /** Root is a transport, not evidence of a separately implemented packet-filter backend. */
+    fun capabilities(context: Context): Capabilities = Capabilities(
+        supportsAllCoveredNetworks = android.os.Build.VERSION.SDK_INT >= 33,
+        supportsMeteredNetworks = PerUidFirewall.supportsMobileOnly(context))
     data class Control(
         val scope: NetworkScope,
         val blocked: Boolean,
@@ -29,7 +40,7 @@ object NetworkControls {
             Control(scope = scope,
                 // This describes the selected scope, never a fresh enforcement observation.
                 blocked = NetworkControlPolicy.coveredByUidPolicy(scope, meteredOnly),
-                available = NetworkControlPolicy.canSetIndependently(scope),
+                available = scope in capabilities(context).independentScopes,
                 metered = scope == NetworkScope.MOBILE && meteredOnly,
                 reason = context.getString(when (scope) {
                     NetworkScope.WIFI -> R.string.hail_fw_network_wifi_unavailable

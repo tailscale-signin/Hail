@@ -10,11 +10,15 @@ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import androidx.appcompat.widget.TooltipCompat
 import com.aistra.hail.R
 import com.aistra.hail.databinding.ItemAppsBinding
 import com.aistra.hail.firewall.trackers.TrackerPreferences
 import com.aistra.hail.firewall.trackers.TrackerRepository
 import com.aistra.hail.firewall.trackers.ui.TrackerPresentation
+import com.aistra.hail.firewall.ui.ProtectionPresentation
+import com.aistra.hail.firewall.utils.AppKey
+import com.aistra.hail.firewall.utils.ProtectionSnapshot
 import com.aistra.hail.utils.AppIconCache
 import com.aistra.hail.utils.HPackages
 import kotlinx.coroutines.Job
@@ -49,6 +53,19 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
     lateinit var onItemClickListener: OnItemClickListener
     lateinit var onItemCheckedChangeListener: OnItemCheckedChangeListener
     var onTrackerClick: ((InstalledRow) -> Unit)? = null
+    var onProtectionClick: ((InstalledRow) -> Unit)? = null
+    private var protection: ProtectionSnapshot? = null
+    private object ProtectionPayload
+
+    fun setProtectionSnapshot(snapshot: ProtectionSnapshot) {
+        val previous = protection
+        if (previous?.revision == snapshot.revision) return
+        protection = snapshot
+        currentList.forEachIndexed { index, row ->
+            val key = AppKey.of(HPackages.myUserId, row.info.packageName)
+            if (previous?.target(key) != snapshot.target(key)) notifyItemChanged(index, ProtectionPayload)
+        }
+    }
     private val expandedGuidance = mutableSetOf<String>()
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder = ViewHolder(
@@ -61,6 +78,10 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it === ProtectionPayload }) {
+            holder.bindProtection(getItem(position))
+            return
+        }
         val changes = payloads.filterIsInstance<Changes>()
         if (changes.size != payloads.size || changes.isEmpty()) return onBindViewHolder(holder, position)
         holder.bindChanges(getItem(position), Changes(changes.any { it.selection }, changes.any { it.appearance }, changes.any { it.privacy }))
@@ -113,9 +134,21 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
                 isEnabled = !row.grayscale || !frozen
                 setTextColor(nameColors)
             }
+            bindProtection(row)
+        }
+
+        fun bindProtection(row: InstalledRow) {
+            val context = binding.root.context
+            val target = protection?.target(AppKey.of(HPackages.myUserId, row.info.packageName))
+            val operation = context.getString(if (row.frozen) R.string.app_state_frozen else R.string.app_state_available)
             binding.appDesc.apply {
-                text = pkg
-                isEnabled = !row.grayscale || !frozen
+                text = if (target == null) operation else "$operation · ${ProtectionPresentation.stateLabel(context, target)}"
+                TooltipCompat.setTooltipText(this, row.info.packageName)
+                contentDescription = context.getString(com.aistra.hail.firewall.R.string.hail_protection_row_details, row.label, text)
+                setOnClickListener { onProtectionClick?.invoke(row) }
+                isClickable = onProtectionClick != null
+                isFocusable = isClickable
+                isEnabled = true
             }
         }
 

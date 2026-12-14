@@ -31,6 +31,7 @@ import com.aistra.hail.firewall.shizuku.FirewallShizukuConnection
 import com.aistra.hail.firewall.privacy.FirewallPrivacy
 import com.aistra.hail.firewall.utils.AppIds
 import com.aistra.hail.firewall.utils.AppKey
+import com.aistra.hail.firewall.utils.TimedFirewallPauses
 
 /** Hosts the firewall without replacing Hail's Application, theme, or freeze lifecycle. */
 object FirewallRuntime {
@@ -56,6 +57,7 @@ object FirewallRuntime {
         }.onFailure { Log.w("HailFirewall", "Pending control recovery was deferred") }
         // Reuse the host connection and durable pending state across process restarts.
         FirewallReconciler.initialize(app)
+        TimedFirewallPauses.requestRecovery(app)
         // External requests are opt-in; simply opening Hail never checks a remote service.
         if (!prefs.contains(MainActivity.KEY_AUTO_CHECK_UPDATES)) {
             prefs.edit().putBoolean(MainActivity.KEY_AUTO_CHECK_UPDATES, false).apply()
@@ -66,6 +68,7 @@ object FirewallRuntime {
             override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
             override fun onActivityResumed(activity: Activity) {
                 FirewallReconciler.request(app)
+                TimedFirewallPauses.requestRecovery(app)
                 PrivacyEnforcementCoordinator.requestRecovery(app)
                 FirewallPrivacy.onForegroundTask(app, AppKey.of(app.applicationInfo.uid / AppIds.PER_USER_RANGE, app.packageName))
                 ForegroundDetectionService.sync(app)
@@ -82,6 +85,7 @@ object FirewallRuntime {
                     else -> !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
                 }
                 if (returned) {
+                    TimedFirewallPauses.requestRecovery(context)
                     PrivacyEnforcementCoordinator.invalidate()
                     FirewallUtils.reapply(context, prefs, pkg)
                     PrivacyEnforcementCoordinator.requestRecovery(context)
@@ -94,6 +98,7 @@ object FirewallRuntime {
         scope.launch {
             FirewallShizukuConnection.states().collect { state ->
                 if (state.ready) runCatching {
+                    TimedFirewallPauses.requestRecovery(app)
                     enableIfRequested(app)
                     ForegroundDetectionService.sync(app)
                 }

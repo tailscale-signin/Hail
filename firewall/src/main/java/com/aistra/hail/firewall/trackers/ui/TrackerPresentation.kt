@@ -92,6 +92,7 @@ object TrackerPresentation {
         view.contentDescription = context.getString(R.string.hail_tracker_tap_details, summary(context, result))
         view.isClickable = onClick != null
         view.isFocusable = onClick != null
+        if (onClick != null) view.minHeight = (48 * view.resources.displayMetrics.density).toInt()
         view.setOnClickListener(if (onClick == null) null else View.OnClickListener { onClick() })
     }
 
