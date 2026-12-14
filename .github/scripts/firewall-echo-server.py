@@ -8,15 +8,19 @@ import threading
 class Echo(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(2)
-        while True:
-            packet = b""
-            while len(packet) < 8:
-                chunk = self.request.recv(8 - len(packet))
-                if not chunk:
-                    return
-                packet += chunk
-            value, = struct.unpack(">Q", packet)
-            self.request.sendall(struct.pack(">Q", value ^ 0x5A8CF130263B))
+        try:
+            while True:
+                packet = b""
+                while len(packet) < 8:
+                    chunk = self.request.recv(8 - len(packet))
+                    if not chunk:
+                        return
+                    packet += chunk
+                value, = struct.unpack(">Q", packet)
+                self.request.sendall(struct.pack(">Q", value ^ 0x5A8CF130263B))
+        except (TimeoutError, ConnectionError, OSError):
+            # Deny and process-death fixtures deliberately retire live sockets.
+            return
 
 
 class UdpEcho(socketserver.BaseRequestHandler):

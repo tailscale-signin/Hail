@@ -103,13 +103,18 @@ open class ApiActivity : FragmentActivity() {
             throw e
         } finally {
             dispatchTrace?.complete(receipt.status, "clientOperationId" to receipt.id,
-                "changed" to receipt.changed, "failed" to receipt.failed, "workId" to receipt.workId)
-            setResult(if (receipt.status in setOf("SUCCESS", "DISPATCHED", "QUEUED")) RESULT_OK else RESULT_CANCELED,
-                Intent().putExtra(HailApi.EXTRA_OPERATION_ID, receipt.id)
-                    .putExtra(HailApi.EXTRA_OPERATION_STATUS, receipt.status)
-                    .putExtra(HailApi.EXTRA_CHANGED, receipt.changed).putExtra(HailApi.EXTRA_FAILED, receipt.failed)
-                    .putExtra(HailApi.EXTRA_WORK_ID, receipt.workId))
+                "changed" to receipt.changed, "failed" to receipt.failed, "workId" to receipt.workId,
+                "launchOutcome" to receipt.launchOutcome)
+            publishReceipt()
         }
+    }
+
+    private fun publishReceipt() {
+        setResult(if (receipt.successfulOrAccepted) RESULT_OK else RESULT_CANCELED,
+            Intent().putExtra(HailApi.EXTRA_OPERATION_ID, receipt.id)
+                .putExtra(HailApi.EXTRA_OPERATION_STATUS, receipt.status)
+                .putExtra(HailApi.EXTRA_CHANGED, receipt.changed).putExtra(HailApi.EXTRA_FAILED, receipt.failed)
+                .putExtra(HailApi.EXTRA_WORK_ID, receipt.workId).putExtra(HailApi.EXTRA_LAUNCH_OUTCOME, receipt.launchOutcome))
     }
 
     private fun enqueue(action: suspend () -> Boolean) {
@@ -199,7 +204,20 @@ open class ApiActivity : FragmentActivity() {
     @Composable
     private fun ClickableItem(icon: ImageVector, @StringRes title: Int, onClick: suspend () -> Unit) = Row(
         modifier = Modifier.fillMaxWidth().clickable(onClick = {
-            enqueue { if (unlocked()) onClick(); true }
+            enqueue {
+                receipt = ApiOperationReceipt()
+                try {
+                    if (unlocked()) { onClick(); receipt.complete("SUCCESS") } else receipt.complete("DENIED")
+                    true
+                } catch (cancelled: CancellationException) {
+                    receipt.interrupted()
+                    app.recheckSavedProtection()
+                    throw cancelled
+                } catch (failure: Exception) {
+                    receipt.failed()
+                    throw failure
+                } finally { publishReceipt() }
+            }
         }), verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -235,52 +253,80 @@ open class ApiActivity : FragmentActivity() {
 
     private suspend fun launchApp(pkg: String, tagName: String? = null) {
         val trustedShortcut = this is InternalActionActivity && requestSource == HailApi.SHORTCUT
-        if (trustedShortcut && ShortcutPinAccessibilityService.hasPendingRebootRecovery(pkg)) return
+        if (trustedShortcut && ShortcutPinAccessibilityService.hasPendingRebootRecovery(pkg)) {
+            receipt.launch("RECOVERY_PENDING")
+            return
+        }
         if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
             .onFailure { HLog.e(it) }
         val mode = HailData.workingMode
         val trace = DecisionLog.begin(requestSource, "launch", mode, pkg)
-        val target = AppManager.prepareLaunch(pkg, mode, trace) {
-            if (tagName != null) {
-                val tagId = HailData.tags.find { it.first == tagName }?.second
-                    ?: throw IllegalStateException("Tag unavailable:\n$tagName")
-                changeWithFeedback(false) { setListFrozen(false, tagId = tagId, trace = trace) }
+        try {
+            val target = AppManager.prepareLaunch(pkg, mode, trace, onUnfreezeResult = { result ->
+                receipt.changed(result.changed.size, result.failed.size + result.missing.size + result.firewallFailures.size)
+            }) {
+                if (tagName != null) {
+                    val tagId = HailData.tags.find { it.first == tagName }?.second
+                        ?: throw IllegalStateException("Tag unavailable:\n$tagName")
+                    changeWithFeedback(false) { setListFrozen(false, tagId = tagId, trace = trace) }
+                }
+            } ?: run {
+                receipt.launch("NOT_DISPATCHED")
+                trace?.complete(receipt.status, "launchOutcome" to "NOT_DISPATCHED", "changed" to receipt.changed,
+                    "failed" to receipt.failed)
+                return
             }
-        } ?: run { receipt.complete("NOT_DISPATCHED"); trace?.complete("NOT_DISPATCHED"); return }
-        // The system may intercept a suspended app and the user may cancel its recovery dialog.
-        val recoveryPending = withContext(Dispatchers.IO) { HPackages.isAppSuspended(pkg) }
-        if (trustedShortcut && recoveryPending && HailData.rebootSafeFreezing) {
-            // Immediately after a reboot Android may still be binding the user-enabled service.
-            // Never enable it programmatically, and never wait indefinitely.
-            if (!ShortcutPinAccessibilityService.isConnected() &&
-                ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
-                withTimeoutOrNull(3_000L) {
-                    while (!ShortcutPinAccessibilityService.isConnected() &&
-                        ShortcutPinAccessibilityService.isAuthorizedInSettings(this@ApiActivity)) delay(50)
+            // The system may intercept a suspended app and the user may cancel its recovery dialog.
+            val recoveryPending = withContext(Dispatchers.IO) { HPackages.isAppSuspended(pkg) }
+            if (trustedShortcut && recoveryPending && HailData.rebootSafeFreezing) {
+                // Immediately after a reboot Android may still be binding the user-enabled service.
+                // Never enable it programmatically, and never wait indefinitely.
+                if (!ShortcutPinAccessibilityService.isConnected() &&
+                    ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
+                    withTimeoutOrNull(3_000L) {
+                        while (!ShortcutPinAccessibilityService.isConnected() &&
+                            ShortcutPinAccessibilityService.isAuthorizedInSettings(this@ApiActivity)) delay(50)
+                    }
+                }
+                if (ShortcutPinAccessibilityService.isConnected() &&
+                    ShortcutPinAccessibilityService.isEnabled(this) &&
+                    ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
+                    val spec = withContext(Dispatchers.IO) { RebootRecoveryMatcher.prepare(pkg, mode) }
+                    if (spec != null) runCatching { ShortcutPinAccessibilityService.beginRebootRecovery(spec) }
+                        .onFailure { HLog.e(it) }
                 }
             }
-            if (ShortcutPinAccessibilityService.isConnected() &&
-                ShortcutPinAccessibilityService.isEnabled(this) &&
-                ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
-                val spec = withContext(Dispatchers.IO) { RebootRecoveryMatcher.prepare(pkg, mode) }
-                if (spec != null) runCatching { ShortcutPinAccessibilityService.beginRebootRecovery(spec) }
+            val launchFence = LaunchDiagnostics.beforeDispatch()
+            try {
+                startActivity(target)
+                receipt.launch(if (recoveryPending) "RECOVERY_DISPATCHED" else "DISPATCHED")
+            } catch (e: RuntimeException) {
+                if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
                     .onFailure { HLog.e(it) }
+                trace?.error("launch_failed", pkg, e)
+                receipt.launch("DISPATCH_FAILED")
+                trace?.complete(if (receipt.changed > 0 || receipt.failed > 0) "PARTIAL" else "DISPATCH_FAILED",
+                    "launchOutcome" to "DISPATCH_FAILED", "errorType" to e.javaClass.simpleName,
+                    "changed" to receipt.changed, "prerequisiteFailures" to receipt.failed)
+                throw e
             }
+            if (!recoveryPending) app.recordLaunch(pkg)
+            else app.observeNativeRebootRecovery(pkg)
+            LaunchDiagnostics.dispatched(pkg, trace, launchFence, recoveryPending, receipt.failed)
+        } catch (cancelled: CancellationException) {
+            trace?.complete("CANCELLED_UNKNOWN", "launchOutcome" to receipt.launchOutcome,
+                "changed" to receipt.changed, "reconciliationRequired" to true, "rollbackVerified" to false)
+            throw cancelled
+        } catch (failure: Exception) {
+            if (receipt.launchOutcome == null) receipt.launch("NOT_DISPATCHED")
+            if (receipt.launchOutcome != "DISPATCH_FAILED") trace?.error(
+                if (receipt.launchOutcome in setOf("DISPATCHED", "RECOVERY_DISPATCHED")) "launch_post_dispatch_failed"
+                else "launch_preparation_failed", pkg, failure)
+            trace?.complete(if (receipt.changed > 0 || receipt.launchOutcome in setOf("DISPATCHED", "RECOVERY_DISPATCHED")) "PARTIAL" else "FAILED",
+                "launchOutcome" to receipt.launchOutcome, "changed" to receipt.changed,
+                "failed" to receipt.failed, "errorType" to failure.javaClass.simpleName)
+            throw failure
         }
-        val launchFence = LaunchDiagnostics.beforeDispatch()
-        try {
-            startActivity(target)
-            LaunchDiagnostics.dispatched(pkg, trace, launchFence, recoveryPending)
-            receipt.complete(if (recoveryPending) "RECOVERY_DISPATCHED" else "DISPATCHED")
-        } catch (e: RuntimeException) {
-            if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
-                .onFailure { HLog.e(it) }
-            trace?.error("launch_failed", pkg, e)
-            trace?.complete("DISPATCH_FAILED", "errorType" to e.javaClass.simpleName)
-            throw e
-        }
-        if (!recoveryPending) app.recordLaunch(pkg)
-        else app.observeNativeRebootRecovery(pkg)
     }
 
     private suspend fun setAppFrozen(pkg: String, frozen: Boolean): FreezeResult {

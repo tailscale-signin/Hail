@@ -87,7 +87,7 @@ object FirewallDebugSnapshot {
                                 put("verifiedBlockTargets", protection.activeVerifiedKeys.size)
                                 put("outstandingProtectionPending", protection.pendingKeys.size)
                                 put("outstandingProtectionUnsupported", protection.unsupportedKeys.size)
-                                put("categories", JSONArray(protection.targets.values.mapNotNull { it.exclusion?.name }.distinct().sorted()))
+                                put("typedExclusions", JSONArray(protection.targets.values.mapNotNull { it.exclusion?.name }.distinct().sorted()))
                                 put("scopeNames", JSONArray(protection.targets.values.map { it.networkScope.name }.distinct().sorted()))
                             })
                             put("capturedElapsedRealtimeMs", now)

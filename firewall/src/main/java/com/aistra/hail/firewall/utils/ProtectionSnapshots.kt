@@ -35,8 +35,10 @@ object ProtectionSnapshots {
         val manual = if (manualIntent) ManualFirewallState.requestedKeys(prefs) + pauses.keys +
             (if (mode == FirewallMode.WHITELIST) emptySet() else selected) else emptySet()
         val automatic = FreezeFirewall.tracked(context)
+        val automaticRevision = FreezeFirewall.automaticRevision(prefs)
         val lockdown = PrivacyEnforcementCoordinator.trackedLockdownKeys(context)
-        val pendingAllows = ManualFirewallState.pendingAllows(prefs) + FreezeFirewall.pendingReleaseKeys(prefs) +
+        val manualPendingAllows = ManualFirewallState.pendingAllows(prefs)
+        val pendingAllows = manualPendingAllows + FreezeFirewall.pendingReleaseKeys(prefs) +
             (lockdown - PrivacyEnforcementCoordinator.lockdownKeys(context))
         val pending = ManualFirewallState.pendingBlocks(prefs) + pendingAllows + ManualFirewallState.pendingScopes(prefs) +
             FreezeFirewall.retryKeys(context) + pauses.filterValues {
@@ -51,7 +53,7 @@ object ProtectionSnapshots {
         val keys = manual + automatic + lockdown + active + pending + temporary + selected + appModes.keys + metered + pauses.keys
         val targets = keys.sorted().associateWith { key ->
             val owners = buildSet {
-                if (key in manual || key in pauses || key in ManualFirewallState.pendingAllows(prefs)) add(ProtectionOwner.MANUAL)
+                if (key in manual || key in pauses || key in manualPendingAllows) add(ProtectionOwner.MANUAL)
                 if (key in automatic) add(ProtectionOwner.AUTOMATIC)
                 if (key in lockdown) add(ProtectionOwner.LOCKDOWN)
             }
@@ -61,7 +63,7 @@ object ProtectionSnapshots {
                 key in temporary || pause?.phase == TimedFirewallPausePolicy.Phase.PAUSED, errors[key].orEmpty(), isMetered)
                 .copy(policyRevision = ProtectionPolicyRevision.of(key, key in selected, manualIntent, mode.name,
                     appModes[key] ?: FirewallTargets.APP_MODE_INHERIT, isMetered, backend, perCopy, owners,
-                    FreezeFirewall.automaticRevision(prefs), pause?.let { "${it.createdElapsed}:${it.expiresElapsed}:${it.phase}" }),
+                    automaticRevision, pause?.let { "${it.createdElapsed}:${it.expiresElapsed}:${it.phase}" }),
                     manualPaused = pause != null, pauseRestorePending = pause != null &&
                         (pause.phase != TimedFirewallPausePolicy.Phase.PAUSED || pause.expired(boot, now)))
         }
@@ -89,12 +91,12 @@ object ProtectionSnapshots {
 
     /** Resolve shared identity only when details are requested; never mutate or infer it from a label. */
     suspend fun details(context: Context, key: String): Details = withContext(Dispatchers.IO) {
-        FirewallUtils.stateLock.withLock {
-            val snapshot = captureLocked(context)
-            val uid = PerUidFirewall.resolveUidChecked(context, key)
-            val aliases = if (uid == null) emptyList() else PerUidFirewall.foregroundGroup(context, uid)
-            Details(snapshot, snapshot.target(key), aliases.filter { it != key }.associateWith(snapshot::target), uid)
-        }
+        // Identity reads are display evidence, not mutation authority. A slow remote
+        // lookup must not hold the global policy lock and stall unrelated actions.
+        val uid = PerUidFirewall.resolveUidChecked(context, key)
+        val aliases = if (uid == null) emptyList() else PerUidFirewall.foregroundGroup(context, uid)
+        val snapshot = capture(context)
+        Details(snapshot, snapshot.target(key), aliases.filter { it != key }.associateWith(snapshot::target), uid)
     }
 
     private fun mergeCategories(first: Map<String, Set<String>>, second: Map<String, Set<String>>) =

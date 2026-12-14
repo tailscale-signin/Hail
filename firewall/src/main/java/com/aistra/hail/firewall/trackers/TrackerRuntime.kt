@@ -55,6 +55,16 @@ object TrackerRuntime {
         }
     }
 
+    /** A running inventory may have passed apps whose labels were invalidated by this import. */
+    fun onCatalogChanged(context: Context) {
+        if (!TrackerPreferences.automaticScanning(context)) return
+        runCatching {
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                "$TAG-inventory", ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<TrackerScanWorker>().addTag(TAG).build())
+        }
+    }
+
     fun cancel(context: Context) {
         runCatching { WorkManager.getInstance(context.applicationContext).cancelAllWorkByTag(TAG) }
     }

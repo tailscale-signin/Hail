@@ -46,8 +46,11 @@ internal object TrackerAutoRules {
                 // UI selection edits are synchronous on Main. Re-read and merge with no suspension
                 // between the final consent check and commit, while also holding the policy lock.
                 withContext(Dispatchers.Main.immediate) {
+                    val cached = TrackerRepository.results.value[key] as? TrackerScanner.ScanResult.Success
                     if (!eligible(singlePackageUid) ||
-                        (TrackerRepository.results.value[key] as? TrackerScanner.ScanResult.Success)?.installationStamp != result.installationStamp
+                        cached?.installationStamp != result.installationStamp ||
+                        cached?.databaseStamp != result.databaseStamp ||
+                        TrackerRegistry.stampIfLoaded() != result.databaseStamp
                     ) return@withContext false
                     val before = preferences.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty().toSet()
                     if (key in before) return@withContext false

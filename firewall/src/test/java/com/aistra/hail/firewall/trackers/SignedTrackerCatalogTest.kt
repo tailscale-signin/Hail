@@ -92,6 +92,13 @@ class SignedTrackerCatalogTest {
         assertThrows(IllegalArgumentException::class.java) { SignedTrackerCatalog.verify(padded.toString().toByteArray(), trusted) }
     }
 
+    @Test fun `deep unsigned JSON is rejected before recursive parsing`() {
+        val input = ("{\"payload\":" + "[".repeat(20_000) + "0" + "]".repeat(20_000) + "}").toByteArray()
+        assertThrows(IllegalArgumentException::class.java) { SignedTrackerCatalog.verify(input, trusted) }
+        assertEquals("{\"source\":\"literal { braces } and an apostrophe's value\"}",
+            SignedTrackerCatalog.boundedJson("{\"source\":\"literal { braces } and an apostrophe's value\"}"))
+    }
+
     @Test fun `rollback and equal revisions remain rejected after recovery of previous data`() {
         val first = TrackerCatalogArchive.EMPTY.accept(envelope(payload(1)), trusted).first
         val second = first.accept(envelope(payload(2)), trusted).first

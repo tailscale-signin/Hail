@@ -1,6 +1,8 @@
 package com.aistra.hail.utils
 
 import android.Manifest
+import android.app.ActivityManager
+import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
@@ -12,16 +14,28 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import com.aistra.hail.HailApp
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.firewall.FirewallMode
 import com.aistra.hail.app.AppManager
 import com.aistra.hail.app.HailData
+import com.aistra.hail.app.AppInfo
+import com.aistra.hail.app.HailApi
+import com.aistra.hail.services.AutoFreezeService
+import com.aistra.hail.work.AutoFreezeWorker
+import com.aistra.hail.work.HWork
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.privacy.PrivacyEnforcementCoordinator
 import com.aistra.hail.firewall.privacy.ForegroundPrivacyEvents
@@ -59,6 +73,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import rikka.shizuku.Shizuku
 import java.util.regex.Pattern
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Actual network policy on the CI emulator; selected policy-only cases also support an opt-in test device. */
 @RunWith(AndroidJUnit4::class)
@@ -72,6 +88,194 @@ class FirewallNetworkTest {
     private val prefs = context.getSharedPreferences(FirewallSettings.PREF_NAME, Context.MODE_PRIVATE)
     private val targetUid get() = pm.getApplicationInfo(target, 0).uid
     private val controlUid get() = pm.getApplicationInfo(control, 0).uid
+
+    @Test fun forceStopAutoFreezeRepeatsAfterExternalLaunchWithoutReopeningHail() = runBlocking {
+        // This changes Hail's own usage-access mode and physically sleeps the device.
+        // The broader fixtureSession physical-device opt-in does not authorize this case.
+        assumeTrue("Screen-off automation uses only the disposable CI emulator",
+            InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
+        assertEquals("com.aistra.hail.debug", context.packageName)
+        assertTrue("A fixture argument alone must not authorize a real device",
+            shell("getprop ro.kernel.qemu") == "1" || shell("getprop ro.boot.qemu") == "1")
+        assertTrue("Screen-state usage events are required", Build.VERSION.SDK_INT >= 30)
+
+        val preferences = PreferenceManager.getDefaultSharedPreferences(context)
+        val originalPreferences = preferences.all.toMap()
+        var originalApps = emptyList<AppInfo>()
+        instrumentation.runOnMainSync {
+            originalApps = HailData.checkedList.map {
+                AppInfo(it.packageName, it.pinned, it.whitelisted, it.tagIdList.toMutableList())
+            }
+        }
+        val component = ComponentName(context, AutoFreezeService::class.java)
+        val originalComponent = pm.getComponentEnabledSetting(component)
+        val originalUsageMode = usageStatsPackageMode()
+        val appOps = context.getSystemService(AppOpsManager::class.java)
+        val originalEffectiveUsage = appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+            android.os.Process.myUid(), context.packageName)
+        val work = WorkManager.getInstance(context)
+        val screenWorkName = HailApi.ACTION_FREEZE_ALL + ".screen_off"
+        fun scheduled() = work.getWorkInfosForUniqueWork(screenWorkName).get(10, TimeUnit.SECONDS)
+        assertTrue("The disposable fixture must not replace an existing screen-off job",
+            scheduled().all { it.state.isFinished })
+        assertTrue("No manual auto-freeze job may race the fixture selection",
+            work.getWorkInfosForUniqueWork(HailApi.ACTION_FREEZE_ALL).get(10, TimeUnit.SECONDS)
+                .all { it.state.isFinished })
+
+        val lifecycle = ActivityLifecycleMonitorRegistry.getInstance()
+        val hailResumes = AtomicInteger()
+        val resumed = ActivityLifecycleCallback { activity, stage ->
+            if (activity is MainActivity && stage == Stage.RESUMED) hailResumes.incrementAndGet()
+        }
+        var lifecycleObserved = false
+        @Suppress("DEPRECATION")
+        fun receiverRunning(): Boolean = context.getSystemService(ActivityManager::class.java)
+            .getRunningServices(100).any { it.service == component && it.started && it.foreground }
+        fun stopped(pkg: String): Boolean =
+            pm.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_STOPPED != 0
+
+        // Use Android's shell activity entry, never Hail's thaw/launch implementation.
+        suspend fun externalLaunch(pkg: String) {
+            check(pkg == target || pkg == control)
+            val response = shell("am start -W --user ${HPackages.myUserId} -n " +
+                "$pkg/com.aistra.hail.testfixture.network.ProbeActivity")
+            assertFalse(response, response.contains("Error:", ignoreCase = true))
+            assertTrue("External fixture activity becomes visible",
+                device.wait(Until.hasObject(By.pkg(pkg)), 10_000))
+            waitFor("Android external launch clears force-stop for $pkg") { !stopped(pkg) }
+        }
+
+        try {
+            fixtureSession {
+                try {
+                    // Isolate STOP behavior from the independent automatic UID-firewall policy.
+                    assertTrue("The fixture must not borrow previous automatic ownership",
+                        FreezeFirewall.tracked(context).isEmpty())
+                    assertTrue(FreezeFirewall.setAutomaticEnabled(context, false))
+                    shell("cmd appops set --user ${HPackages.myUserId} ${context.packageName} GET_USAGE_STATS allow")
+                    waitFor("Hail's own usage-access grant is effective") { HSystem.checkOpUsageStats(context) }
+                    // fixtureSession starts with stopped packages. Seed live candidates
+                    // before configuring automation so the old implementation would start
+                    // its first receiver too; the regression boundary is after cycle one.
+                    externalLaunch(target)
+                    externalLaunch(control)
+                    openHail() // Configuration only; the no-reopen observation begins below.
+                    instrumentation.runOnMainSync {
+                        // Clearing is temporary: the full preference map and checked records are restored below.
+                        assertTrue(preferences.edit().clear()
+                            .putString(HailData.WORKING_MODE, HailData.MODE_SHIZUKU_STOP)
+                            .putBoolean(HailData.AUTO_FREEZE_AFTER_LOCK, true)
+                            .putFloat(HailData.AUTO_FREEZE_DELAY, 0f)
+                            .putBoolean(HailData.SKIP_WHILE_CHARGING, false)
+                            .putBoolean(HailData.SKIP_NOTIFYING_APP, false)
+                            .putBoolean(HailData.SKIP_FOREGROUND_APP, false)
+                            .putBoolean(HailData.REBOOT_SAFE_FREEZING, false).commit())
+                        HailData.checkedList.clear()
+                        HailData.checkedList.addAll(listOf(AppInfo(target), AppInfo(control)))
+                        HailData.saveApps()
+                    }
+                    waitFor("The configured event receiver is running before the first lock", 20_000) {
+                        receiverRunning()
+                    }
+                    instrumentation.runOnMainSync { lifecycle.addLifecycleCallback(resumed) }
+                    lifecycleObserved = true
+                    val observedRequests = mutableSetOf<java.util.UUID>()
+
+                    for (cycle in 1..3) {
+                        if (!device.isScreenOn) device.wakeUp()
+                        device.pressMenu()
+                        externalLaunch(target)
+                        externalLaunch(control)
+                        if (cycle == 1) {
+                            // Both candidates must become stopped once. A selected foreground
+                            // control in every cycle would hide the all-stopped receiver bug.
+                            device.pressHome()
+                            val home = requireNotNull(pm.resolveActivity(Intent(Intent.ACTION_MAIN)
+                                .addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY))
+                                .activityInfo.packageName
+                            assertFalse(home in setOf(target, control, context.packageName))
+                            assertTrue(device.wait(Until.hasObject(By.pkg(home)), 10_000))
+                        }
+                        assertFalse(stopped(target))
+                        assertFalse(stopped(control))
+                        val before = scheduled().mapTo(hashSetOf()) { it.id }
+                        device.sleep() // Real ACTION_SCREEN_OFF -> registered receiver -> WorkManager.
+                        waitFor("Cycle $cycle has a real noninteractive screen") { !HSystem.isInteractive(context) }
+                        var request: WorkInfo? = null
+                        waitFor("Cycle $cycle enqueues a fresh screen-off worker", 30_000) {
+                            val fresh = scheduled().filter { it.id !in before }
+                            assertTrue("One physical lock must not enqueue duplicate work", fresh.size <= 1)
+                            request = fresh.singleOrNull()
+                            request != null
+                        }
+                        val id = requireNotNull(request).id
+                        assertTrue("Each lock owns a new WorkManager request", observedRequests.add(id))
+                        assertTrue(requireNotNull(request).tags.contains(AutoFreezeWorker::class.java.name))
+                        waitFor("Cycle $cycle completes the actual AutoFreezeWorker", 30_000) {
+                            work.getWorkInfoById(id).get(10, TimeUnit.SECONDS)?.state?.isFinished == true
+                        }
+                        assertEquals("Screen-off work must complete, not be skipped by a wake cancellation",
+                            WorkInfo.State.SUCCEEDED, work.getWorkInfoById(id).get(10, TimeUnit.SECONDS)?.state)
+                        waitFor("Cycle $cycle force-stops the background target") { stopped(target) }
+                        val targetInfo = pm.getApplicationInfo(target, 0)
+                        assertTrue("STOP leaves the app enabled", targetInfo.enabled)
+                        assertEquals("STOP is not suspension", 0, targetInfo.flags and ApplicationInfo.FLAG_SUSPENDED)
+                        if (cycle == 1) {
+                            assertTrue("The launcher-first cycle stops every selected candidate", stopped(control))
+                        } else {
+                            assertFalse("Mandatory screen-off foreground protection preserves the selected control", stopped(control))
+                            assertTrue("The protected control still has a live process", shell("pidof $control").isNotBlank())
+                        }
+                        // Drain the worker's asynchronous service-policy update while the
+                        // first cycle still has all candidates stopped. Do not restart it.
+                        val stableUntil = SystemClock.elapsedRealtime() + 1_500
+                        while (SystemClock.elapsedRealtime() < stableUntil) {
+                            assertTrue("The STOP event receiver survives cycle $cycle", receiverRunning())
+                            delay(100)
+                        }
+                        assertEquals("No Hail activity was reopened between external launches and locks", 0, hailResumes.get())
+                    }
+                    assertEquals(3, observedRequests.size)
+                } finally {
+                    // Drain fixture work before restoring a selection that could contain unrelated apps.
+                    instrumentation.runOnMainSync {
+                        preferences.edit().putBoolean(HailData.AUTO_FREEZE_AFTER_LOCK, false).commit()
+                        HailApp.app.setAutoFreezeService(autoFreezeAfterLock = false)
+                    }
+                    HWork.cancelScreenOffAutoFreeze().result.get(15, TimeUnit.SECONDS)
+                    waitFor("Fixture screen-off jobs are terminal before restoring checked apps", 20_000) {
+                        scheduled().all { it.state.isFinished }
+                    }
+                    waitFor("Fixture event receiver is stopped before restoring preferences", 20_000) { !receiverRunning() }
+                    if (lifecycleObserved) {
+                        instrumentation.runOnMainSync { lifecycle.removeLifecycleCallback(resumed) }
+                        lifecycleObserved = false
+                    }
+                }
+            }
+        } finally {
+            if (lifecycleObserved) instrumentation.runOnMainSync { lifecycle.removeLifecycleCallback(resumed) }
+            try {
+                if (!device.isScreenOn) device.wakeUp()
+                device.pressMenu()
+            } finally {
+                try {
+                    shell("cmd appops set --user ${HPackages.myUserId} ${context.packageName} GET_USAGE_STATS $originalUsageMode")
+                } finally {
+                    instrumentation.runOnMainSync {
+                        HailData.checkedList.clear()
+                        HailData.checkedList.addAll(originalApps)
+                        restore(originalPreferences, preferences)
+                        pm.setComponentEnabledSetting(component, originalComponent, PackageManager.DONT_KILL_APP)
+                        HailApp.app.setAutoFreezeService()
+                    }
+                }
+            }
+            assertEquals("Restore Hail's original effective usage-access mode", originalEffectiveUsage,
+                appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    android.os.Process.myUid(), context.packageName))
+        }
+    }
 
     @Test fun automaticPreferenceOffPreservesManualAndLockdownRules() = runBlocking {
         fixtureSession {
@@ -1359,9 +1563,21 @@ class FirewallNetworkTest {
         assertTrue(message, predicate())
     }
 
+    private fun usageStatsPackageMode(): String {
+        val output = shell("cmd appops get --user ${HPackages.myUserId} ${context.packageName} GET_USAGE_STATS")
+        val mode = Regex("^\\s*(?:GET_USAGE_STATS|android:get_usage_stats):\\s*(allow|ignore|deny|default|foreground)\\b",
+            RegexOption.MULTILINE).find(output)?.groupValues?.get(1)
+        if (mode != null) return mode
+        check("No operations." in output || "Uid mode:" in output) {
+            "Could not snapshot Hail's package usage-access mode before fixture mutation"
+        }
+        // An absent package override must be restored as default; leave any UID override untouched.
+        return "default"
+    }
+
     @Suppress("UNCHECKED_CAST")
-    private fun restore(snapshot: Map<String, Any?>) {
-        prefs.edit().clear().apply {
+    private fun restore(snapshot: Map<String, Any?>, targetPreferences: SharedPreferences = prefs) {
+        targetPreferences.edit().clear().apply {
             for ((key, value) in snapshot) when (value) {
                 is String -> putString(key, value)
                 is Boolean -> putBoolean(key, value)

@@ -59,7 +59,8 @@ object AppManager {
     fun canUndoLastExplicitFreeze(): Boolean = undoState.peek(android.os.SystemClock.elapsedRealtime(),
         ShizukuConnection.state.value.generation) != null
 
-    internal fun invalidateUndo(packages: Set<String>? = null) = undoState.invalidate(packages)
+    internal fun invalidateUndo(packages: Set<String>? = null, identityChanged: Boolean = false) =
+        undoState.invalidate(packages, identityChanged)
     internal fun schedulingDiagnostics() = mutations.stats()
 
     /** The receipt is consumed once. Identity, current state and independent policy ownership are rechecked under the gate. */
@@ -67,35 +68,41 @@ object AppManager {
         val receipt = undoState.take(android.os.SystemClock.elapsedRealtime(), ShizukuConnection.state.value.generation)
             ?: return null
         val results = mutableListOf<FreezeResult>()
-        for ((mode, entries) in receipt.entries.groupBy { it.actualMode }) {
-            fun compatible(): Boolean {
-                if (!undoState.compatible(receipt, android.os.SystemClock.elapsedRealtime(),
-                    ShizukuConnection.state.value.generation, undoContextRevision())) return false
-                val protection = savedProtection()
-                if (Build.VERSION.SDK_INT >= 30 && protection == null) return false
-                return entries.all { undoPolicyRevision(it.packageName, protection) == it.policyRevision }
+        try {
+            for ((mode, entries) in receipt.entries.groupBy { it.actualMode }) {
+                fun compatible(): Boolean {
+                    if (!undoState.compatible(receipt, android.os.SystemClock.elapsedRealtime(),
+                        ShizukuConnection.state.value.generation, undoContextRevision())) return false
+                    val protection = savedProtection()
+                    if (Build.VERSION.SDK_INT >= 30 && protection == null) return false
+                    return entries.all { undoPolicyRevision(it.packageName, protection) == it.policyRevision }
+                }
+                fun current() = compatible() && entries.all { entry ->
+                    undoIdentity(entry.packageName) == entry.identity &&
+                        state(PackageLookup(mode).find(entry.packageName), mode) == AppInfo.State.FROZEN
+                }
+                if (!withContext(Dispatchers.IO) { current() }) {
+                    results += FreezeResult(emptySet(), emptySet(), emptySet(), entries.map { it.packageName }.toSet(),
+                        failureReasons = entries.associate { it.packageName to "Undo expired or state/ownership changed" })
+                    continue
+                }
+                val result = changeFrozen(entries.map { it.packageName }, false, includeLabel = false,
+                    mode = mode, source = UNDO_SOURCE, installedOnly = true,
+                    admissionCheck = { check(compatible()) { "Undo receipt expired or ownership changed" }; true },
+                    refreshAdmission = { check(current()) { "Undo state changed while waiting" }; true },
+                    beforeApply = { batch, _ ->
+                        check(compatible() && entries.filter { it.packageName in batch }.all {
+                            undoIdentity(it.packageName) == it.identity &&
+                                state(PackageLookup(mode).find(it.packageName), mode) == AppInfo.State.FROZEN
+                        }) { "Undo state changed before application" }
+                        check(undoState.markSubmitted(receipt, batch)) { "Undo receipt was invalidated before dispatch" }
+                    })
+                results += result
             }
-            fun current() = compatible() && entries.all { entry ->
-                undoIdentity(entry.packageName) == entry.identity &&
-                    state(PackageLookup(mode).find(entry.packageName), mode) == AppInfo.State.FROZEN
-            }
-            if (!withContext(Dispatchers.IO) { current() }) {
-                results += FreezeResult(emptySet(), emptySet(), emptySet(), entries.map { it.packageName }.toSet(),
-                    failureReasons = entries.associate { it.packageName to "Undo expired or state/ownership changed" })
-                continue
-            }
-            val result = changeFrozen(entries.map { it.packageName }, false, includeLabel = false,
-                mode = mode, source = UNDO_SOURCE, installedOnly = true,
-                admissionCheck = { compatible() }, refreshAdmission = { current() },
-                beforeApply = { batch, _ ->
-                    check(compatible() && entries.filter { it.packageName in batch }.all {
-                        undoIdentity(it.packageName) == it.identity &&
-                            state(PackageLookup(mode).find(it.packageName), mode) == AppInfo.State.FROZEN
-                    }) { "Undo state changed before application" }
-                })
-            results += result
+            return RebootSafeFreeze.combine(results)
+        } finally {
+            undoState.finish(receipt)
         }
-        return RebootSafeFreeze.combine(results)
     }
 
     internal fun invalidateAutomaticFreezeRestriction(packageName: String) =
@@ -103,7 +110,7 @@ object AppManager {
 
     internal fun onPackageRemoved(packageName: String) {
         automaticFreezeRestrictions.invalidate(packageName)
-        undoState.invalidate(setOf(packageName))
+        undoState.invalidate(setOf(packageName), identityChanged = true)
         RebootSafeFreeze.forget(setOf(packageName))
         RebootSafeFreeze.forgetDisabledFallbacks(setOf(packageName))
     }
@@ -224,6 +231,7 @@ object AppManager {
                     else -> "FAILED"
                 }
                 trace.complete(status, "changed" to result.changed.size, "unchanged" to result.unchanged.size,
+                    "requestedTargets" to packages.distinct().size,
                     "missing" to result.missing.size, "notInstalled" to result.notInstalled.size,
                     "failed" to result.failed.size, "retainedSettings" to result.retainedSettings.size,
                     "firewallFailures" to result.firewallFailures.size,
@@ -829,6 +837,7 @@ object AppManager {
     suspend fun prepareLaunch(pkg: String, mode: String = HailData.workingMode,
                               trace: DecisionTrace? = DecisionLog.begin("app_manager", "launch", mode, pkg),
                               onUnfrozen: suspend (Int) -> Unit = {},
+                              onUnfreezeResult: (FreezeResult) -> Unit = {},
                               beforeUnfreeze: suspend () -> Unit = {}): Intent? {
         val trackerPause = com.aistra.hail.firewall.trackers.TrackerRepository.pauseAutomaticAdmission()
         try {
@@ -893,6 +902,7 @@ object AppManager {
                 } catch (e: Exception) {
                     throw FreezeActionException(e.message ?: app.getString(R.string.permission_denied), e)
                 }
+                onUnfreezeResult(result)
                 if (pkg in result.missing || pkg in result.notInstalled || pkg in result.retainedSettings)
                     throw PackageManager.NameNotFoundException(app.getString(R.string.app_not_installed))
                 if (pkg in result.failed) throw FreezeActionException(resultMessage(result, false))

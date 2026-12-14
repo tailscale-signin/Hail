@@ -20,7 +20,7 @@ internal object SignedTrackerCatalog {
     fun verify(envelope: ByteArray, currentSigners: Map<String, PublicKey>, newerThan: Long = 0): Verified {
         require(envelope.size in 1..MAX_ENVELOPE_BYTES) { "Catalog file is too large or empty" }
         require(currentSigners.isNotEmpty() && currentSigners.size <= 8) { "Current Hail publisher identity is unavailable" }
-        val root = JSONObject(utf8(envelope))
+        val root = JSONObject(boundedJson(utf8(envelope)))
         requireKeys(root, setOf("format", "payload", "signatures"))
         require(root.get("format") == "hail-tracker-catalog-v1") { "Unsupported catalog format" }
         val encoded = string(root, "payload", ((MAX_PAYLOAD_BYTES + 2) / 3) * 4)
@@ -51,7 +51,7 @@ internal object SignedTrackerCatalog {
     internal fun validatePayload(bytes: ByteArray, newerThan: Long): Verified {
         require(bytes.size in 1..MAX_PAYLOAD_BYTES) { "Catalog payload is too large or empty" }
         val payload = utf8(bytes)
-        val root = JSONObject(payload)
+        val root = JSONObject(boundedJson(payload))
         requireKeys(root, setOf("schema_version", "revision", "source_name", "trackers"))
         require(integer(root, "schema_version") == 1L) { "Unsupported catalog schema" }
         val revision = integer(root, "revision")
@@ -90,6 +90,29 @@ internal object SignedTrackerCatalog {
     }
 
     internal fun keyId(key: PublicKey): String = TrackerCatalogData.sha256(key.encoded)
+
+    /** Byte bounds alone do not stop a tiny, deeply nested document overflowing a JSON parser. */
+    internal fun boundedJson(text: String): String {
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        for (character in text) {
+            if (quoted) {
+                if (escaped) escaped = false
+                else when (character) {
+                    '\\' -> escaped = true
+                    '"' -> quoted = false
+                }
+            } else when (character) {
+                '"' -> quoted = true
+                '{', '[' -> { depth++; require(depth <= 8) { "Catalog JSON nesting exceeds its limit" } }
+                '}', ']' -> { depth--; require(depth >= 0) { "Invalid catalog JSON nesting" } }
+                '\'' -> throw IllegalArgumentException("Catalog JSON must use standard string quoting")
+            }
+        }
+        require(!quoted && depth == 0) { "Incomplete catalog JSON" }
+        return text
+    }
 
     private fun decode(value: String, maxBytes: Int): ByteArray {
         require(value.length <= ((maxBytes + 2) / 3) * 4) { "Encoded catalog value is too large" }
@@ -184,7 +207,7 @@ internal data class TrackerCatalogArchive(val highestRevision: Long, val active:
         val EMPTY = TrackerCatalogArchive(0, null, null)
         fun decode(bytes: ByteArray): TrackerCatalogArchive {
             require(bytes.size in 1..MAX_ARCHIVE_BYTES) { "Saved catalog exceeds its limit" }
-            val root = JSONObject(bytes.toString(Charsets.UTF_8))
+            val root = JSONObject(SignedTrackerCatalog.boundedJson(bytes.toString(Charsets.UTF_8)))
             SignedTrackerCatalog.requireKeys(root, setOf("format", "highest_revision", "active", "previous"))
             require(root.get("format") == 1) { "Unsupported saved catalog format" }
             val revision = root.get("highest_revision")

@@ -11,6 +11,7 @@ object TrackerRegistry {
     @Volatile private var loaded: Loaded? = null
 
     fun trackersIfLoaded(): List<Tracker>? = loaded?.trackers
+    internal fun stampIfLoaded(): String? = loaded?.stamp
     fun trackers(context: Context): List<Tracker> = database(context).trackers
     fun stamp(context: Context): String = database(context).stamp
     internal fun index(context: Context): TrackerSignatureIndex = database(context).index
@@ -23,7 +24,7 @@ object TrackerRegistry {
     internal fun catalogChanged(context: Context) {
         synchronized(this) { loaded = null }
         TrackerRepository.invalidateCatalog()
-        TrackerRuntime.onForeground(context, force = true)
+        TrackerRuntime.onCatalogChanged(context)
     }
 
     private fun database(context: Context): Loaded {

@@ -6,13 +6,15 @@ import org.junit.Test
 
 class DiagnosticRedactorTest {
     @Test fun protectionAndRegistrationScopesRemainExplicitButFreeTextDoesNot() {
-        val input = """{"evidenceScope":"SAVED_STATE_WITH_CURRENT_BOOT_READBACK_MARKERS","scopeNames":["ALL_COVERED_NETWORKS","METERED_NETWORKS","private name"],"countUnits":"PACKAGE_OWNER_KEYS_UIDS_AND_CHAIN_RULES_ARE_DISTINCT","registrationPhase":"RETIREMENT_FAILED"}"""
+        val input = """{"evidenceScope":"SAVED_STATE_WITH_CURRENT_BOOT_READBACK_MARKERS","scopeNames":["ALL_COVERED_NETWORKS","METERED_NETWORKS","private name"],"countUnits":"PACKAGE_OWNER_KEYS_UIDS_AND_CHAIN_RULES_ARE_DISTINCT","registrationPhase":"RETIREMENT_FAILED","typedExclusions":["CAPABILITY_UNAVAILABLE","private exclusion"]}"""
         val output = JSONObject(DiagnosticRedactor("export").redactLine(input))
         assertEquals("SAVED_STATE_WITH_CURRENT_BOOT_READBACK_MARKERS", output.getString("evidenceScope"))
         assertEquals("METERED_NETWORKS", output.getJSONArray("scopeNames").getString(1))
         assertEquals("[text removed]", output.getJSONArray("scopeNames").getString(2))
         assertEquals("PACKAGE_OWNER_KEYS_UIDS_AND_CHAIN_RULES_ARE_DISTINCT", output.getString("countUnits"))
         assertEquals("RETIREMENT_FAILED", output.getString("registrationPhase"))
+        assertEquals("CAPABILITY_UNAVAILABLE", output.getJSONArray("typedExclusions").getString(0))
+        assertEquals("[text removed]", output.getJSONArray("typedExclusions").getString(1))
     }
 
     @Test fun watcherLifecycleAndManagerVersionRemainSeparateWithoutExposingPackageIdentity() {

@@ -129,3 +129,21 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.uiautomator)
 }
+
+// Keep runtime and instrumentation requirements separate. The BOM version alone
+// cannot establish an AAR's minimum Android version.
+tasks.register("writeDependencyQualificationInventory") {
+    group = "verification"
+    description = "Record resolved runtime and test artifacts for the API 23 compatibility audit"
+    doLast {
+        val report = layout.buildDirectory.file("reports/hail/dependency-inventory.tsv").get().asFile
+        report.parentFile.mkdirs()
+        val rows = listOf("releaseRuntimeClasspath", "debugAndroidTestRuntimeClasspath").flatMap { name ->
+            configurations.getByName(name).resolvedConfiguration.resolvedArtifacts.map { artifact ->
+                listOf(name, artifact.moduleVersion.id.toString(), artifact.type, artifact.file.absolutePath)
+                    .joinToString("\t")
+            }
+        }
+        report.writeText("configuration\tcoordinate\ttype\tpath\n" + rows.sorted().joinToString("\n") + "\n")
+    }
+}

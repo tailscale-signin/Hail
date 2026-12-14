@@ -429,7 +429,7 @@ object FreezeFirewall {
     private suspend fun eligibilityError(context: Context, key: String, aliases: Set<String>, frozen: Boolean): String? {
         val uid = if (frozen) PerUidFirewall.resolveUidChecked(context, key) else null
         if (frozen && uid != null && uid >= 0 && !AppIds.isImplicitlyBlockable(uid)) {
-            if (excludedUids.size >= 1024 && key !in excludedUids) excludedUids.keys.firstOrNull()?.let(excludedUids::remove)
+            if (excludedUids.size >= 1024 && !excludedUids.containsKey(key)) excludedUids.keys.firstOrNull()?.let(excludedUids::remove)
             excludedUids[key] = uid
         } else excludedUids.remove(key)
         return FreezeFirewallPolicy.eligibilityError(frozen, uid,

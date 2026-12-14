@@ -42,6 +42,8 @@ class DiagnosticRedactor(private val salt: String) {
             key == "evidenceScope" && value == "SAVED_STATE_WITH_CURRENT_BOOT_READBACK_MARKERS" -> value
             key == "scopeNames" && value in setOf("ALL_COVERED_NETWORKS", "METERED_NETWORKS") -> value
             key == "countUnits" && value == "PACKAGE_OWNER_KEYS_UIDS_AND_CHAIN_RULES_ARE_DISTINCT" -> value
+            key == "typedExclusions" && value in setOf("PROTECTED_UID", "CAPABILITY_UNAVAILABLE", "APP_NOT_INSTALLED",
+                "IDENTITY_UNAVAILABLE", "RULE_CONFLICT", "TRANSIENT_FAILURE", "CLEANUP_PENDING", "UNKNOWN") -> value
             packages.matches(value) || pseudonyms.matches(value) -> scrub(value)
             key.lowercase() in structuralFields && structuralValue.matches(value) -> scrub(value)
             key == "format" && value == "Hail decision log" -> value

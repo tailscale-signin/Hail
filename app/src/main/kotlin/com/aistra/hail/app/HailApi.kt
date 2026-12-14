@@ -15,6 +15,7 @@ object HailApi {
     const val EXTRA_CHANGED = "${BuildConfig.APPLICATION_ID}.changed_count"
     const val EXTRA_FAILED = "${BuildConfig.APPLICATION_ID}.failed_count"
     const val EXTRA_WORK_ID = "${BuildConfig.APPLICATION_ID}.work_id"
+    const val EXTRA_LAUNCH_OUTCOME = "${BuildConfig.APPLICATION_ID}.launch_outcome"
 
     /** @since 0.5.0 */
     const val ACTION_LAUNCH = "${BuildConfig.APPLICATION_ID}.action.LAUNCH"

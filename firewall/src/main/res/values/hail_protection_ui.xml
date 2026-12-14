@@ -5,6 +5,7 @@
     <string name="hail_protection_blocked">Blocked · rule verified</string>
     <string name="hail_protection_blocked_metered">Metered block · rule verified</string>
     <string name="hail_protection_temporary">Temporarily allowed by policy</string>
+    <string name="hail_protection_manual_paused">Manual rule paused</string>
     <string name="hail_protection_pending">Waiting for protection</string>
     <string name="hail_protection_release_pending">Removal pending</string>
     <string name="hail_protection_unsupported">Unsupported protection</string>

@@ -1,7 +1,6 @@
 package com.aistra.hail.firewall.ui
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.view.View
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -23,8 +22,11 @@ object ProtectionPresentation {
         ProtectionState.TEMPORARILY_ALLOWED, ProtectionState.NO_HAIL_RULE -> Tone.NEUTRAL
     }
 
-    fun stateLabel(context: Context, target: ProtectionTarget): String = context.getString(if (target.pendingRelease)
-        R.string.hail_protection_release_pending else when (target.state) {
+    fun stateLabel(context: Context, target: ProtectionTarget): String = context.getString(when {
+        target.pendingRelease -> R.string.hail_protection_release_pending
+        target.pauseRestorePending -> R.string.hail_protection_pause_restoring
+        target.manualPaused && !target.verified -> R.string.hail_protection_manual_paused
+        else -> when (target.state) {
         ProtectionState.VERIFIED_BLOCK -> if (target.networkScope == ProtectionNetworkScope.METERED_NETWORKS)
             R.string.hail_protection_blocked_metered else R.string.hail_protection_blocked
         ProtectionState.TEMPORARILY_ALLOWED -> R.string.hail_protection_temporary
@@ -32,7 +34,7 @@ object ProtectionPresentation {
         ProtectionState.UNSUPPORTED -> R.string.hail_protection_unsupported
         ProtectionState.UNVERIFIED -> R.string.hail_protection_unverified
         ProtectionState.NO_HAIL_RULE -> R.string.hail_protection_no_rule
-    })
+    } })
 
     fun summary(context: Context, snapshot: ProtectionSnapshot): String {
         val unresolved = (snapshot.pendingKeys + snapshot.unsupportedKeys).size

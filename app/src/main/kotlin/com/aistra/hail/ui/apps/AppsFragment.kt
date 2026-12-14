@@ -109,7 +109,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             onItemClickListener = this@AppsFragment
             onItemCheckedChangeListener = this@AppsFragment
             onTrackerClick = ::showPrivacyDetails
-            onProtectionClick = { row ->
+            if (android.os.Build.VERSION.SDK_INT >= 30) onProtectionClick = { row ->
                 ProtectionDetailsDialog.show(requireContext(), viewLifecycleOwner,
                     AppKey.of(HPackages.myUserId, row.info.packageName), row.label) {
                     PackageStatusDialog.show(childFragmentManager, row.info.packageName, source = "apps_status")

@@ -13,7 +13,6 @@ import com.aistra.hail.firewall.trackers.ui.trackerScroll
 import com.aistra.hail.firewall.trackers.ui.trackerText
 import com.aistra.hail.firewall.utils.ProtectionExclusion
 import com.aistra.hail.firewall.utils.ProtectionOwner
-import com.aistra.hail.firewall.utils.ProtectionSnapshot
 import com.aistra.hail.firewall.utils.ProtectionSnapshots
 import com.aistra.hail.firewall.utils.ProtectionState
 import com.aistra.hail.firewall.utils.ProtectionTarget
@@ -66,7 +65,7 @@ object ProtectionDetailsDialog {
                 !details.target.pendingRelease && details.snapshot.manualRequested &&
                 AppKey.userIdOf(key) == android.os.Process.myUid() / 100_000 &&
                 mode !in setOf(FirewallMode.WHITELIST, FirewallMode.FOCUS_TRACKER)
-            if (canPause || lease != null && !lease.identityChanged && !lease.policyChanged) {
+            if (lease == null && canPause || lease != null && !lease.identityChanged && !lease.policyChanged) {
                 column.addView(trackerText(context, context.getString(R.string.hail_protection_pause_help)))
                 column.addView(trackerButton(context, context.getString(if (lease != null)
                     R.string.hail_protection_resume else R.string.hail_protection_pause)) {
@@ -109,18 +108,25 @@ object ProtectionDetailsDialog {
     fun description(context: Context, details: ProtectionSnapshots.Details): String = buildList {
         add(ProtectionPresentation.stateLabel(context, details.target))
         add(reason(context, details.target))
-        val owners = details.target.owners.sortedBy { it.ordinal }.map { owner -> context.getString(when (owner) {
-            ProtectionOwner.MANUAL -> R.string.hail_protection_owner_manual
-            ProtectionOwner.AUTOMATIC -> R.string.hail_protection_owner_automatic
-            ProtectionOwner.LOCKDOWN -> R.string.hail_protection_owner_lockdown
-        }) }
+        val owners = ownerLabels(context, details.target)
         add(if (owners.isEmpty()) context.getString(R.string.hail_protection_no_owner)
             else context.getString(R.string.hail_protection_owners, owners.joinToString(", ")))
         details.uid?.let { add(context.getString(R.string.hail_protection_uid, it)) }
         if (details.siblings.isNotEmpty()) add(context.getString(R.string.hail_protection_shared,
-            details.siblings.keys.sorted().joinToString(", ")))
+            details.siblings.entries.sortedBy { it.key }.joinToString("\n") { (key, target) ->
+                val remaining = ownerLabels(context, target).joinToString(", ")
+                "$key: ${ProtectionPresentation.stateLabel(context, target)}" +
+                    if (remaining.isBlank()) "" else " ($remaining)"
+            }))
         if (details.target.state != ProtectionState.VERIFIED_BLOCK) add(context.getString(R.string.hail_protection_evidence))
     }.joinToString("\n\n")
+
+    private fun ownerLabels(context: Context, target: ProtectionTarget): List<String> =
+        target.owners.sortedBy { it.ordinal }.map { owner -> context.getString(when (owner) {
+            ProtectionOwner.MANUAL -> R.string.hail_protection_owner_manual
+            ProtectionOwner.AUTOMATIC -> R.string.hail_protection_owner_automatic
+            ProtectionOwner.LOCKDOWN -> R.string.hail_protection_owner_lockdown
+        }) }
 
     private fun reason(context: Context, target: ProtectionTarget): String = context.getString(when (target.exclusion) {
         ProtectionExclusion.PROTECTED_UID -> R.string.hail_protection_protected_uid
