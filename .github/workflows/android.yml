@@ -73,8 +73,16 @@ jobs:
       - name: Audit resolved runtime and instrumentation dependency requirements
         run: |
           python3 -m unittest discover -s scripts -p 'test_qualify_dependencies.py'
+          python3 .github/scripts/test-platform-results.py
           ./gradlew :app:writeDependencyQualificationInventory
-          python3 scripts/qualify-dependencies.py app/build/reports/hail/dependency-inventory.tsv --min-sdk 23 --output app/build/reports/hail/dependency-qualification.json
+          python3 scripts/qualify-dependencies.py app/build/reports/hail/dependency-inventory.tsv --min-sdk 23 --exception-policy scripts/dependency-sdk-exceptions.json --app-manifest app/src/main/AndroidManifest.xml --output app/build/reports/hail/dependency-qualification.json
+      - name: Preserve dependency requirements for the matching platform lanes
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Hail-dependency-qualification
+          path: app/build/reports/hail/dependency-qualification.json
+          if-no-files-found: ignore
       - name: Test and build the candidate once for every device gate
         run: ./gradlew :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :firewall:assembleDebugAndroidTest :app:assembleRelease
       - name: Verify merged APK manifests preserve the permission boundary
@@ -420,6 +428,10 @@ jobs:
         with:
           name: Hail-debug-androidTest
           path: .ci-apks/androidTest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Hail-dependency-qualification
+          path: .ci-dependencies
       - name: Enable emulator acceleration
         run: sudo chmod a+rw /dev/kvm
       - name: Test the exact candidate on this platform

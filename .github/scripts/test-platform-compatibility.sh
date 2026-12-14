@@ -30,31 +30,5 @@ status=0
 timeout 4m adb shell am instrument -w -r -e class "$classes" \
     com.aistra.hail.debug.test/androidx.test.runner.AndroidJUnitRunner \
     | tr -d '\r' | tee "$report/runner.txt" || status=$?
-python3 - "$report" "$actual_api" "$status" <<'PY'
-from pathlib import Path
-import json, sys
-root, api, process_status = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
-expected = {'shizukuListenersCanBeAddedAndRemovedOnSupportedAndroidVersions',
-            'mainActivityStartsAndOwnMetadataRemainsReadable', 'installedComponentsPreservePermissionBoundary'}
-if api >= 37:
-    expected.add('android17AuthorizedInventoryUsesActualRuntimeReturnType')
-records = {name: [] for name in expected}
-bundle, completions = {}, []
-for line in (root / 'runner.txt').read_text().splitlines():
-    if line.startswith('INSTRUMENTATION_STATUS: '):
-        key, sep, value = line.removeprefix('INSTRUMENTATION_STATUS: ').partition('=')
-        if sep: bundle[key] = value
-    elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
-        code = int(line.split(': ', 1)[1])
-        if code != 1 and bundle.get('test') in records:
-            records[bundle['test']].append(code)
-        bundle.clear()
-    elif line.startswith('INSTRUMENTATION_CODE: '):
-        completions.append(int(line.split(': ', 1)[1]))
-passed = process_status == 0 and completions == [-1] and all(codes == [0] for codes in records.values())
-(root / 'results.json').write_text(json.dumps({'api': api, 'passed': passed, 'cases': records,
-    'runnerCompletions': completions, 'apkChecksums': (root / 'candidate-apks.sha256').read_text(),
-    'firmware': (root / 'firmware.txt').read_text().strip(),
-    'scope': 'startup, listener library, manifest boundary; authorized inventory on API37 only'}, indent=2) + '\n')
-if not passed: raise SystemExit('Platform compatibility qualification failed or did not run completely')
-PY
+python3 .github/scripts/check-platform-results.py "$report" "$actual_api" "$status" \
+    .ci-dependencies/dependency-qualification.json

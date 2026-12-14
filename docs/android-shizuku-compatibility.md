@@ -58,6 +58,30 @@ Run the existing Android fixture lanes and a disposable real-device test before 
 5. Observer idle: confirm no periodic task polling/heartbeat; enforcing mode retains its existing stale-evidence fallback.
 6. Launch: distinguish dispatch, fresh focused observation, timeout and observer replacement. Split-screen/PiP/desktop visibility must never be inferred from a single focused task.
 
+## API 23 dependency exception and required runtime evidence
+
+The resolved AAR audit found that `dev.rikka.shizuku:api:13.1.5` declares minimum SDK 24. Hail's existing app manifest already names `rikka.shizuku.api` in `tools:overrideLibrary`, and both app and firewall modules retain `minSdk = 23`. The override allows manifest merging; it does not establish that every library path works on API 23. No dependency version or application minimum SDK is changed by this qualification policy.
+
+`scripts/dependency-sdk-exceptions.json` contains exactly one audited exception. `scripts/qualify-dependencies.py` requires its complete reviewed contract to match: coordinate `dev.rikka.shizuku:api:13.1.5`, AAR manifest package `rikka.shizuku.api`, library minimum SDK 24, app minimum SDK 23, and an explicit matching app manifest override. An added or changed exception, a changed resolved coordinate/version/package/minimum SDK, an unused exception, a missing override, or an incomplete runtime gate fails qualification. The existing `com.rosan.dhizuku.api` manifest override is not an audit exception and cannot authorize a higher runtime SDK.
+
+The report uses schema 2. An applied exception produces `CONDITIONAL_RUNTIME_GATE_REQUIRED`, never ordinary `PASS` or `COMPATIBLE_MIN_SDK`. Exit code zero permits candidate construction so that the required tests can execute. It does not permit release without the device gate. The report records the inspected AAR SHA-256, policy SHA-256, app manifest SHA-256, application minimum SDK, and `requiredRuntimeGates`. Instrumentation dependencies remain a distinct scope; their minimum SDK is not silently attributed to the production application.
+
+The exception requires API 23 job `verify_platform_api_23` to complete all three exact cases on the same candidate APKs:
+
+- `com.aistra.hail.utils.ShizukuCompatibilityTest#shizukuListenersCanBeAddedAndRemovedOnSupportedAndroidVersions`
+- `com.aistra.hail.utils.PlatformCompatibilityTest#mainActivityStartsAndOwnMetadataRemainsReadable`
+- `com.aistra.hail.utils.PlatformCompatibilityTest#installedComponentsPreservePermissionBoundary`
+
+The platform result checker must consume the dependency report and verify the required API and exact class/method completion records; a label, skipped case, missing case or successful process exit alone is insufficient. Platform evidence retains the dependency report SHA-256 alongside candidate APK checksums. API 23 and API 37 platform lanes remain mandatory release dependencies. A resolved metadata report by itself never clears these runtime requirements.
+
+Source review provides the following limited basis for testing this existing exception:
+
+- Both Android modules enable core library desugaring, with `desugar_jdk_libs` pinned at 2.1.5. `ShizukuConnection` installs library listeners during initialization and removes request listeners during cleanup, so these library calls are reachable on API 23. The dedicated instrumentation case executes add/remove and repeated removal against the actual packaged Shizuku library, without requiring an authorized service.
+- `HShizuku` gates `HiddenApiBypass` calls behind `HTarget.P` (API 28) and uses reflection on older platforms. Package query flags use `Int` below API 33; the batch component-setting path is API 33 gated. The public suspension mutation path returns before accessing suspension APIs below API 24. `HTarget` exposes SDK-checked predicates. These guards explain intended dispatch, but source inspection cannot establish hidden-service availability on a device.
+- The startup case opens `MainActivity` and reads Hail's own metadata; the manifest case checks the installed permission/service boundary. Neither case claims full privileged package inventory, freezer transactions, widget-host behavior, all OEM firmware support, or all Shizuku API paths on API 23.
+
+The Python audit tests use synthetic AARs to verify rejection and reporting behavior; they do not substitute for Android execution. The API 23 runtime gate must be recorded from CI for each candidate. A successful API 23 smoke gate establishes only the exercised paths; the broader device checks above retain their stated scope and limits.
+
 ## Primary references
 
 Reviewed against the published documentation available on 2026-12-13:
@@ -69,4 +93,3 @@ Reviewed against the published documentation available on 2026-12-13:
 - [Android 17 target behavior changes](https://developer.android.com/about/versions/17/behavior-changes-17) — widget bitmap memory enforcement.
 - [AppWidgetManager bitmap memory contract](https://developer.android.com/reference/android/appwidget/AppWidgetManager#updateAppWidget(int,android.widget.RemoteViews))
 - [Android 15 stopped-package behavior](https://developer.android.com/about/versions/15/behavior-changes-all)
-

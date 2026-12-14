@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "exceptions": [
+    {
+      "id": "shizuku-api-13.1.5-api23",
+      "coordinate": "dev.rikka.shizuku:api:13.1.5",
+      "manifestPackage": "rikka.shizuku.api",
+      "libraryMinSdk": 24,
+      "appMinSdk": 23,
+      "requiredRuntimeGate": {
+        "api": 23,
+        "job": "verify_platform_api_23",
+        "requiredCases": [
+          "com.aistra.hail.utils.ShizukuCompatibilityTest#shizukuListenersCanBeAddedAndRemovedOnSupportedAndroidVersions",
+          "com.aistra.hail.utils.PlatformCompatibilityTest#mainActivityStartsAndOwnMetadataRemainsReadable",
+          "com.aistra.hail.utils.PlatformCompatibilityTest#installedComponentsPreservePermissionBoundary"
+        ]
+      },
+      "evidence": "docs/android-shizuku-compatibility.md"
+    }
+  ]
+}
