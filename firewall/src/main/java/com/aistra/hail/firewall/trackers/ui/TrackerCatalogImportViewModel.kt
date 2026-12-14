@@ -17,7 +17,9 @@ internal class TrackerCatalogImportViewModel(application: Application) : Android
     private val task = TrackerCatalogImportTask(viewModelScope) { location ->
         withContext(Dispatchers.IO) {
             val bytes = requireNotNull(appContext.contentResolver.openInputStream(Uri.parse(location))).use {
-                it.readBytesBounded(SignedTrackerCatalog.MAX_ENVELOPE_BYTES)
+                requireNotNull(it.readBytesBounded(SignedTrackerCatalog.MAX_ENVELOPE_BYTES)) {
+                    "Selected catalog exceeds its size limit"
+                }
             }
             TrackerCatalogStore.install(appContext, bytes).also {
                 TrackerRegistry.catalogChanged(appContext)
