@@ -13,7 +13,7 @@ class TimedFirewallPauseStoreTest {
         prefs.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, setOf("com.example.app", "com.example.other"))
             .putInt(MainActivity.KEY_SELECTED_COUNT, 2).commit()
         TimedFirewallPauses.save(prefs, mapOf("com.example.app" to record()), setOf("com.example.other"))
-        assertEquals(setOf("com.example.other"), prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()))
+        assertEquals(setOf("com.example.other"), prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, mutableSetOf<String>()))
         assertEquals(1, prefs.getInt(MainActivity.KEY_SELECTED_COUNT, -1))
         assertEquals(record(), TimedFirewallPauses.records(prefs)["com.example.app"])
         assertTrue(prefs.committed.last().containsKey(TimedFirewallPauses.KEY_LEASES))
@@ -25,7 +25,7 @@ class TimedFirewallPauseStoreTest {
             .putInt(MainActivity.KEY_SELECTED_COUNT, 1).commit()
         prefs.failNextCommits = 1
         assertTrue(runCatching { TimedFirewallPauses.save(prefs, mapOf("com.example.app" to record()), emptySet()) }.isFailure)
-        assertEquals(setOf("com.example.app"), prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()))
+        assertEquals(setOf("com.example.app"), prefs.getStringSet(MainActivity.KEY_SELECTED_APPS, mutableSetOf<String>()))
         assertEquals(1, prefs.getInt(MainActivity.KEY_SELECTED_COUNT, -1))
         assertTrue(TimedFirewallPauses.records(prefs).isEmpty())
     }
