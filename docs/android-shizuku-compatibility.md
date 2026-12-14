@@ -93,3 +93,18 @@ Reviewed against the published documentation available on 2026-12-13:
 - [Android 17 target behavior changes](https://developer.android.com/about/versions/17/behavior-changes-17) — widget bitmap memory enforcement.
 - [AppWidgetManager bitmap memory contract](https://developer.android.com/reference/android/appwidget/AppWidgetManager#updateAppWidget(int,android.widget.RemoteViews))
 - [Android 15 stopped-package behavior](https://developer.android.com/about/versions/15/behavior-changes-all)
+
+## Published platform and emulator package selection
+
+The API 37 runtime lane uses the published `platforms;android-37.2` SDK and
+`system-images;android-37.2;google_apis_ps16k;x86_64` image. The exact image path
+was verified against Google's [system-image repository metadata](https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml),
+and Google's [Android 17 QPR2 setup guide](https://developer.android.com/about/versions/17/qpr2/get)
+identifies API 37.2 as the current QPR2 emulator image. Requesting
+`platforms;android-37` failed before any emulator or test started.
+
+The pinned [emulator runner implementation](https://github.com/ReactiveCircus/android-emulator-runner/blob/a421e43855164a8197daf9d8d40fe71c6996bb0d/src/sdk-installer.ts)
+passes platform and system-image version strings separately. The workflow therefore
+uses `37.2` for those package inputs and still verifies runtime `SDK_INT == 37`.
+API 23 keeps its own `23` platform/image and default target. The gate remains required;
+a package installation or emulator startup failure is never a test pass.

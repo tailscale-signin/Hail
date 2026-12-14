@@ -409,8 +409,15 @@ jobs:
         include:
           - api: 23
             arch: x86_64
+            platform: '23'
+            image: '23'
+            target: default
           - api: 37
             arch: x86_64
+            # SDK_INT remains 37; the published platform and system image use 37.2.
+            platform: '37.2'
+            image: '37.2'
+            target: google_apis_ps16k
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-java@v6.3.0
@@ -437,8 +444,9 @@ jobs:
       - name: Test the exact candidate on this platform
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: ${{ matrix.api }}
-          target: default
+          api-level: ${{ matrix.platform }}
+          system-image-api-level: ${{ matrix.image }}
+          target: ${{ matrix.target }}
           arch: ${{ matrix.arch }}
           disable-animations: true
           script: bash .github/scripts/test-platform-compatibility.sh ${{ matrix.api }}
