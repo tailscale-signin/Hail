@@ -150,6 +150,20 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                 }
             }
         }
+        if (RogDevice.isAsus) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    var previous: Triple<Boolean, Int?, Long>? = null
+                    ShizukuConnection.state.collect { connection ->
+                        val identity = Triple(connection.ready, connection.uid, connection.generation)
+                        if (identity != previous) {
+                            previous = identity
+                            if (_binding != null) updateCurrentList(refreshMetadata = false, origin = "rog_power_session")
+                        }
+                    }
+                }
+            }
+        }
         val actions = activity.homeActions
         observedActionCompletions = actions.state.value.completed
         viewLifecycleOwner.lifecycleScope.launch {
@@ -286,7 +300,9 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             val protection = if (Build.VERSION.SDK_INT >= 30) ProtectionSnapshots.capture(app) else null
             protection?.let { (parentFragment as? HomeFragment)?.renderProtection(it) }
             (parentFragment as? HomeFragment)?.refreshUndo()
-            val restrictedApps = RogPowerControls.restrictedApps()
+            val restrictedApps = RogPowerControls.restrictedApps(force = request.origins.any {
+                it == "resume" || it == "pull_refresh" || it == "rog_power_session"
+            })
             val rows = withContext(Dispatchers.Default) {
                 ordered.mapNotNull { row ->
                     ensureActive()
