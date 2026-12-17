@@ -244,6 +244,11 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                                     Text("Session history: ${history.size}/30 samples")
                                     OutlinedButton(onClick = { history = emptyList() }) { Text("Clear session history") }
                                 }
+                                RogConsoleCard {
+                                    OutlinedButton(onClick = {
+                                        com.aistra.hail.firewall.ui.HybridFirewallActivity.open(context)
+                                    }) { Text("ASUS firewall diagnostics") }
+                                }
                                 RogConsoleCard { RogDiscoveryPanel(context) }
                             }
                         }

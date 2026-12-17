@@ -77,6 +77,10 @@ class FirewallSettingsActivity : BaseActivity() {
         val toolbar = findViewById<MaterialToolbar>(R.id.hail_fw_toolbar)
         setupSettingsChrome(R.id.hail_fw_firewallSettingsRoot, toolbar)
 
+        findViewById<View>(R.id.hail_hybrid_settings).apply {
+            visibility = if (com.aistra.hail.firewall.firewall.AsusFirewallBackend.isAsus) View.VISIBLE else View.GONE
+            setOnClickListener { HybridFirewallActivity.open(this@FirewallSettingsActivity) }
+        }
         initializeViews()
         loadSettings()
         setupListeners()

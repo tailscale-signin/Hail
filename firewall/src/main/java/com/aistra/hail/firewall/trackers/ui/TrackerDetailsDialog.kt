@@ -82,6 +82,13 @@ object TrackerDetailsDialog {
                     .setData(Uri.fromParts("package", packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }.apply { visibility = if (onOpenSettings != null || userId == android.os.Process.myUid() / 100000) View.VISIBLE else View.GONE })
+        if (onOpenSettings != null && com.aistra.hail.firewall.firewall.AsusFirewallBackend.isAsus &&
+            userId == android.os.Process.myUid() / 100000) {
+            column.addView(trackerButton(context, context.getString(R.string.hail_hybrid_app)) {
+                dialog.dismiss()
+                com.aistra.hail.firewall.ui.HybridFirewallActivity.open(context)
+            })
+        }
         fun render(result: ScanResult?) {
             details.removeAllViews()
             summary.text = if (result == null) context.getString(if (explicitScanPending)

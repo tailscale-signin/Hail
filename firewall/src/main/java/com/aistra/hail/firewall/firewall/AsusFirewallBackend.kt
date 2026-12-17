@@ -1,0 +1,107 @@
+package com.aistra.hail.firewall.firewall
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+
+/**
+ * Discovers user-accessible Mobile Manager screens. A package, permission declaration,
+ * or shell/root grant is never evidence of a supported OEM mutation protocol.
+ */
+object AsusFirewallBackend {
+    const val PACKAGE = "com.asus.mobilemanager"
+    const val PERMISSION = "com.asus.mobilemanager.permission.MANAGE_MGR_FIREWALL"
+
+    val isAsus: Boolean get() = Build.MANUFACTURER.trim().equals("asus", ignoreCase = true)
+
+    data class Screen(val component: ComponentName, val requiresPermission: String?)
+    data class Capability(
+        val installed: Boolean,
+        val version: String?,
+        val permissionProtection: String?,
+        val permissionGranted: Boolean,
+        val screens: List<Screen>,
+        val launcher: Intent?
+    ) {
+        // No vendor protocol has been qualified for any firmware yet.
+        val nativeWritesVerified: Boolean get() = false
+    }
+
+    /** Only exported, enabled activities that this app can start are eligible. */
+    fun accessible(exported: Boolean, enabled: Boolean, appEnabled: Boolean, permission: String?,
+        permissionGranted: (String) -> Boolean): Boolean =
+        exported && enabled && appEnabled && (permission == null || permissionGranted(permission))
+
+    fun screenPriority(name: String): Int {
+        val simple = name.substringAfterLast('.').lowercase()
+        return when {
+            "firewall" in simple -> 0
+            "datausage" in simple || "data_usage" in simple -> 1
+            "network" in simple -> 2
+            else -> 3
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun scan(context: Context): Capability {
+        if (!isAsus) return Capability(false, null, null, false, emptyList(), null)
+        val pm = context.packageManager
+        fun granted(permission: String) = pm.checkPermission(permission, context.packageName) == PackageManager.PERMISSION_GRANTED
+        val protection = try {
+            val info = pm.getPermissionInfo(PERMISSION, 0)
+            when (info.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) {
+                PermissionInfo.PROTECTION_NORMAL -> "normal"
+                PermissionInfo.PROTECTION_DANGEROUS -> "dangerous"
+                PermissionInfo.PROTECTION_SIGNATURE -> "signature"
+                else -> "other"
+            }
+        } catch (_: PackageManager.NameNotFoundException) { null }
+        val info = try {
+            pm.getPackageInfo(PACKAGE, PackageManager.GET_ACTIVITIES)
+        } catch (_: PackageManager.NameNotFoundException) {
+            return Capability(false, null, protection, granted(PERMISSION), emptyList(), null)
+        }
+        val screens = info.activities.orEmpty().filter { activity ->
+            accessible(activity.exported, activity.enabled, activity.applicationInfo.enabled,
+                activity.permission, ::granted) && screenPriority(activity.name) < 3
+        }.sortedWith(compareBy({ screenPriority(it.name) }, { it.name }))
+            .map { Screen(ComponentName(PACKAGE, it.name), it.permission) }
+        val launcher = pm.getLaunchIntentForPackage(PACKAGE)
+        return Capability(true, info.versionName, protection, granted(PERMISSION), screens, launcher)
+    }
+
+    /** Recheck the component when opening, since an OEM update may have replaced it. */
+    fun open(context: Context): Boolean {
+        val capability = scan(context)
+        val intent = capability.screens.firstOrNull()?.let { Intent().setComponent(it.component) }
+            ?: capability.launcher ?: return false
+        return try {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: RuntimeException) { false }
+    }
+
+    data class NetworkObservation(val transports: Set<String>, val ipv4: Boolean, val ipv6: Boolean)
+    fun network(context: Context): NetworkObservation {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+            ?: return NetworkObservation(emptySet(), false, false)
+        return try {
+            val active = cm.activeNetwork
+            val caps = active?.let { cm.getNetworkCapabilities(it) }
+            val transports = buildSet {
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) add("Wi-Fi")
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) add("Cellular")
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) add("VPN")
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) add("Ethernet")
+            }
+            val addresses = active?.let { cm.getLinkProperties(it) }?.linkAddresses.orEmpty()
+            NetworkObservation(transports, addresses.any { it.address is java.net.Inet4Address },
+                addresses.any { it.address is java.net.Inet6Address })
+        } catch (_: SecurityException) { NetworkObservation(emptySet(), false, false) }
+    }
+}
