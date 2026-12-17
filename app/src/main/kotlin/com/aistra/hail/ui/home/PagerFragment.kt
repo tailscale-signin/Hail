@@ -517,11 +517,24 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         val canWrite = RogPowerControls.available && row.application?.let { RogPowerControls.eligible(requireContext(), it) } == true
         val native = "Open native app battery settings"
         val restriction = if (row.batteryRestricted) "Remove Android battery restriction" else "Add Android battery restriction"
-        val options = if (canWrite) arrayOf(native, restriction) else arrayOf(native)
+        val evidence = "Copy current app battery diagnostics"
+        val options = listOf(native) + (if (RogPowerControls.available) listOf(evidence) else emptyList()) +
+            (if (canWrite) listOf(restriction) else emptyList())
         PrivateDialogBuilder(activity).setTitle("Battery controls · ${row.label}")
-            .setItems(options) { _, which ->
-                if (which == 0) {
+            .setItems(options.toTypedArray()) { _, which ->
+                if (options[which] == native) {
                     HUI.startActivity(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, HPackages.packageUri(pkg))
+                } else if (options[which] == evidence) {
+                    val appContext = requireContext().applicationContext
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        try {
+                            val report = withContext(Dispatchers.IO) { RogPowerControls.appPowerEvidence(pkg) }
+                            appContext.getSystemService(android.content.ClipboardManager::class.java)
+                                ?.setPrimaryClip(android.content.ClipData.newPlainText("App battery evidence", report))
+                            _binding?.root?.showActionFeedback("App battery evidence copied; compare before and after native ASUS policy changes")
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Exception) { _binding?.root?.showActionFeedback(error.message ?: "App evidence unavailable") }
+                    }
                 } else {
                     val enable = !row.batteryRestricted
                     PrivateDialogBuilder(activity).setTitle(restriction)
@@ -540,7 +553,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                                 catch (error: Exception) {
                                     _binding?.root?.showActionFeedback(error.message ?: "Battery restriction could not be verified")
                                 } finally {
-                                    if (_binding != null) updateCurrentList(refreshMetadata = false, origin = "app_power")
+                                    if (_binding != null) {
+                                        RogPowerControls.restrictedApps(force = true)
+                                        updateCurrentList(refreshMetadata = false, origin = "app_power")
+                                    }
                                 }
                             }
                         }.setNegativeButton(android.R.string.cancel, null).show()
