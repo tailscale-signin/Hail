@@ -22,6 +22,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?) {
     var captured by remember(connection.generation, connection.uid) {
         mutableStateOf<Map<String, Map<String, String>>>(emptyMap())
     }
+    var tileEvidence by remember(connection.generation, connection.uid) { mutableStateOf("") }
     var observedSaver by remember(powerSaver) { mutableStateOf(powerSaver) }
     fun task(block: suspend () -> Unit) {
         if (busy) return
@@ -46,7 +47,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?) {
     Button(onClick = { openModes() }) { Text("Open ASUS system modes") }
     Text("ASUS mode discovery", style = MaterialTheme.typography.titleMedium)
     Text("Select each mode in ASUS settings, return here, and capture it. No unknown OEM settings are written.")
-    listOf("Dynamic", "X Mode", "Ultra Durable").forEach { mode ->
+    listOf("Dynamic", "X Mode", "Ultra Durable", "Advanced / other").forEach { mode ->
         OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
             onClick = { task {
                 val snapshot = RogPowerControls.nativeModeSnapshot()
@@ -64,17 +65,20 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?) {
                 style = MaterialTheme.typography.bodySmall)
         }
     }
-    if (captured.isNotEmpty()) {
+    OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
+        onClick = { task { tileEvidence = RogPowerControls.nativeTileEvidence() } }) { Text("Discover native power-mode Quick Settings tiles") }
+    if (tileEvidence.isNotEmpty()) Text(tileEvidence, style = MaterialTheme.typography.bodySmall)
+    if (captured.isNotEmpty() || tileEvidence.isNotEmpty()) {
         TextButton(onClick = {
             val report = "ASUS power modes · ${android.os.Build.FINGERPRINT}\n" +
                 captured.entries.joinToString("\n") { (mode, values) ->
                     "$mode:\n" + values.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}=${it.value}" }
-                }
+                } + "\n" + tileEvidence
             context.getSystemService(android.content.ClipboardManager::class.java)
                 ?.setPrimaryClip(android.content.ClipData.newPlainText("ASUS power modes", report))
             result = "Power mode discovery copied"
         }) { Text("Copy power-mode evidence") }
-        TextButton(onClick = { captured = emptyMap() }) { Text("Clear captures") }
+        TextButton(onClick = { captured = emptyMap(); tileEvidence = "" }) { Text("Clear captures") }
     }
     HorizontalDivider()
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
