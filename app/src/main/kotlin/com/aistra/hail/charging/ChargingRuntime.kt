@@ -224,6 +224,14 @@ internal object ChargingRuntime {
                 }
                 1 -> {
                     check(first != null && qualificationIdentity == id) { "Capture normal charging again" }
+                    if (systemWide && AsusGlobalModeProfile.supports(id.fingerprint) &&
+                        !ChargingQualification.hasTransition(requireNotNull(first), observation, true)) {
+                        val report = firstEvidence + "\nON ATTEMPT REJECTED: " + observation.summary() + captureNote +
+                            "\nNo allowlisted mode changed. OFF retained. Retry ON using delayed capture while native bypass is selected."
+                        store.saveQualificationReport(report)
+                        qualificationMutable.value = QualificationProgress(1, id, report, systemWide)
+                        return@withLock "Bypass transition not observed; OFF retained. Use delayed ON capture in ASUS settings."
+                    }
                     second = observation; secondModes = modes
                     secondEvidence = "ON: " + observation.summary() + captureNote
                     store.saveQualificationReport(firstEvidence + "\n" + secondEvidence)
@@ -249,8 +257,19 @@ internal object ChargingRuntime {
                         qualificationMutable.value = QualificationProgress(evidence = report, systemWide = false)
                         return@withLock "Game Genie comparison saved; no global charging authorization granted"
                     }
-                    val endpoint = endpoints.firstOrNull { it.experimental } ?: endpoints.firstOrNull() ?: error(
-                        "No readable/write-eligible allowlisted candidate followed OFF/ON/OFF; review capture evidence")
+                    val endpoint = endpoints.firstOrNull { it.experimental } ?: endpoints.firstOrNull()
+                    if (endpoint == null) {
+                        val retryOn = AsusGlobalModeProfile.supports(id.fingerprint) &&
+                            !ChargingQualification.hasTransition(requireNotNull(first), requireNotNull(second), true)
+                        val hint = if (retryOn) {
+                            second = null; secondModes = emptyMap(); secondEvidence = ""
+                            "OFF retained; retry ON using delayed capture in native settings."
+                        } else "No reversible candidate yet. Retry restored OFF or restart if native labels were incorrect."
+                        val report = evidence + "\n" + hint
+                        store.saveQualificationReport(report)
+                        qualificationMutable.value = QualificationProgress(if (retryOn) 1 else 2, id, report, systemWide)
+                        return@withLock hint
+                    }
                     store.qualify(ChargingGrant(endpoint, id.fingerprint, id.uid))
                     first = null; second = null; qualificationIdentity = null
                     firstModes = emptyMap(); secondModes = emptyMap()

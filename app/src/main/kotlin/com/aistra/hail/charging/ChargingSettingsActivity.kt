@@ -221,9 +221,9 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 OutlinedButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending() &&
                     connection.ready && AsusChargingBackend.supportedDevice,
                     onClick = { ChargingRuntime.scheduleCapture(context, step, systemWide) }) {
-                    Text(if (systemWide) "Capture in system settings after 20 seconds" else "Capture in game after 20 seconds")
+                    Text("Delayed " + listOf("OFF", "ON", "restored OFF")[step] + " capture (20 seconds)")
                 }
-                Text("If native bypass resets when you return to Hail, use delayed capture. Switch to the selected native control, set the indicated mode and remain there until capture completes. Keep the display on; Android may suspend or kill a background process.")
+                Text("If native bypass resets when you return to Hail, use delayed capture. Switch to the selected native control, set the indicated mode and remain there until capture completes. Keep the display on; Android may suspend or kill a background process. On AI2501 firmware .96 an unchanged ON capture is rejected immediately, retaining the OFF baseline. A successful ON still requires restored OFF and supervised testing.")
                 if (delayed.message.isNotEmpty()) Text(delayed.message)
                 if (delayed.running) TextButton(onClick = { ChargingRuntime.cancelCapture() }) { Text("Cancel delayed capture") }
                 TextButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending(), onClick = { task { ChargingRuntime.resetQualification(context); message = "Qualification restarted" } }) { Text("Restart qualification") }

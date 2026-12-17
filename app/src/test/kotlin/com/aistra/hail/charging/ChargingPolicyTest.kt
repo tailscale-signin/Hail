@@ -67,6 +67,16 @@ class ChargingPolicyTest {
             ChargingDifferential.reversibleChanges(off, on, restored))
         assertTrue(ChargingDifferential.reversibleChanges(off, emptyMap(), restored).isEmpty())
     }
+    @Test fun provisionalOnMustActuallyChangeAnEligibleSelector() {
+        val off = ChargingObservation(null, false, 1, globalMode = 0)
+        val on = off.copy(globalMode = 1, rawGlobalMode = "1")
+        assertTrue(!ChargingQualification.hasTransition(off, off, true))
+        assertTrue(ChargingQualification.hasTransition(off, on, true))
+        assertTrue(!ChargingQualification.hasTransition(off, on, false))
+        assertTrue(!ChargingQualification.hasTransition(off, off.copy(globalMode = null), true))
+        assertTrue(ChargingQualification.hasTransition(on, off, true))
+        assertTrue(ChargingQualification.candidates(off, on, on, true).isEmpty())
+    }
     @Test fun exactAsusProfileAndBothNativePolarities() {
         val normal = ChargingObservation(null, false, 1, globalMode = 1, nodeListed = true)
         val bypass = normal.copy(globalMode = 0, rawGlobalMode = "0")

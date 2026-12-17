@@ -64,6 +64,10 @@ internal data class ChargingObservation(val sysfs: Int?, val writable: Boolean, 
     }
 }
 internal object ChargingQualification {
+    /** A pair is provisional only; the third capture is still required for authorization. */
+    fun hasTransition(normal: ChargingObservation, bypass: ChargingObservation, allowAsusGlobal: Boolean): Boolean =
+        candidates(normal, bypass, normal, allowAsusGlobal).isNotEmpty()
+
     /** Three observations made after explicit native UI transitions. No discovery writes. */
     fun candidates(normal: ChargingObservation, bypass: ChargingObservation,
                    restored: ChargingObservation, allowAsusGlobal: Boolean = false): List<ChargingEndpoint> =
