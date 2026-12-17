@@ -44,6 +44,21 @@ class ChargingPolicyTest {
         assertTrue(ChargingQualification.candidates(normal, bypass, bypass).isEmpty())
         assertTrue(ChargingQualification.candidates(ChargingObservation(null, false, null), bypass, normal).isEmpty())
     }
+    @Test fun initialRangeIsOptInAndRespectsFloorAndSafety() {
+        fun initial(level: Int, healthy: Boolean = true, wired: Boolean = true) =
+            ChargingPolicy.decide(true, wired, level, range, ChargingMode.RANGE, false, false, healthy, true)
+        assertEquals(ChargingAction.ENABLE, initial(52))
+        assertEquals(ChargingAction.HOLD, initial(40))
+        assertEquals(ChargingAction.HOLD, initial(52, healthy = false))
+        assertEquals(ChargingAction.HOLD, initial(52, wired = false))
+        assertEquals(ChargingAction.HOLD, decide(52))
+    }
+    @Test fun diagnosticsDistinguishReadOnlyAndUnknown() {
+        assertTrue(ChargingObservation(0, false, null).summary().contains("read-only"))
+        assertTrue(ChargingObservation(null, false, null, true, false).summary().contains("read denied"))
+        assertTrue(ChargingObservation(null, false, null, false, false, null, "null").summary().contains("absent"))
+        assertTrue(ChargingObservation(null, false, null, true, true, "2", "unexpected").summary().contains("unsupported value"))
+    }
     @Test(expected = IllegalArgumentException::class)
     fun invalidRange() { ChargingRange(60, 60) }
 }
