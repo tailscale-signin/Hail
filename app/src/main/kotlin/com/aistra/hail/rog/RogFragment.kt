@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.BatteryManager
+import android.content.IntentFilter
 import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
@@ -67,7 +67,10 @@ private data class RogSample(
     val powerSaver: Boolean?,
     val cpu: String,
     val gpu: String,
-    val refresh: Float?
+    val refresh: Float?,
+    val supportedRates: List<Float>,
+    val voltageMv: Int?,
+    val remainingMah: Int?
 )
 
 private fun frequency(path: String): Long? = runCatching {
@@ -80,7 +83,13 @@ private fun displayRefresh(context: Context): Float? = runCatching {
     manager?.defaultDisplay?.refreshRate
 }.getOrNull()
 
-private fun sample(context: Context, refresh: Float?): RogSample {
+@Suppress("DEPRECATION")
+private fun supportedRefreshRates(context: Context): List<Float> = runCatching {
+    context.getSystemService(WindowManager::class.java)?.defaultDisplay?.supportedModes
+        ?.map { it.refreshRate }?.distinct()?.sorted().orEmpty()
+}.getOrDefault(emptyList())
+
+private fun sample(context: Context, refresh: Float?, rates: List<Float>): RogSample {
     val power = context.getSystemService(PowerManager::class.java)
     val thermal = if (Build.VERSION.SDK_INT >= 29) when (power?.currentThermalStatus) {
         PowerManager.THERMAL_STATUS_NONE -> "Normal"
@@ -97,11 +106,15 @@ private fun sample(context: Context, refresh: Float?): RogSample {
     }
     val gpu = frequency("/sys/class/kgsl/kgsl-3d0/gpuclk")
         ?: frequency("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq")
+    val voltage = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        ?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }
+    val remaining = context.getSystemService(BatteryManager::class.java)
+        ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)?.takeIf { it > 0 }?.div(1000)
     return RogSample(
         BatteryReading.read(context), thermal, power?.isPowerSaveMode,
         if (cores.isEmpty()) "Not readable" else cores.joinToString(" · ") { (core, khz) -> "CPU$core: ${khz / 1000} MHz" },
         gpu?.let { "${it / 1_000_000} MHz" } ?: "Not readable",
-        refresh
+        refresh, rates, voltage, remaining
     )
 }
 
@@ -116,7 +129,8 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, navigate: (Int) -
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 val rate = displayRefresh(context)
-                val next = withContext(Dispatchers.IO) { sample(context.applicationContext, rate) }
+                val rates = supportedRefreshRates(context)
+                val next = withContext(Dispatchers.IO) { sample(context.applicationContext, rate, rates) }
                 latest = next
                 history = (history + next.battery).takeLast(30)
                 delay(10_000)
@@ -135,14 +149,13 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, navigate: (Int) -
     }
     ChargingScreen(context, latest?.battery ?: initial) {
         val s = latest
-        Text("ASUS ROG", color = if (MaterialTheme.colorScheme.background.luminanceCompat() < .5f)
-            Color(0xffff5252) else Color(0xffb00020), style = MaterialTheme.typography.headlineMedium)
         Text("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}")
         Text("Hardware controls depend on firmware, model and permissions. Unverified controls are never written.")
         Text("Live hardware diagnostics", style = MaterialTheme.typography.titleLarge)
         Text("Thermal state: ${s?.thermal ?: "Reading…"}")
         Text("Power saver: ${s?.powerSaver?.let { if (it) "On" else "Off" } ?: "Unknown"}")
         Text("Display: ${s?.refresh?.let { String.format(Locale.US, "%.1f Hz", it) } ?: "Unknown"}")
+        if (s?.supportedRates?.isNotEmpty() == true) Text("Supported display modes: " + s.supportedRates.joinToString { String.format(Locale.US, "%.1f Hz", it) })
         Text("CPU: ${s?.cpu ?: "Reading…"}")
         Text("GPU: ${s?.gpu ?: "Reading…"}")
         Text("Shizuku: ${connection.status.name}")
@@ -158,6 +171,8 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, navigate: (Int) -
         }
         Text("Battery status: $chargingStatus · ${battery.percent ?: "?"}%")
         Text("Battery current: ${battery.currentMa ?: "?"} mA (not charger input power)")
+        Text("Battery voltage: ${s?.voltageMv ?: "?"} mV")
+        Text("Remaining charge: ${s?.remainingMah ?: "?"} mAh (not rated capacity)")
         Text("Temperature: ${battery.temperature ?: "?"} °C")
         Text("Session history: ${history.size}/30 samples, every 10 seconds while visible")
         if (temperatures.isNotEmpty()) Text("Temperature range: ${temperatures.minOrNull()}–${temperatures.maxOrNull()} °C")
@@ -178,8 +193,8 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, navigate: (Int) -
         OutlinedButton(onClick = { native("com.asus.gamecenter", "com.asus.armourycrate") }) { Text("AirTrigger, lighting & cooler settings") }
         OutlinedButton(onClick = { native("com.asus.mobilemanager") }) { Text("Open ASUS Mobile Manager") }
         if (status.isNotEmpty()) Text(status)
+        HorizontalDivider()
+        RogDiscoveryPanel(context)
     }
 }
 
-private fun Color.luminanceCompat(): Float =
-    .2126f * red + .7152f * green + .0722f * blue

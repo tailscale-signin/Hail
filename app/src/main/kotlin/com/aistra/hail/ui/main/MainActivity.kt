@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         readFirewallDestination(intent)
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) openPendingRog()
     }
 
     private fun readFirewallDestination(intent: Intent?) {

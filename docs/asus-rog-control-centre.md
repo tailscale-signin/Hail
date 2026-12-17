@@ -17,3 +17,9 @@ The navigation destination is inserted only for ASUS manufacturer builds. The re
 4. Verify qualification on actual AI2501 firmware with native OFF/ON/OFF and readback, then enable range, unplug, and disable; ensure restoration and external override detection.
 5. Verify missing package, unreadable sysfs, Shizuku revocation, and older Android APIs remain safe and report unavailable; no unsafe hardware write occurs.
 6. With biometric login active, open Quick Settings tile/charging notification and confirm authentication before tab content.
+
+## Read-only interface discovery
+
+From ASUS ROG, capture the original state, change one native setting manually, capture again, restore the native setting and capture a third time. The scanner reads only fixed numeric settings and fixed sysfs paths. It rejects incomplete results, duplicate values and changed connection identities. It does not enumerate unrelated settings or grant write privileges. Candidate correlations are exportable locally for review. Missing values do not mean the hardware is absent. Dynamic GPU clock telemetry is never treated as a control candidate.
+
+Live diagnostics also display supported refresh modes, battery voltage and reported remaining charge where available. Charging policy is at the top of the ASUS screen; editable thresholds survive view recreation.

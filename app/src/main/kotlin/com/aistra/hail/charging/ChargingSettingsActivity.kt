@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.aistra.hail.utils.ShizukuConnection
@@ -42,12 +43,12 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         val store = remember(context) { ChargingStore(context) }
         var config by remember { mutableStateOf(store.config()) }
         var grant by remember { mutableStateOf(store.grant()) }
-        var lower by remember { mutableIntStateOf(config.range.lower) }
-        var upper by remember { mutableIntStateOf(config.range.upper) }
-        var always by remember { mutableStateOf(config.mode == ChargingMode.ALWAYS) }
-        var boot by remember { mutableStateOf(config.boot) }
+        var lower by rememberSaveable { mutableIntStateOf(config.range.lower) }
+        var upper by rememberSaveable { mutableIntStateOf(config.range.upper) }
+        var always by rememberSaveable { mutableStateOf(config.mode == ChargingMode.ALWAYS) }
+        var boot by rememberSaveable { mutableStateOf(config.boot) }
         var busy by remember { mutableStateOf(false) }
-        var step by remember { mutableIntStateOf(0) }
+        var step by rememberSaveable { mutableIntStateOf(0) }
         var message by remember { mutableStateOf("") }
         val snapshot by ChargingRuntime.state.collectAsState()
         val connection by ShizukuConnection.state.collectAsState()
@@ -55,6 +56,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         val qualified = grant?.let { it.fingerprint == Build.FINGERPRINT && it.uid == connection.uid } == true &&
             connection.ready && AsusChargingBackend.supportedDevice
         LaunchedEffect(snapshot) { config = store.config(); grant = store.grant() }
+        LaunchedEffect(connection.generation, connection.uid, connection.ready) { if (!connection.ready) step = 0 }
         fun task(block: suspend () -> Unit) {
             if (busy) return
             busy = true
@@ -78,9 +80,8 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                dashboard()
-                HorizontalDivider()
-                Text("Battery protection", style = MaterialTheme.typography.headlineMedium)
+                Text("ASUS ROG", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.headlineMedium)
+                Text("Battery protection", style = MaterialTheme.typography.titleLarge)
                 Text("Smart bypass charging", style = MaterialTheme.typography.titleLarge)
                 Text("Use a qualified ASUS native charging request. This is not a guarantee of electrical bypass.")
                 Text(if (AsusChargingBackend.supportedDevice) "ASUS AI2501 detected" else "Unsupported device or Android user — read-only")
@@ -147,6 +148,8 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                     requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
                     message = "Local diagnostics copied"
                 }) { Text("Copy charging diagnostics") }
+                HorizontalDivider()
+                dashboard()
             }
         }
 }
