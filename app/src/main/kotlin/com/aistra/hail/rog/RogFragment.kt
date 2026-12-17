@@ -195,6 +195,8 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, navigate: (Int) -
         if (status.isNotEmpty()) Text(status)
         HorizontalDivider()
         RogDiscoveryPanel(context)
+        HorizontalDivider()
+        com.aistra.hail.rog.anime.AnimeStudio(context, owner)
     }
 }
 

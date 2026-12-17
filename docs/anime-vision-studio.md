@@ -1,0 +1,23 @@
+# AniMe Vision Studio
+
+Available only from the existing ASUS ROG tab on ASUS manufacturer builds. The 27×25 logical preview is artwork, not the actual LED layout. ASUS's importer determines physical pixel mapping, brightness, timing and supported colors.
+
+## Working creator
+- Nine deterministic, seamless procedural effects; adjustable 10/20/25/50 FPS source GIF, 1–4 cycles and grayscale brightness.
+- 266×247 GIF89a, two-second infinite loop, 16 grayscale values. Built-in bounded literal LZW writer; output under conservative 10 MB budget.
+- User-selected Storage Access Framework document; no storage permissions. Import manually through native AniMe Vision. No automatic transfer claim.
+- Preview runs while resumed and expanded, pauses during export, throttles under moderate thermal/power saver if adaptive, always pauses at severe thermal state.
+- No background renderer or hardware writes.
+
+## Shizuku hardware discovery
+Five fixed, read-only probes enumerate candidate Binder services, HALs, LED/ASUS nodes and system packages. Existing bounded Shizuku client provides timeouts, output limits and connection fencing. The report can be copied locally. Missing output is not proof of absent hardware.
+
+## Qualification boundary
+The physical AniMe Vision protocol is not verified for AI2501. No persistent privileged playback service is launched until a real driver is qualified. Candidate names do not establish permission or a usable interface. Do not guess binder transaction numbers, disable SELinux, modify firmware, or write undocumented sysfs nodes. Future direct-driver work needs firmware-specific mapping, frame delivery/brightness protocol, exclusive ownership, rate limits, thermal policy, disconnect recovery and restoration of the original native display state. GIF import remains the fallback.
+
+## Device acceptance
+1. Confirm only ASUS phones expose the tab and that the six destinations render correctly in portrait and landscape.
+2. Preview each effect, background the app, expand/collapse the section, enable power saver and verify preview stops/throttles.
+3. Export every FPS preset, verify native import on AI2501, record actual playback speed, mapping and import size constraints.
+4. Authorize shell Shizuku, scan, review output; revoke authorization or restart Shizuku during scan and verify stale results are rejected.
+5. Verify native display behavior remains unchanged by the scan and preview.

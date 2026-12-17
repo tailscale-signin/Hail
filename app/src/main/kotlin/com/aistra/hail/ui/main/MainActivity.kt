@@ -156,7 +156,6 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
                 navigation.menu.add(Menu.NONE, R.id.nav_asus_rog, Menu.NONE, title)
                     .setIcon(R.drawable.ic_rog_control)
                     .isCheckable = true
-                navigation.labelMaxLines = 2
             }
             bottomNav?.isItemHorizontalTranslationEnabled = false
         }
