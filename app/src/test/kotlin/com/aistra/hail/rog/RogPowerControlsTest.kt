@@ -21,6 +21,7 @@ class RogPowerControlsTest {
         assertEquals("default", RogPowerControls.parseMode("No operations."))
         assertNull(RogPowerControls.parseMode("RUN_ANY_IN_BACKGROUND: ignore\nUid mode: RUN_ANY_IN_BACKGROUND: allow"))
         assertNull(RogPowerControls.parseMode("Error: permission denied"))
+        assertNull(RogPowerControls.parseMode("RUN_ANY_IN_BACKGROUND: ignore\nError: permission denied"))
     }
 
     @Test fun packageNamesAreValidated() {
