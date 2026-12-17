@@ -50,6 +50,34 @@ internal object ChargingRuntime {
     private var second: ChargingObservation? = null
     private var qualificationIdentity: AsusChargingBackend.Identity? = null
     private var lastMessage = ""
+    private val recentCurrent = ArrayDeque<Pair<Long, Int>>()
+
+    private fun currentEvidence(battery: BatteryReading, owns: Boolean): String {
+        if (!owns || !battery.wired || !battery.healthy) {
+            recentCurrent.clear()
+            return "no active Hail request"
+        }
+        val now = SystemClock.elapsedRealtime()
+        while (recentCurrent.isNotEmpty() && now - recentCurrent.first().first > 180_000)
+            recentCurrent.removeFirst()
+        val current = battery.currentMa
+        if (current == null) {
+            recentCurrent.clear()
+            return "battery current unavailable"
+        }
+        if (recentCurrent.isEmpty() || now - recentCurrent.last().first >= 10_000) {
+            recentCurrent.addLast(now to current)
+            if (recentCurrent.size > 6) recentCurrent.removeFirst()
+        }
+        val values = recentCurrent.map { it.second }
+        return when {
+            values.size < 3 -> "collecting current samples (${values.size}/3)"
+            values.all { abs(it.toLong()) <= 50 } -> "sustained near-zero reported battery current"
+            values.all { it < -50 } -> "sustained reported battery discharge; external power may be inadequate"
+            values.all { it > 50 } -> "sustained reported battery charging; bypass not established"
+            else -> "variable reported battery current; bypass not established"
+        }
+    }
     data class QualificationProgress(val step: Int = 0, val identity: AsusChargingBackend.Identity? = null,
         val evidence: String = "No qualification captures")
     private val qualificationMutable = MutableStateFlow(QualificationProgress())
@@ -72,6 +100,7 @@ internal object ChargingRuntime {
     }
 
     private fun publish(message: String, battery: BatteryReading?, store: ChargingStore) {
+        if (!store.pending() || battery?.wired != true || !ownedInProcess) recentCurrent.clear()
         mutable.value = Snapshot(message, battery, store.grant()?.endpoint?.name, store.pending())
         if (message != lastMessage) {
             lastMessage = message
@@ -191,6 +220,7 @@ internal object ChargingRuntime {
                             publish("Waiting for charging transition cooldown", battery, store)
                             return@withLock
                         }
+                        recentCurrent.clear()
                         store.pending(true); uncertainWrite = true
                         AsusChargingBackend.set(grant.endpoint, 0, 1, identity)
                         uncertainWrite = false; ownedInProcess = true
@@ -206,9 +236,7 @@ internal object ChargingRuntime {
                         publish("Hail request released; ASUS controls charging", battery, store)
                     }
                     ChargingAction.HOLD -> {
-                        val current = battery.currentMa
-                        val evidence = if (current != null && abs(current.toLong()) <= 50) "near-zero battery current"
-                            else "battery idle not established"
+                        val evidence = currentEvidence(battery, store.pending() && ownedInProcess)
                         publish(if (store.pending()) "Native request read back; $evidence (power path unverified)"
                             else if (!battery.healthy) "Temperature unavailable/outside policy; ASUS controls charging"
                             else "Normal ASUS charging policy", battery, store)
