@@ -38,6 +38,7 @@ internal object AsusChargingBackend {
 
     suspend fun observe(identity: Identity): ChargingObservation {
         val script = """
+            if ls -1 /sys/class/asuslib 2>/dev/null | grep -qx bypass_stop_charging; then printf 'listed=1\n'; else printf 'listed=0\n'; fi
             if [ -e $NODE ]; then printf 'exists=1\n'; else printf 'exists=0\n'; fi
             if [ -r $NODE ]; then printf 'readable=1\n'; else printf 'readable=0\n'; fi
             v=unknown
@@ -46,6 +47,8 @@ internal object AsusChargingBackend {
             if [ -w $NODE ]; then printf 'writable=1\n'; else printf 'writable=0\n'; fi
             v=${'$'}(settings --user 0 get system pass_through 2>/dev/null) || v=unknown
             printf 'setting=%s\n' "${'$'}v"
+            v=${'$'}(settings --user 0 get global ${AsusGlobalModeProfile.KEY} 2>/dev/null) || v=unknown
+            printf 'global_mode=%s\n' "${'$'}v"
         """.trimIndent()
         val output = run(script, identity).lineSequence().mapNotNull {
             val pair = it.split('=', limit = 2)
@@ -53,7 +56,8 @@ internal object AsusChargingBackend {
         }.toMap()
         fun bit(key: String) = output[key]?.toIntOrNull()?.takeIf { it == 0 || it == 1 }
         return ChargingObservation(bit("node"), bit("writable") == 1, bit("setting"),
-            bit("exists") == 1, bit("readable") == 1, output["node"], output["setting"])
+            bit("exists") == 1, bit("readable") == 1, output["node"], output["setting"],
+            bit("global_mode"), output["global_mode"], bit("listed") == 1)
     }
 
 
@@ -132,11 +136,19 @@ internal object AsusChargingBackend {
     /** Compare-and-set inside the privileged command; fresh readback is mandatory. */
     suspend fun set(endpoint: ChargingEndpoint, expected: Int, desired: Int, identity: Identity) {
         require(expected in 0..1 && desired in 0..1 && expected != desired)
+        if (endpoint.experimental) check(AsusGlobalModeProfile.supports(identity.fingerprint)) {
+            "ASUS global mode selector is not allowlisted for this firmware"
+        }
         val script = when (endpoint) {
             ChargingEndpoint.ASUS_SYSFS ->
                 """[ "${'$'}(cat $NODE 2>/dev/null)" = "$expected" ] && printf '%s\n' "$desired" > $NODE && [ "${'$'}(cat $NODE 2>/dev/null)" = "$desired" ]"""
             ChargingEndpoint.PASS_THROUGH ->
                 """[ "${'$'}(settings --user 0 get system pass_through)" = "$expected" ] && settings --user 0 put system pass_through "$desired" && [ "${'$'}(settings --user 0 get system pass_through)" = "$desired" ]"""
+            ChargingEndpoint.ASUS_GLOBAL_BYPASS_ZERO, ChargingEndpoint.ASUS_GLOBAL_BYPASS_ONE -> {
+                val from = endpoint.raw(expected)
+                val to = endpoint.raw(desired)
+                """[ "${'$'}(settings --user 0 get global ${AsusGlobalModeProfile.KEY})" = "$from" ] && settings --user 0 put global ${AsusGlobalModeProfile.KEY} "$to" && [ "${'$'}(settings --user 0 get global ${AsusGlobalModeProfile.KEY})" = "$to" ]"""
+            }
         }
         run(script, identity)
         check(observe(identity).value(endpoint) == desired) { "Charging state not confirmed" }
