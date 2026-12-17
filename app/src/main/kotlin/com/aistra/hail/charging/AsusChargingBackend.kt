@@ -94,6 +94,41 @@ internal object AsusChargingBackend {
             inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
     }
 
+    /**
+     * Read only narrowly named charging-mode attributes and settings. A differential
+     * observation is evidence for investigation, never a new write authorization.
+     */
+    suspend fun differential(identity: Identity): Map<String, String> {
+        val script = """
+            for d in /sys/class/asuslib /sys/class/power_supply/*; do
+                [ -d "${'$'}d" ] || continue
+                for f in "${'$'}d"/*; do
+                    [ -f "${'$'}f" ] && [ -r "${'$'}f" ] || continue
+                    case "${'$'}{f##*/}" in
+                        *bypass*|*pass_through*|*passthrough*|*charg*mode*|*charg*enable*|*charg*suspend*|input_suspend)
+                            v=${'$'}(head -c 80 "${'$'}f" 2>/dev/null) || continue
+                            printf 'sysfs:%s=%s\n' "${'$'}f" "${'$'}v"
+                            ;;
+                    esac
+                done
+            done | head -n 60
+            for ns in system secure global; do
+                settings --user 0 list "${'$'}ns" 2>/dev/null | grep -Ei '^(.*bypass.*|.*pass_through.*|.*passthrough.*|.*charg(e|ing).*mode.*)=' | head -n 20 |
+                    while IFS= read -r line; do
+                        printf 'settings:%s:%s\n' "${'$'}ns" "${'$'}line"
+                    done
+            done
+            true
+        """.trimIndent()
+        return run(script, identity).lineSequence().mapNotNull { line ->
+            val p = line.split('=', limit = 2)
+            // Only short, scalar mode values; do not export arbitrary setting strings.
+            if (p.size == 2 && p[0].length <= 220 &&
+                p[1].matches(Regex("[-+]?[0-9]{1,10}|true|false|on|off|enabled|disabled", RegexOption.IGNORE_CASE)))
+                p[0] to p[1] else null
+        }.take(120).toMap()
+    }
+
     /** Compare-and-set inside the privileged command; fresh readback is mandatory. */
     suspend fun set(endpoint: ChargingEndpoint, expected: Int, desired: Int, identity: Identity) {
         require(expected in 0..1 && desired in 0..1 && expected != desired)
