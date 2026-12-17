@@ -69,7 +69,22 @@ internal fun RogClockPanel(context: Context, openNative: () -> Unit) {
     }) { Text("Scan CPU & GPU tuning capabilities") }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (report.isNotEmpty()) {
-        Text(report, style = MaterialTheme.typography.bodySmall)
+        val domains = remember(report) { RogClockInventory.parse(report) }
+        domains.forEach { domain ->
+            HorizontalDivider()
+            Text(domain.name, style = MaterialTheme.typography.titleMedium, color = RogCyan)
+            Text("Reported limits: ${domain.minMhz ?: "?"}–${domain.maxMhz ?: "?"} MHz")
+            Text("Current: ${domain.currentMhz ?: "?"} MHz · Governor: ${domain.governor ?: "Unknown"}")
+            Text("Available clocks: " + domain.availableMhz.joinToString(", ").ifBlank { "Unavailable" } + " MHz",
+                style = MaterialTheme.typography.bodySmall)
+            if (domain.governors.isNotEmpty()) Text("Governors: " + domain.governors.joinToString(", "))
+            Text(if (domain.writable) "Shell reports writable; control unqualified" else "Write access restricted or unknown",
+                color = RogAmber, style = MaterialTheme.typography.bodySmall)
+        }
+        if (domains.isEmpty()) Text("No readable clock domains detected.")
+        var showRaw by remember(report) { mutableStateOf(false) }
+        TextButton(onClick = { showRaw = !showRaw }) { Text(if (showRaw) "Hide raw inventory" else "Show raw inventory") }
+        if (showRaw) Text(report, style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = {
             context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("ROG clock capabilities", report))
         }) { Text("Copy clock diagnostics") }
@@ -78,3 +93,4 @@ internal fun RogClockPanel(context: Context, openNative: () -> Unit) {
     Button(onClick = openNative) { Text("Open ASUS native performance tuning") }
     Text("Use X Mode in System modes for the available OEM performance profile. No thermal protection, voltage or clock limits are bypassed.")
 }
+

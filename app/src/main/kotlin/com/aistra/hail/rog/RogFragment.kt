@@ -132,7 +132,7 @@ private fun sample(context: Context, refresh: Float?, rates: List<Float>): RogSa
 @Composable
 private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainActivity, navigate: (Int) -> Unit) {
     var latest by remember { mutableStateOf<RogSample?>(null) }
-    var history by remember { mutableStateOf(emptyList<BatteryReading>()) }
+    var history by remember { mutableStateOf(emptyList<RogSample>()) }
     var status by remember { mutableStateOf("") }
     val initial = remember { BatteryReading.read(context) }
     val connection by ShizukuConnection.state.collectAsState()
@@ -146,9 +146,18 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
             while (true) {
                 val rate = displayRefresh(context)
                 val rates = supportedRefreshRates(context)
-                val next = withContext(Dispatchers.IO) { sample(context.applicationContext, rate, rates) }
+                val next = withContext(Dispatchers.IO) {
+                    val local = sample(context.applicationContext, rate, rates)
+                    if (local.cpuPeakMhz != null && local.gpuMhz != null) local else {
+                        val privileged = try { RogTelemetry.read() }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { null }
+                        local.copy(cpuPeakMhz = local.cpuPeakMhz ?: privileged?.cpuMhz,
+                            gpuMhz = local.gpuMhz ?: privileged?.gpuMhz)
+                    }
+                }
                 latest = next
-                history = (history + next.battery).takeLast(30)
+                history = (history + next).takeLast(90)
                 delay(10_000)
             }
         }
@@ -165,7 +174,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
     }
     val s = latest
     val battery = s?.battery ?: initial
-    val labels = listOf("CONSOLE", "BATTERY", "ACCESSORIES", "DIAGNOSTICS")
+    val labels = listOf("CONSOLE", "BATTERY", "GEAR", "DIAGNOSTICS")
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             RogConsoleHeader(Build.MODEL, connection.ready, connection.status.name)
@@ -194,7 +203,11 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                                     RogMetric("BATTERY", battery.percent?.let { "$it%" } ?: "—", "${battery.temperature ?: "?"} °C · ${if (battery.wired) "wired" else "unplugged"}", RogGreen, Modifier.weight(1f), battery.percent)
                                     RogMetric("MEMORY", s?.memoryUsedPercent?.let { "$it%" } ?: "—", "System RAM used", RogCyan, Modifier.weight(1f), s?.memoryUsedPercent)
                                 }
-                                RogMetric("THERMALS / DISPLAY", s?.thermal ?: "Reading…", "Refresh rate: ${s?.refresh?.let { String.format(Locale.US, "%.1f Hz", it) } ?: "Unknown"}", RogAmber)
+                                RogMetric("THERMAL MONITOR", s?.thermal ?: "Reading…",
+                                    "Battery temperature: ${battery.temperature ?: "Unknown"} °C · Display: ${s?.refresh?.let { String.format(Locale.US, "%.1f Hz", it) } ?: "Unknown"}", RogAmber)
+                                RogConsoleCard {
+                                    RogTelemetryHistory(history) { history = emptyList() }
+                                }
                                 RogSectionTitle("SYSTEM MODES", "Native ASUS profile control")
                                 RogConsoleCard { RogPowerPanel(context, s?.powerSaver, owner) }
                                 RogSectionTitle("CPU / GPU TUNING", "Device-supported frequency capabilities")
@@ -226,8 +239,8 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                                     Text("Battery voltage: ${s?.voltageMv ?: "?"} mV; remaining charge: ${s?.remainingMah ?: "?"} mAh")
                                     Text("Thermal status: ${s?.thermal ?: "Unknown"}")
                                     Text("Current is battery current, not USB input power.")
-                                    RogTrend("BATTERY CURRENT (mA)", history.map { it.currentMa?.toFloat() }, RogCyan)
-                                    RogTrend("BATTERY TEMPERATURE (°C)", history.map { it.temperature }, RogAmber)
+                                    RogTrend("BATTERY CURRENT (mA)", history.map { it.battery.currentMa?.toFloat() }, RogCyan)
+                                    RogTrend("BATTERY TEMPERATURE (°C)", history.map { it.battery.temperature }, RogAmber)
                                     Text("Session history: ${history.size}/30 samples")
                                     OutlinedButton(onClick = { history = emptyList() }) { Text("Clear session history") }
                                 }
@@ -240,4 +253,37 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
             }
         }
     }
+}
+
+
+@Composable
+private fun RogTelemetryHistory(history: List<RogSample>, clear: () -> Unit) {
+    var selected by rememberSaveable { mutableIntStateOf(0) }
+    var position by remember { mutableFloatStateOf(1f) }
+    val labels = listOf("CPU", "GPU", "Memory", "Battery")
+    val colors = listOf(RogCyan, RogRed, RogCyan, RogGreen)
+    val units = listOf("MHz", "MHz", "%", "%")
+    val values = history.map { sample ->
+        when (selected) {
+            0 -> sample.cpuPeakMhz?.toFloat()
+            1 -> sample.gpuMhz?.toFloat()
+            2 -> sample.memoryUsedPercent?.toFloat()
+            else -> sample.battery.percent?.toFloat()
+        }
+    }
+    val index = (position * (values.size - 1).coerceAtLeast(0)).toInt().coerceIn(0, (values.size - 1).coerceAtLeast(0))
+    RogSectionTitle("RESOURCE HISTORY", "Up to 15 minutes · 10 s samples")
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        labels.forEachIndexed { i, label ->
+            FilterChip(selected = selected == i, onClick = { selected = i; position = 1f }, label = { Text(label) })
+        }
+    }
+    RogTrend(labels[selected].uppercase(), values, colors[selected], index)
+    if (values.size >= 2) {
+        Slider(value = position, onValueChange = { position = it }, valueRange = 0f..1f)
+        val value = values[index]?.toInt()?.toString() ?: "Unavailable"
+        Text("Sample ${index + 1}/${values.size} · $value ${units[selected]}",
+            style = MaterialTheme.typography.bodySmall)
+    }
+    TextButton(onClick = { position = 1f; clear() }) { Text("Clear history") }
 }

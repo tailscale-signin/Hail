@@ -55,7 +55,22 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         result = if (opened) "Choose System modes in native ASUS settings" else "Open Settings → Battery → System modes manually"
     }
     Text("Power & performance modes", style = MaterialTheme.typography.titleLarge)
-    Text("ASUS native modes: X Mode, Dynamic, Ultra Durable, and any additional firmware-specific modes.")
+    listOf(RogNativeMode.ULTRA_DURABLE, RogNativeMode.DYNAMIC, RogNativeMode.X_MODE).forEach { mode ->
+        val active = nativeState?.mode == mode
+        val description = when (mode) {
+            RogNativeMode.ULTRA_DURABLE -> "Battery-focused ASUS profile"
+            RogNativeMode.DYNAMIC -> "Balanced ASUS profile"
+            RogNativeMode.X_MODE -> "Performance-focused ASUS profile"
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(Modifier.weight(1f)) {
+                Text(mode.label, color = if (active) RogRed else MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium)
+                Text(description, style = MaterialTheme.typography.bodySmall)
+            }
+            if (active) Text("ACTIVE", color = RogGreen, style = MaterialTheme.typography.labelSmall)
+        }
+    }
     Text("Current ASUS profile: ${nativeState?.mode?.label ?: "Unknown / unverified"}", style = MaterialTheme.typography.titleMedium)
     nativeState?.let { Text(it.evidence, style = MaterialTheme.typography.bodySmall) }
     if (RogPowerControls.nativeProfileAvailable && connection.ready) {
@@ -129,3 +144,4 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     if (result.isNotEmpty()) Text(result)
     Spacer(Modifier.height(4.dp))
 }
+

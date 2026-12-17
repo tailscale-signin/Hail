@@ -88,7 +88,7 @@ internal fun RogMetric(label: String, value: String, detail: String, accent: Col
 }
 
 @Composable
-internal fun RogTrend(label: String, samples: List<Float?>, color: Color) {
+internal fun RogTrend(label: String, samples: List<Float?>, color: Color, selectedIndex: Int? = null) {
     val values = samples.filterNotNull()
     Text(label, color = muted, style = MaterialTheme.typography.labelSmall)
     if (values.size < 2) { Text("Collecting measurements…"); return }
@@ -105,6 +105,12 @@ internal fun RogTrend(label: String, samples: List<Float?>, color: Color) {
         samples.zipWithNext().forEachIndexed { i, (a, b) ->
             if (a != null && b != null) drawLine(color, point(i, a), point(i + 1, b), strokeWidth = 3.dp.toPx())
         }
+        if (selectedIndex != null && selectedIndex in samples.indices) {
+            val x = size.width * selectedIndex / (samples.size - 1).coerceAtLeast(1)
+            drawLine(color.copy(alpha = 0.55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
+            samples[selectedIndex]?.let { drawCircle(color, radius = 4.dp.toPx(), center = point(selectedIndex, it)) }
+        }
     }
     Text("Min $min · Max $max", style = MaterialTheme.typography.labelSmall, color = muted)
 }
+
