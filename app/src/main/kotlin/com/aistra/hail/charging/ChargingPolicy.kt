@@ -41,7 +41,7 @@ internal data class ChargingObservation(val sysfs: Int?, val writable: Boolean, 
     val nodeListed: Boolean = exists) {
     fun summary(): String {
         val nodeState = when {
-            nodeListed && !readable -> "listed but inaccessible"
+            nodeListed && !exists && !readable -> "listed but inaccessible"
             !exists && !readable -> "absent or hidden by permissions"
             !readable -> "read denied"
             sysfs == null -> "unsupported value"
