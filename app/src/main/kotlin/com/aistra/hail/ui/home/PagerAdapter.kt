@@ -20,10 +20,10 @@ data class HomeRow(val info: AppInfo, val application: ApplicationInfo?, val lab
                    val state: AppInfo.State, val pinned: Boolean, val whitelisted: Boolean,
                    val selected: Boolean, val grayscale: Boolean, val fontSize: Float,
                    val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false, val iconVersion: Long = 0,
-                   val firewallPending: Boolean = false)
+                   val firewallPending: Boolean = false, val batteryRestricted: Boolean = false)
 
 class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
-    data class Changes(val appearance: Boolean, val label: Boolean, val firewall: Boolean)
+    data class Changes(val appearance: Boolean, val label: Boolean, val firewall: Boolean, val battery: Boolean = false)
     private object PendingPayload
     private var pendingPackages: Set<String> = emptySet()
 
@@ -53,13 +53,14 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
                 if (oldItem.copy(application = newItem.application, state = newItem.state,
                         selected = newItem.selected, whitelisted = newItem.whitelisted,
                         grayscale = newItem.grayscale, firewallBlocked = newItem.firewallBlocked,
-                        firewallPending = newItem.firewallPending,
+                        firewallPending = newItem.firewallPending, batteryRestricted = newItem.batteryRestricted,
                         pinned = newItem.pinned, risk = newItem.risk) != newItem) return null
                 val appearance = oldItem.state != newItem.state || oldItem.grayscale != newItem.grayscale
                 return Changes(appearance, appearance || oldItem.selected != newItem.selected ||
                     oldItem.whitelisted != newItem.whitelisted,
                     oldItem.firewallBlocked != newItem.firewallBlocked ||
-                        oldItem.firewallPending != newItem.firewallPending || oldItem.state != newItem.state)
+                        oldItem.firewallPending != newItem.firewallPending || oldItem.state != newItem.state,
+                    oldItem.batteryRestricted != newItem.batteryRestricted || oldItem.state != newItem.state)
             }
         }
 
@@ -97,7 +98,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
             appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, row.fontSize)
             appAvailability.setText(com.aistra.hail.R.string.package_unavailable)
         }
-        bindChanges(holder, row, Changes(appearance = true, label = true, firewall = true))
+        bindChanges(holder, row, Changes(appearance = true, label = true, firewall = true, battery = true))
         bindPending(holder, row)
     }
 
@@ -108,7 +109,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
         val changes = payloads.filterIsInstance<Changes>()
         holder.bound = row
         if (changes.isNotEmpty()) bindChanges(holder, row, Changes(changes.any { it.appearance },
-            changes.any { it.label }, changes.any { it.firewall }))
+            changes.any { it.label }, changes.any { it.firewall }, changes.any { it.battery }))
         bindPending(holder, row)
     }
 
@@ -134,6 +135,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
             }
             root.isSelected = row.selected
         }
+        if (changes.battery) appBatteryBadge.isVisible = row.batteryRestricted && !row.state.unavailable
         if (changes.firewall) {
             appFirewallBadge.isVisible = row.firewallPending || (row.firewallBlocked && !row.state.unavailable)
             appFirewallBadge.setImageResource(if (row.firewallPending) com.aistra.hail.R.drawable.ic_firewall_pending
