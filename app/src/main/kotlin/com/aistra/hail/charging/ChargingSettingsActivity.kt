@@ -52,13 +52,14 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         var inventory by remember { mutableStateOf("Hardware scan not yet run") }
         var showInventory by rememberSaveable { mutableStateOf(false) }
         val progress by ChargingRuntime.qualification.collectAsState()
+        val delayed by ChargingRuntime.delayedCapture.collectAsState()
         var message by remember { mutableStateOf("") }
         val snapshot by ChargingRuntime.state.collectAsState()
         val connection by ShizukuConnection.state.collectAsState()
         val scope = rememberCoroutineScope()
         val qualified = grant?.let { it.fingerprint == Build.FINGERPRINT && it.uid == connection.uid } == true &&
             connection.ready && AsusChargingBackend.supportedDevice
-        LaunchedEffect(snapshot) { config = store.config(); grant = store.grant() }
+        LaunchedEffect(snapshot, progress, delayed) { config = store.config(); grant = store.grant() }
         val step = if (connection.ready && progress.identity?.generation == connection.generation &&
             progress.identity?.uid == connection.uid) progress.step else 0
         LaunchedEffect(connection.generation, connection.uid, connection.ready) {
@@ -69,7 +70,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
             catch (error: Exception) { "Hardware scan failed: " + (error.message ?: "unknown error") }
         }
         fun task(block: suspend () -> Unit) {
-            if (busy) return
+            if (busy || delayed.running) return
             busy = true
             scope.launch {
                 try { block() }
@@ -141,7 +142,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                         Switch(checked = initialRange, onCheckedChange = { initialRange = it })
                     }
                 }
-                Button(enabled = qualified && !busy, onClick = { task { save(true, false, initialRange); initialRange = false } }) {
+                Button(enabled = qualified && !busy && !delayed.running, onClick = { task { save(true, false, initialRange); initialRange = false } }) {
                     Text(if (config.enabled) "Apply charging policy" else "Enable smart bypass")
                 }
                 OutlinedButton(enabled = !busy && (config.enabled || store.pending()),
@@ -171,16 +172,24 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                     try { context.startActivity(intent) } catch (_: Exception) { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
                 }) { Text("Open Android battery settings") }
                 val steps = listOf("Capture normal charging (OFF)", "Capture ASUS bypass (ON)", "Capture restored charging (OFF)")
-                Button(enabled = !busy && !config.enabled && !store.pending() && connection.ready && AsusChargingBackend.supportedDevice,
+                Button(enabled = !busy && !delayed.running && !config.enabled && !store.pending() && connection.ready && AsusChargingBackend.supportedDevice,
                     onClick = { task { message = ChargingRuntime.capture(context, step) } }) {
                     Text(steps[step])
                 }
-                TextButton(enabled = !busy, onClick = { task { ChargingRuntime.resetQualification(); message = "Qualification restarted" } }) { Text("Restart qualification") }
+                OutlinedButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending() &&
+                    connection.ready && AsusChargingBackend.supportedDevice,
+                    onClick = { ChargingRuntime.scheduleCapture(context, step) }) {
+                    Text("Capture in game after 20 seconds")
+                }
+                Text("Use delayed capture if Game Genie resets bypass when you return to Hail. Switch to the game, set the indicated native mode and remain there until the capture completes. Keep the display on; Android may suspend or kill a background process.")
+                if (delayed.message.isNotEmpty()) Text(delayed.message)
+                if (delayed.running) TextButton(onClick = { ChargingRuntime.cancelCapture() }) { Text("Cancel delayed capture") }
+                TextButton(enabled = !busy && !delayed.running, onClick = { task { ChargingRuntime.resetQualification(); message = "Qualification restarted" } }) { Text("Restart qualification") }
                 if (message.isNotEmpty()) Text(message)
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy || delayed.running) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("If the ASUS native setting cannot be observed, automatic hardware control stays disabled. Use Battery Care / Game Genie manually. Shizuku with root is supported when separately qualified.")
                 OutlinedButton(onClick = {
-                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${progress.evidence}\nLast operation: $message\nHardware inventory:\n$inventory"
+                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${progress.evidence}\nLast operation: $message\nDelayed capture: ${delayed.message}\nHardware inventory:\n$inventory"
                     requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
                     message = "Local diagnostics copied"
                 }) { Text("Copy charging diagnostics") }
