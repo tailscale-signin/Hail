@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +92,11 @@ internal object ChargingRuntime {
         val evidence: String = "No qualification captures", val systemWide: Boolean = true)
     private val qualificationMutable = MutableStateFlow(QualificationProgress())
     val qualification = qualificationMutable.asStateFlow()
+    data class ModeTest(val report: String = "Not tested", val passed: Boolean = false)
+    private val modeTestMutable = MutableStateFlow(ModeTest())
+    val modeTest = modeTestMutable.asStateFlow()
+    private var testedIdentity: AsusChargingBackend.Identity? = null
+    private var testedEndpoint: ChargingEndpoint? = null
     data class DelayedCapture(val running: Boolean = false, val message: String = "")
     private val delayedMutable = MutableStateFlow(DelayedCapture())
     val delayedCapture = delayedMutable.asStateFlow()
@@ -130,6 +136,7 @@ internal object ChargingRuntime {
         lock.withLock {
             val store = ChargingStore(context)
             store.beginQualification()
+            modeTestMutable.value = ModeTest(); testedIdentity = null; testedEndpoint = null
             store.saveQualificationReport("Qualification reset; new captures required")
             first = null; second = null; qualificationIdentity = null
             firstModes = emptyMap(); secondModes = emptyMap()
@@ -164,6 +171,7 @@ internal object ChargingRuntime {
                 val id = requireNotNull(AsusChargingBackend.identity()) { "Authorized Shizuku required" }
                 val grant = requireNotNull(store.grant()) { "Complete hardware qualification first" }
                 check(store.matches(grant, id)) { "Firmware or privilege changed; qualify again" }
+                check(grant.validated) { "Complete the supervised ASUS mode test and confirm physical bypass first" }
             }
             store.save(config)
         }
@@ -186,6 +194,7 @@ internal object ChargingRuntime {
             }
             if (step == 0) {
                 store.beginQualification()
+                modeTestMutable.value = ModeTest(); testedIdentity = null; testedEndpoint = null
                 first = null; second = null; qualificationIdentity = null
                 firstModes = emptyMap(); secondModes = emptyMap()
                 firstEvidence = ""; secondEvidence = ""
@@ -223,7 +232,8 @@ internal object ChargingRuntime {
                 }
                 2 -> {
                     check(qualificationIdentity == id) { "Connection changed; start again" }
-                    val endpoints = ChargingQualification.candidates(requireNotNull(first), requireNotNull(second), observation)
+                    val endpoints = ChargingQualification.candidates(requireNotNull(first), requireNotNull(second), observation,
+                        allowAsusGlobal = systemWide && AsusGlobalModeProfile.supports(id.fingerprint))
                     val changes = ChargingDifferential.reversibleChanges(firstModes, secondModes, modes)
                     val evidence = firstEvidence + "\n" + secondEvidence + "\nRESTORED: " + observation.summary() + captureNote +
                         "\nReversible native mode changes (read-only, not write authorization):\n" +
@@ -239,19 +249,116 @@ internal object ChargingRuntime {
                         qualificationMutable.value = QualificationProgress(evidence = report, systemWide = false)
                         return@withLock "Game Genie comparison saved; no global charging authorization granted"
                     }
-                    val endpoint = endpoints.firstOrNull() ?: error(
+                    val endpoint = endpoints.firstOrNull { it.experimental } ?: endpoints.firstOrNull() ?: error(
                         "No readable/write-eligible allowlisted candidate followed OFF/ON/OFF; review capture evidence")
                     store.qualify(ChargingGrant(endpoint, id.fingerprint, id.uid))
                     first = null; second = null; qualificationIdentity = null
                     firstModes = emptyMap(); secondModes = emptyMap()
                     firstEvidence = ""; secondEvidence = ""
-                    val completed = evidence + "\nSelected: " + endpoint.name
+                    val completed = evidence + "\nSelected: " + endpoint.name +
+                        if (endpoint.experimental) "\nExperimental native selector only; supervised write/restore test and physical confirmation required." else ""
                     store.saveQualificationReport(completed)
                     qualificationMutable.value = QualificationProgress(evidence = completed)
-                    "Candidate qualified: ${endpoint.name}. Automated writes require readback; electrical bypass is not proven."
+                    if (endpoint.experimental) "ASUS mode selector staged: ${endpoint.name}. Run supervised test; automation remains locked."
+                    else "Candidate qualified: ${endpoint.name}. Automated writes require readback; electrical bypass is not proven."
                 }
                 else -> error("Unknown capture step")
             }
+        }
+    }
+
+    /** A user-initiated, bounded test, never started by policy or discovery. */
+    suspend fun testGlobalMode(context: Context): String = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val store = ChargingStore(context)
+            val grant = requireNotNull(store.grant()) { "Capture all three native states first" }
+            val id = requireNotNull(AsusChargingBackend.identity()) { "Authorized Shizuku required" }
+            check(grant.endpoint.experimental && !grant.validated && store.matches(grant, id)) {
+                "Staged firmware-matched ASUS selector required"
+            }
+            check(!store.config().enabled && !store.pending()) { "Stop automation and restore charging first" }
+            val battery = BatteryReading.read(context)
+            check(battery.wired && battery.healthy && battery.percent != null && battery.percent in 25..85) {
+                "Keep wired power, healthy temperature and 25–85% charge"
+            }
+            check(AsusChargingBackend.observe(id).value(grant.endpoint) == 0) {
+                "Restore the captured native normal charging mode before testing"
+            }
+            testedIdentity = null; testedEndpoint = null
+            modeTestMutable.value = ModeTest("Testing native selector; restoration required before automation")
+            val evidence = mutableListOf("Baseline: $battery")
+            var restored = false
+            var accepted = false
+            var failure: String? = null
+            store.pending(true)
+            // Start visible recovery monitor before issuing a mutation. Its tick waits for this lock.
+            if (!ChargingMonitorService.start(context)) {
+                store.pending(false)
+                error("Android refused recovery monitor startup; no test write was issued")
+            }
+            try {
+                AsusChargingBackend.set(grant.endpoint, 0, 1, id)
+                evidence += "Mode selector write read back: raw=${grant.endpoint.raw(1)}"
+                repeat(3) {
+                    delay(5_000)
+                    val sample = BatteryReading.read(context)
+                    evidence += "Test sample ${it + 1}: $sample"
+                    check(sample.wired && sample.healthy && sample.percent != null && sample.percent in 25..85) {
+                        "Power or battery condition changed during test"
+                    }
+                    check(AsusChargingBackend.observe(id).value(grant.endpoint) == 1) { "Native mode changed during test" }
+                }
+                accepted = true
+            } catch (cancelled: CancellationException) {
+                failure = "Test cancelled"
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error.message ?: "Test failed"
+            } finally {
+                withContext(NonCancellable) {
+                    try {
+                        when (AsusChargingBackend.observe(id).value(grant.endpoint)) {
+                            1 -> AsusChargingBackend.set(grant.endpoint, 1, 0, id)
+                            0 -> Unit
+                            else -> error("Native selector unreadable or unexpected; restore manually")
+                        }
+                        store.pending(false)
+                        restored = true
+                        evidence += "Original native mode restored: raw=${grant.endpoint.raw(0)}"
+                        evidence += "Restored battery: ${BatteryReading.read(context)}"
+                    } catch (error: Exception) {
+                        uncertainWrite = true
+                        evidence += "Restoration pending: ${error.message ?: "unknown"}"
+                    }
+                    val passed = accepted && restored
+                    if (passed) { testedIdentity = id; testedEndpoint = grant.endpoint }
+                    val report = (evidence + listOfNotNull(failure) + listOf(
+                        "Settings readback is not electrical bypass proof. Verify ASUS native labels and physical power path before authorizing automation."
+                    )).joinToString("\n")
+                    modeTestMutable.value = ModeTest(report, passed)
+                    store.saveQualificationReport(store.qualificationReport().substringBefore("\nSupervised mode test:") +
+                        "\nSupervised mode test:\n" + report)
+                    publish(if (restored) "ASUS mode test finished; original mode restored" else "ASUS mode test restoration pending",
+                        BatteryReading.read(context), store)
+                }
+            }
+            modeTestMutable.value.report
+        }
+    }
+
+    /** Explicit user confirmation of native UI and physical measurements, not inferred from settings readback. */
+    suspend fun confirmGlobalMode(context: Context) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val store = ChargingStore(context)
+            val grant = requireNotNull(store.grant()) { "No staged ASUS selector" }
+            val id = requireNotNull(AsusChargingBackend.identity()) { "Authorized Shizuku required" }
+            check(grant.endpoint.experimental && !grant.validated && store.matches(grant, id) &&
+                !store.pending() && !store.config().enabled && modeTestMutable.value.passed &&
+                testedIdentity == id && testedEndpoint == grant.endpoint) { "Repeat the supervised test first" }
+            check(AsusChargingBackend.observe(id).value(grant.endpoint) == 0) { "Restore the captured normal mode first" }
+            store.qualify(grant.copy(validated = true))
+            store.saveQualificationReport(store.qualificationReport() + "\nUser confirmed native labels and physical bypass evidence; not independently certified.")
+            modeTestMutable.value = ModeTest("User-confirmed experimental selector authorized; physical bypass is not independently certified")
         }
     }
 
@@ -312,6 +419,10 @@ internal object ChargingRuntime {
                 }
                 if (!store.pending() && observed == 1) {
                     publish("Native bypass already requested externally; Hail will not override it", battery, store)
+                    return@withLock
+                }
+                if (!grant.validated && !store.pending()) {
+                    publish("Experimental ASUS selector not validated; automation locked", battery, store)
                     return@withLock
                 }
                 val action = ChargingPolicy.decide(config.enabled, battery.wired, battery.percent,
