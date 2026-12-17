@@ -48,7 +48,10 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         var always by rememberSaveable { mutableStateOf(config.mode == ChargingMode.ALWAYS) }
         var boot by rememberSaveable { mutableStateOf(config.boot) }
         var busy by remember { mutableStateOf(false) }
-        var step by rememberSaveable { mutableIntStateOf(0) }
+        var initialRange by rememberSaveable { mutableStateOf(false) }
+        var inventory by remember { mutableStateOf("Hardware scan not yet run") }
+        var showInventory by rememberSaveable { mutableStateOf(false) }
+        val progress by ChargingRuntime.qualification.collectAsState()
         var message by remember { mutableStateOf("") }
         val snapshot by ChargingRuntime.state.collectAsState()
         val connection by ShizukuConnection.state.collectAsState()
@@ -56,7 +59,15 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         val qualified = grant?.let { it.fingerprint == Build.FINGERPRINT && it.uid == connection.uid } == true &&
             connection.ready && AsusChargingBackend.supportedDevice
         LaunchedEffect(snapshot) { config = store.config(); grant = store.grant() }
-        LaunchedEffect(connection.generation, connection.uid, connection.ready) { if (!connection.ready) step = 0 }
+        val step = if (connection.ready && progress.identity?.generation == connection.generation &&
+            progress.identity?.uid == connection.uid) progress.step else 0
+        LaunchedEffect(connection.generation, connection.uid, connection.ready) {
+            inventory = if (!connection.ready || !AsusChargingBackend.supportedDevice)
+                "Authorized ASUS shell or root Shizuku required"
+            else try { ChargingRuntime.discover() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { "Hardware scan failed: " + (error.message ?: "unknown error") }
+        }
         fun task(block: suspend () -> Unit) {
             if (busy) return
             busy = true
@@ -67,9 +78,9 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 finally { busy = false; config = store.config(); grant = store.grant() }
             }
         }
-        suspend fun save(enabled: Boolean, boost: Boolean = config.boost) {
+        suspend fun save(enabled: Boolean, boost: Boolean = config.boost, immediate: Boolean = false) {
             ChargingRuntime.configure(context,
-                ChargingConfig(enabled, ChargingRange(lower, upper), if (always) ChargingMode.ALWAYS else ChargingMode.RANGE, boost, boot))
+                ChargingConfig(enabled, ChargingRange(lower, upper), if (always) ChargingMode.ALWAYS else ChargingMode.RANGE, boost, boot, enabled && !always && !boost && immediate))
             if (enabled || store.pending() || config.enabled) {
                 if (!ChargingMonitorService.start(context)) {
                     ChargingRuntime.configure(context, store.config().copy(enabled = false))
@@ -86,6 +97,12 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 Text("Use a qualified ASUS native charging request. This is not a guarantee of electrical bypass.")
                 Text(if (AsusChargingBackend.supportedDevice) "ASUS AI2501 detected" else "Unsupported device or Android user — read-only")
                 Text("Shizuku: ${connection.status.name} · ${connection.uid ?: "unknown UID"}")
+                Text(AsusChargingBackend.firmwareProfile)
+                Text(when (connection.uid) {
+                    0 -> "Root-backed Shizuku; hardware permissions still require qualification"
+                    2000 -> "Shell-backed Shizuku; protected vendor interfaces may be denied"
+                    else -> "Unsupported or unknown charging privilege"
+                })
                 if (!connection.ready) {
                     Button(enabled = !busy && connection.status == ShizukuConnection.Status.PERMISSION_REQUIRED,
                         onClick = { task { message = if (ShizukuConnection.requestPermission()) "Authorized" else "Permission unavailable" } }) {
@@ -118,7 +135,13 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                     Text("Resume monitor after reboot", Modifier.weight(1f))
                     Switch(checked = boot, onCheckedChange = { boot = it })
                 }
-                Button(enabled = qualified && !busy, onClick = { task { save(true, false) } }) {
+                if (!always) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Request initial bypass above lower limit, then use normal range", Modifier.weight(1f))
+                        Switch(checked = initialRange, onCheckedChange = { initialRange = it })
+                    }
+                }
+                Button(enabled = qualified && !busy, onClick = { task { save(true, false, initialRange); initialRange = false } }) {
                     Text(if (config.enabled) "Apply charging policy" else "Enable smart bypass")
                 }
                 OutlinedButton(enabled = !busy && (config.enabled || store.pending()),
@@ -129,22 +152,35 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 }
                 HorizontalDivider()
                 Text("Hardware qualification", style = MaterialTheme.typography.titleLarge)
-                Text("With wired power and 25–85% battery, manually turn ASUS bypass OFF, ON, then OFF. Capture each state after changing it. Disable other charging automation first. No commands are written during discovery.")
+                Text("Keep wired power and 25–85% charge. Open a supported game and use Game Genie → Charging mode. Select normal charging, capture OFF; select bypass, capture ON; restore normal charging, capture OFF. Wait for the native mode to settle between captures. Disable other charging automation first.")
+                Text("Qualification: ${step + 1} / 3. Captures survive tab changes in this process; a changed Shizuku session or process restart requires a new capture sequence.")
+                Text(progress.evidence)
+                HorizontalDivider()
+                Text("Hardware diagnostics", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(enabled = !busy && connection.ready && AsusChargingBackend.supportedDevice,
+                    onClick = { task { inventory = ChargingRuntime.discover(); showInventory = true } }) {
+                    Text("Refresh read-only hardware scan")
+                }
+                TextButton(onClick = { showInventory = !showInventory }) {
+                    Text(if (showInventory) "Hide hardware inventory" else "Show hardware inventory")
+                }
+                if (showInventory) Text(inventory, style = MaterialTheme.typography.bodySmall)
+                Text("Power supply/port telemetry is a capability hint, not a verified USB power path. Use an external meter for physical verification.")
                 OutlinedButton(onClick = {
                     val intent = Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
                     try { context.startActivity(intent) } catch (_: Exception) { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
                 }) { Text("Open Android battery settings") }
                 val steps = listOf("Capture normal charging (OFF)", "Capture ASUS bypass (ON)", "Capture restored charging (OFF)")
                 Button(enabled = !busy && !config.enabled && !store.pending() && connection.ready && AsusChargingBackend.supportedDevice,
-                    onClick = { task { message = ChargingRuntime.capture(context, step); step = (step + 1) % 3 } }) {
+                    onClick = { task { message = ChargingRuntime.capture(context, step) } }) {
                     Text(steps[step])
                 }
-                TextButton(enabled = !busy, onClick = { step = 0; message = "Qualification restarted" }) { Text("Restart qualification") }
+                TextButton(enabled = !busy, onClick = { task { ChargingRuntime.resetQualification(); message = "Qualification restarted" } }) { Text("Restart qualification") }
                 if (message.isNotEmpty()) Text(message)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("If the ASUS native setting cannot be observed, automatic hardware control stays disabled. Use Battery Care / Game Genie manually. Shizuku with root is supported when separately qualified.")
                 OutlinedButton(onClick = {
-                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}"
+                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${progress.evidence}\nLast operation: $message\nHardware inventory:\n$inventory"
                     requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
                     message = "Local diagnostics copied"
                 }) { Text("Copy charging diagnostics") }
