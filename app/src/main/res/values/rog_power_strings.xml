@@ -1,0 +1,4 @@
+<resources>
+    <string name="rog_battery_badge_description">Android background battery restriction active</string>
+    <string name="rog_app_battery_menu">ASUS / app battery controls</string>
+</resources>
