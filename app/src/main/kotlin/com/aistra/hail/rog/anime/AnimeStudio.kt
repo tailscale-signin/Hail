@@ -66,6 +66,7 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
     var pendingConfig by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var benchmark by remember { mutableStateOf<AnimeRenderBenchmark.Result?>(null) }
     val scope = rememberCoroutineScope()
     val config = AnimeConfig(AnimeEffect.entries.firstOrNull { it.name == effectName } ?: AnimeEffect.REACTOR,
         fps, cycles, brightness, duration, ArtworkMode.entries.firstOrNull { it.name == mode } ?: ArtworkMode.PROCEDURAL, artwork)
@@ -234,7 +235,7 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
             FilterChip(selected = fps == rate, onClick = { fps = rate }, label = { Text("$rate") }, enabled = !busy)
         }
     }
-    Text("Speed: $cycles×")
+    Text("Animation cycles per loop: $cycles")
     Slider(value = cycles.toFloat(), onValueChange = { cycles = it.roundToInt().coerceIn(1, 4) },
         valueRange = 1f..4f, steps = 2, enabled = !busy)
     Text("Artwork brightness: $brightness%")
@@ -249,6 +250,32 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
         Switch(checked = adaptive, onCheckedChange = { adaptive = it })
     }
     Text("Thermal pause is always enabled. GIF FPS and artwork brightness do not set physical LED timing or brightness.")
+    OutlinedButton(enabled = !busy, onClick = {
+        busy = true; benchmark = null; message = "Measuring local renderer…"
+        scope.launch {
+            try {
+                benchmark = withContext(Dispatchers.Default) {
+                    val job = currentCoroutineContext()
+                    val power = app.getSystemService(PowerManager::class.java)
+                    AnimeRenderBenchmark.run(config, checkActive = {
+                        job.ensureActive()
+                        check(Build.VERSION.SDK_INT < 29 ||
+                            (power?.currentThermalStatus ?: 0) < PowerManager.THERMAL_STATUS_SEVERE) {
+                            "Benchmark paused by thermal protection"
+                        }
+                    })
+                }
+                message = "Local benchmark complete — hardware not tested"
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { message = error.message ?: "Benchmark unavailable" }
+            finally { busy = false }
+        }
+    }) { Text("Benchmark animation renderer") }
+    benchmark?.let { result ->
+        Text("Local rendering: " + String.format(java.util.Locale.US, "%.0f frames/s · p95 %.2f ms", result.fps, result.p95Millis))
+        Text("Consecutive duplicate frames: " + String.format(java.util.Locale.US, "%.1f%%", result.duplicatePercent))
+        Text("Measures CPU artwork generation, not display or Shizuku transmission speed.")
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(enabled = !busy, onClick = {
             projects.edit().putString("saved_project", config.serialize()).apply(); message = "Project saved locally"
@@ -334,5 +361,7 @@ private fun AnimeDiscoveryControls(context: Context) {
             status = "Local report copied — review before sharing"
         }) { Text("Copy hardware discovery report") }
     }
+    HorizontalDivider()
+    AnimeNativeStatePanel(context, enabled = !scanning)
     Text("Native ASUS playback remains untouched. Persistent privileged rendering requires a verified model-specific driver and restoration protocol.")
 }

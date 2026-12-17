@@ -10,7 +10,7 @@ Available only from the existing ASUS ROG tab on ASUS manufacturer builds. The 2
 - No background renderer or hardware writes.
 
 ## Shizuku hardware discovery
-Eight fixed, read-only probes enumerate candidate Binder services, HALs, LED/ASUS nodes and system packages. Existing bounded Shizuku client provides timeouts, output limits and connection fencing. The report can be copied locally. Missing output is not proof of absent hardware.
+Ten fixed, read-only probes enumerate candidate Binder services, HALs, LED/ASUS nodes and system packages. Existing bounded Shizuku client provides timeouts, output limits and connection fencing. The report can be copied locally. Missing output is not proof of absent hardware.
 
 ## Qualification boundary
 The physical AniMe Vision protocol is not verified for AI2501. No persistent privileged playback service is launched until a real driver is qualified. Candidate names do not establish permission or a usable interface. Do not guess binder transaction numbers, disable SELinux, modify firmware, or write undocumented sysfs nodes. Future direct-driver work needs firmware-specific mapping, frame delivery/brightness protocol, exclusive ownership, rate limits, thermal policy, disconnect recovery and restoration of the original native display state. GIF import remains the fallback.
@@ -27,3 +27,9 @@ The physical AniMe Vision protocol is not verified for AI2501. No persistent pri
 Tap the logical grid to paint 16 brightness levels, erase, mirror horizontally, undo up to 32 edits, invert or clear. Import a static image using Android's document picker (8 MB encoded input limit, bounded decode). Animated inputs contribute only a single decoded frame; full animation transcoding is not implemented. The import scales to the logical grid and converts to grayscale with transparent pixels treated as black. Select procedural, overlay or custom pulse mode. Save/load one local project, including duration, source FPS, artwork and effect settings. No storage permissions or network transfer.
 
 The discovery report additionally includes SELinux mode and directory permission metadata. These are observations only: file mode bits do not demonstrate SELinux authorization, and the scanner does not change policy or test writes.
+
+## Hardware evidence and renderer measurement
+
+The read-only inventory now includes vendor device node names and vendor manifest filenames. Native-state comparison captures only bounded numeric rear-display-related settings before, during and after a manual native change. Filtering occurs inside the privileged shell; unrelated settings are not returned to the app. Identity changes invalidate comparison. No correlation enables writes.
+
+The local benchmark measures frame generation throughput, p95 generation time and consecutive duplicate frame percentage, with cancellation and severe thermal protection. It does not benchmark physical LEDs or privileged transport.

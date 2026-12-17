@@ -34,9 +34,11 @@ internal object AnimeHardwareDiscovery {
         Probe("System packages", "pm list packages -s"),
         Probe("SELinux mode", "getenforce"),
         Probe("ASUS driver metadata", "ls -l /sys/class/asuslib"),
-        Probe("LED class metadata", "ls -l /sys/class/leds")
+        Probe("LED class metadata", "ls -l /sys/class/leds"),
+        Probe("Vendor device node names", "ls -1 /dev"),
+        Probe("ASUS vendor service declarations", "ls -1 /vendor/etc/vintf/manifest")
     )
-    private val relevant = Regex("asus|anime|aura|matrix|dot.?matrix|led|light|rog|gamecenter|armoury|aw22|is31|lp55", RegexOption.IGNORE_CASE)
+    private val relevant = Regex("asus|anime|aura|matrix|dot.?matrix|led|light|rog|gamecenter|armoury|aw22|is31|lp55|aura|asustek", RegexOption.IGNORE_CASE)
 
     internal fun candidates(name: String, output: String): List<String> =
         output.lineSequence().map { it.trim() }.filter { line ->
@@ -80,4 +82,6 @@ internal object AnimeHardwareDiscovery {
         }
         return Report(expected, sections)
     }
+
+    internal fun currentIdentity(): Identity? = identity()
 }
