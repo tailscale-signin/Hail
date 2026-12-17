@@ -58,7 +58,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         val connection by ShizukuConnection.state.collectAsState()
         val scope = rememberCoroutineScope()
         val qualified = grant?.let { it.fingerprint == Build.FINGERPRINT && it.uid == connection.uid } == true &&
-            connection.ready && AsusChargingBackend.supportedDevice
+            connection.ready && AsusChargingBackend.supportedDevice && connection.uid in listOf(0, 2000)
         LaunchedEffect(snapshot, progress, delayed) { config = store.config(); grant = store.grant() }
         val step = if (connection.ready && progress.identity?.generation == connection.generation &&
             progress.identity?.uid == connection.uid) progress.step else 0
@@ -115,7 +115,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 val battery = batteryReading
                 Text("Battery: ${battery.percent ?: "?"}% · ${battery.currentMa ?: "?"} mA · ${battery.temperature ?: "?"} °C")
                 Text(if (battery.wired) "Wired power connected" else "No supported wired power")
-                Text(snapshot.message, style = MaterialTheme.typography.bodyLarge)
+                Text(if (!config.enabled && !store.pending()) "Automation off; ASUS controls charging" else snapshot.message, style = MaterialTheme.typography.bodyLarge)
                 if (store.pending()) Text("A Hail charging request may remain active. Reconnect Shizuku; use ASUS settings if restoration cannot be verified.",
                     color = MaterialTheme.colorScheme.error)
                 HorizontalDivider()
@@ -155,7 +155,8 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 Text("Hardware qualification", style = MaterialTheme.typography.titleLarge)
                 Text("Keep wired power and 25–85% charge. Open a supported game and use Game Genie → Charging mode. Select normal charging, capture OFF; select bypass, capture ON; restore normal charging, capture OFF. Wait for the native mode to settle between captures. Disable other charging automation first.")
                 Text("Qualification: ${step + 1} / 3. Captures survive tab changes in this process; a changed Shizuku session or process restart requires a new capture sequence.")
-                Text(progress.evidence)
+                val savedEvidence = store.qualificationReport()
+                Text(if (progress.evidence == "No qualification captures") savedEvidence else progress.evidence)
                 HorizontalDivider()
                 Text("Hardware diagnostics", style = MaterialTheme.typography.titleMedium)
                 OutlinedButton(enabled = !busy && connection.ready && AsusChargingBackend.supportedDevice,
@@ -184,12 +185,12 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 Text("Use delayed capture if Game Genie resets bypass when you return to Hail. Switch to the game, set the indicated native mode and remain there until the capture completes. Keep the display on; Android may suspend or kill a background process.")
                 if (delayed.message.isNotEmpty()) Text(delayed.message)
                 if (delayed.running) TextButton(onClick = { ChargingRuntime.cancelCapture() }) { Text("Cancel delayed capture") }
-                TextButton(enabled = !busy && !delayed.running, onClick = { task { ChargingRuntime.resetQualification(); message = "Qualification restarted" } }) { Text("Restart qualification") }
+                TextButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending(), onClick = { task { ChargingRuntime.resetQualification(context); message = "Qualification restarted" } }) { Text("Restart qualification") }
                 if (message.isNotEmpty()) Text(message)
                 if (busy || delayed.running) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("If the ASUS native setting cannot be observed, automatic hardware control stays disabled. Use Battery Care / Game Genie manually. Shizuku with root is supported when separately qualified.")
                 OutlinedButton(onClick = {
-                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${progress.evidence}\nLast operation: $message\nDelayed capture: ${delayed.message}\nHardware inventory:\n$inventory"
+                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${store.qualificationReport()}\nLast operation: $message\nDelayed capture: ${delayed.message}\nHardware inventory:\n$inventory"
                     requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
                     message = "Local diagnostics copied"
                 }) { Text("Copy charging diagnostics") }
