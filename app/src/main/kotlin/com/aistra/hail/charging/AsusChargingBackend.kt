@@ -57,24 +57,25 @@ internal object AsusChargingBackend {
     }
 
 
+
     /** Bounded read-only inventory. Discovery never authorizes a new write endpoint. */
     suspend fun discover(identity: Identity): String {
         val observation = observe(identity)
         val script = """
             printf 'Shell identity: '; id
             printf '\nCharging-related sysfs names:\n'
-            for d in /sys/class/asuslib /sys/class/power_supply /sys/class/typec; do
-                if [ -d "${'d" ]; then
-                    printf '%s\n' "DOLLARd"
-                    ls -1 "DOLLARd" 2>/dev/null | grep -Ei 'bypass|charg|battery|usb|port|pd|power' | head -n 35
-                else printf '%s unavailable\n' "DOLLARd"; fi
-            done
+            for d in /sys/class/asuslib /sys/class/power_supply /sys/class/typec /sys/class/power_supply/*; do
+                if [ -d "${'$'}d" ]; then
+                    printf '%s\n' "${'$'}d"
+                    ls -1 "${'$'}d" 2>/dev/null | grep -Ei 'bypass|charg|battery|usb|port|pd|power|suspend' | head -n 20
+                else printf '%s unavailable\n' "${'$'}d"; fi
+            done | head -n 70
             printf '\nPower supply telemetry (read-only):\n'
             for d in /sys/class/power_supply/* /sys/class/typec/port*; do
-                [ -d "DOLLARd" ] || continue
+                [ -d "${'$'}d" ] || continue
                 for k in online current_max voltage_max power_role; do
-                    [ -r "DOLLARd/DOLLARk" ] || continue
-                    printf '%s=' "DOLLARd/DOLLARk"; cat "DOLLARd/DOLLARk" 2>/dev/null
+                    [ -r "${'$'}d/${'$'}k" ] || continue
+                    printf '%s=' "${'$'}d/${'$'}k"; cat "${'$'}d/${'$'}k" 2>/dev/null
                 done
             done | head -n 40
             printf '\nCharging-related Binder services (inventory only):\n'
@@ -86,222 +87,9 @@ internal object AsusChargingBackend {
             printf '\nGame Genie package candidates:\n'
             pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
         """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}d" ]; then
-                    printf '%s\n' "${'d"
-                    ls -1 "DOLLARd" 2>/dev/null | grep -Ei 'bypass|charg|battery|usb|port|pd|power' | head -n 35
-                else printf '%s unavailable\n' "DOLLARd"; fi
-            done
-            printf '\nPower supply telemetry (read-only):\n'
-            for d in /sys/class/power_supply/* /sys/class/typec/port*; do
-                [ -d "DOLLARd" ] || continue
-                for k in online current_max voltage_max power_role; do
-                    [ -r "DOLLARd/DOLLARk" ] || continue
-                    printf '%s=' "DOLLARd/DOLLARk"; cat "DOLLARd/DOLLARk" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}d"
-                    ls -1 "${'d" 2>/dev/null | grep -Ei 'bypass|charg|battery|usb|port|pd|power' | head -n 35
-                else printf '%s unavailable\n' "DOLLARd"; fi
-            done
-            printf '\nPower supply telemetry (read-only):\n'
-            for d in /sys/class/power_supply/* /sys/class/typec/port*; do
-                [ -d "DOLLARd" ] || continue
-                for k in online current_max voltage_max power_role; do
-                    [ -r "DOLLARd/DOLLARk" ] || continue
-                    printf '%s=' "DOLLARd/DOLLARk"; cat "DOLLARd/DOLLARk" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}d" 2>/dev/null | grep -Ei 'bypass|charg|battery|usb|port|pd|power' | head -n 35
-                else printf '%s unavailable\n' "${'d"; fi
-            done
-            printf '\nPower supply telemetry (read-only):\n'
-            for d in /sys/class/power_supply/* /sys/class/typec/port*; do
-                [ -d "DOLLARd" ] || continue
-                for k in online current_max voltage_max power_role; do
-                    [ -r "DOLLARd/DOLLARk" ] || continue
-                    printf '%s=' "DOLLARd/DOLLARk"; cat "DOLLARd/DOLLARk" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}d"; fi
-            done
-            printf '\nPower supply telemetry (read-only):\n'
-            for d in /sys/class/power_supply/* /sys/class/typec/port*; do
-                [ -d "${'d" ] || continue
-                for k in online current_max voltage_max power_role; do
-                    [ -r "DOLLARd/DOLLARk" ] || continue
-                    printf '%s=' "DOLLARd/DOLLARk"; cat "DOLLARd/DOLLARk" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}d" ] || continue
-                for k in online current_max voltage_max power_role; do
-                    [ -r "${'d/DOLLARk" ] || continue
-                    printf '%s=' "DOLLARd/DOLLARk"; cat "DOLLARd/DOLLARk" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}d/${'k" ] || continue
-                    printf '%s=' "DOLLARd/DOLLARk"; cat "DOLLARd/DOLLARk" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}k" ] || continue
-                    printf '%s=' "${'d/DOLLARk"; cat "DOLLARd/DOLLARk" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}d/${'k"; cat "DOLLARd/DOLLARk" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}k"; cat "${'d/DOLLARk" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}d/${'k" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
-        return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
-            inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
-    }
-}k" 2>/dev/null
-                done
-            done | head -n 40
-            printf '\nCharging-related Binder services (inventory only):\n'
-            service list 2>/dev/null | grep -Ei 'asus|charg|battery|health|power|gamegenie' | head -n 35
-            printf '\nVendor HAL names (inventory only):\n'
-            if command -v lshal >/dev/null 2>&1; then
-                lshal 2>/dev/null | grep -Ei 'asus|charg|battery|health|power' | head -n 25
-            fi
-            printf '\nGame Genie package candidates:\n'
-            pm list packages 2>/dev/null | grep -Ei 'asus.*(game|rog)|gamegenie' | head -n 20
-        """.trimIndent()
-        val inventory = run(script, identity)
+        val inventory = try { run(script, identity) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: Exception) { "Optional inventory failed: " + (error.message ?: "unknown") }
         return "${firmwareProfile}\nPrivilege UID: ${identity.uid}\n${observation.summary()}\n" +
             inventory + "\nInventory only; absent entries can also mean access denied. No hardware power path is proven."
     }
