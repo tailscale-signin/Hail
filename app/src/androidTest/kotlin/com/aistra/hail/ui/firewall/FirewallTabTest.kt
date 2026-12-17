@@ -236,14 +236,17 @@ class FirewallTabTest {
                 }
                 adapter.setMode(FirewallMode.WHITELIST)
                 holder.bind(app.copy(isSelected = true))
-                assertEquals(context.getString(FirewallR.string.hail_fw_rule_whitelist_allow),
+                assertEquals(context.getString(FirewallR.string.hail_fw_rule_whitelist_allow) + " · " +
+                    context.getString(FirewallR.string.hail_protection_loading),
                     holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_packageName).text.toString())
                 holder.bind(app.copy(isSelected = false))
-                assertEquals(context.getString(FirewallR.string.hail_fw_rule_whitelist_block),
+                assertEquals(context.getString(FirewallR.string.hail_fw_rule_whitelist_block) + " · " +
+                    context.getString(FirewallR.string.hail_protection_loading),
                     holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_packageName).text.toString())
                 adapter.setMode(FirewallMode.FOCUS_TRACKER)
                 holder.bind(app.copy(isSelected = true, appFirewallMode = FirewallTargets.APP_MODE_INHERIT))
-                assertEquals(context.getString(FirewallR.string.hail_fw_rule_focus),
+                assertEquals(context.getString(FirewallR.string.hail_fw_rule_focus) + " · " +
+                    context.getString(FirewallR.string.hail_protection_loading),
                     holder.itemView.findViewById<TextView>(FirewallR.id.hail_fw_packageName).text.toString())
                 adapter.setMode(FirewallMode.HYBRID)
                 adapter.setExpanded(app.key, false)

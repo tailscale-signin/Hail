@@ -5,20 +5,30 @@ set -euo pipefail
 api="${1:?Expected Android API level (29 or 30)}"
 [[ $api == 29 || $api == 30 ]]
 [[ ${GITHUB_ACTIONS:-} == true ]]
-serial=$(timeout 10s adb get-serialno | tr -d '\r')
-properties=$(timeout 10s adb shell getprop)
-[[ $serial == emulator-* ]]
-grep -Eq '\[(ro.kernel.qemu|ro.boot.qemu)\]: \[1\]' <<< "$properties"
-test "$(timeout 10s adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
-test "$(timeout 10s adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
-test "$(timeout 10s adb shell am get-current-user | tr -d '\r')" = 0
-
 report="app/build/outputs/androidTest-results/shortcut-icons-api-$api"
 mkdir -p "$report"
 exec > >(tee "$report/setup.log") 2>&1
+trap 'echo "Shortcut icon setup failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+# boot_completed can precede user and package-manager readiness, especially on API 29.
+# Retry only read-only admission, never installation or the instrumentation test.
+serial=$(timeout 10s adb get-serialno | tr -d '\r')
+[[ $serial == emulator-* ]]
+properties=$(timeout 10s adb shell getprop)
 printf '%s\n' "$properties" > "$report/device-properties.txt"
-launcher_component=$(timeout 10s adb shell cmd package resolve-activity --brief --user 0 \
-    -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | awk '/\// { home=$0 } END { print home }')
+grep -Eq '\[(ro.kernel.qemu|ro.boot.qemu)\]: \[1\]' <<< "$properties"
+test "$(timeout 10s adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$api"
+test "$(timeout 10s adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+launcher_component=""
+for attempt in $(seq 1 30); do
+    current_user=$(timeout 10s adb shell am get-current-user | tr -d '\r') || current_user=""
+    launcher_component=$(timeout 10s adb shell cmd package resolve-activity --brief --user 0 \
+        -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | awk '/\// { home=$0 } END { print home }') || launcher_component=""
+    printf 'Admission attempt %s: user=%s home=%s\n' "$attempt" "$current_user" "$launcher_component"
+    if [[ $current_user == 0 && $launcher_component == com.android.launcher3/* ]]; then break; fi
+    sleep 2
+done
+[[ $current_user == 0 ]]
 [[ $launcher_component == com.android.launcher3/* ]]
 printf '%s\n' "$launcher_component" > "$report/resolved-home.txt"
 
