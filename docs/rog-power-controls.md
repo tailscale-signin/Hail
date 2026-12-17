@@ -1,0 +1,18 @@
+# ASUS ROG power controls
+
+The ASUS ROG tab now includes a Power & performance modes panel. Use native System modes for X Mode, Dynamic, Ultra Durable and firmware-dependent variants. The panel captures read-only, scalar OEM settings for each selected native mode and exports differences. This is an investigation feature: no undocumented OEM mode writes or guessed Binder transaction codes are permitted.
+
+Android Battery Saver is a separate control. Authorized owner-user Shizuku on ASUS Android 9+ can request Android's documented shell power mode; Hail checks PowerManager.isPowerSaveMode before reporting success. Android may refuse the request while plugged in. No attempt is made to simulate unplugging.
+
+On Home, long-press an installed app and select ASUS / app battery controls. Open the native app details and Battery usage page, or explicitly choose Android background restriction. This latter option changes RUN_ANY_IN_BACKGROUND, verifies readback and restores the saved prior mode (or default if removing an externally applied restriction). System apps, shared-UID apps, Hail itself and secondary Android users must use native settings. Restrictions can delay notifications, sync and jobs. No automatic foreground X Mode switching or OEM per-app performance profile is implied.
+
+The green battery badge is bottom-right, independent from the firewall badge at top-right. Its source is a bounded Shizuku query of actual Android background restrictions, not a saved preference. Inaccessible, unrecognized, or stale/disconnected observations must not imply successful application. The Home list refreshes on resume and after a menu operation; repeated queries are cached briefly.
+
+## Device qualification
+
+1. On the ROG Phone 9 Pro, manually select Dynamic, X Mode and Ultra Durable, capture each in the ASUS ROG panel, and export the report. Verify each setting against the actual native label. For more modes use native Settings or Armoury Crate.
+2. Unplug if necessary, toggle Android Battery Saver, verify actual native state and restore original state.
+3. Choose a nonessential user-installed app on Home, add background restriction, check the battery badge and native battery usage settings, remove the restriction and verify original state/badge removal. Check firewall badge independence and recycled rows.
+4. Verify behavior when Shizuku is disconnected, permission is denied, native app settings change externally, and the app is unavailable or shares its UID. Direct ASUS per-app saver and OEM X Mode writes remain unqualified until there is firmware-specific evidence.
+
+References: ASUS System modes https://rog.asus.com/support/faq/1043103/ ; ASUS X Mode https://rog.asus.com/support/faq/1037140/ ; Android per-app background restriction https://source.android.com/docs/core/power/app_mgmt .
