@@ -8,6 +8,11 @@ import android.os.SystemClock
 import com.aistra.hail.utils.DecisionLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -48,6 +53,8 @@ internal object ChargingRuntime {
     private var lastWrite = 0L
     private var first: ChargingObservation? = null
     private var second: ChargingObservation? = null
+    private var firstModes: Map<String, String> = emptyMap()
+    private var secondModes: Map<String, String> = emptyMap()
     private var qualificationIdentity: AsusChargingBackend.Identity? = null
     private var lastMessage = ""
     private val recentCurrent = ArrayDeque<Pair<Long, Int>>()
@@ -82,10 +89,43 @@ internal object ChargingRuntime {
         val evidence: String = "No qualification captures")
     private val qualificationMutable = MutableStateFlow(QualificationProgress())
     val qualification = qualificationMutable.asStateFlow()
+    data class DelayedCapture(val running: Boolean = false, val message: String = "")
+    private val delayedMutable = MutableStateFlow(DelayedCapture())
+    val delayedCapture = delayedMutable.asStateFlow()
+    private val captureScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var captureJob: Job? = null
+
+    // UI-thread entry points. Only read-only probes and a qualification record are
+    // involved; no foreground-service exemption or wake lock is requested.
+    fun scheduleCapture(context: Context, step: Int) {
+        if (captureJob?.isActive == true) return
+        val expected = AsusChargingBackend.identity()
+        if (expected == null) {
+            delayedMutable.value = DelayedCapture(message = "Authorized Shizuku required")
+            return
+        }
+        val app = context.applicationContext
+        delayedMutable.value = DelayedCapture(true, "Capture in 20 seconds: switch to the game now")
+        captureJob = captureScope.launch {
+            try {
+                delay(20_000)
+                delayedMutable.value = DelayedCapture(true, "Capturing native charging state")
+                val result = capture(app, step, expected)
+                delayedMutable.value = DelayedCapture(message = result)
+            } catch (cancelled: CancellationException) {
+                delayedMutable.value = DelayedCapture(message = "Delayed capture cancelled")
+                throw cancelled
+            } catch (error: Exception) {
+                delayedMutable.value = DelayedCapture(message = error.message ?: "Delayed capture failed")
+            }
+        }
+    }
+    fun cancelCapture() { captureJob?.cancel() }
 
     suspend fun resetQualification() = withContext(Dispatchers.IO) {
         lock.withLock {
             first = null; second = null; qualificationIdentity = null
+            firstModes = emptyMap(); secondModes = emptyMap()
             qualificationMutable.value = QualificationProgress()
         }
     }
@@ -113,7 +153,7 @@ internal object ChargingRuntime {
         lock.withLock { ChargingStore(context).save(config) }
     }
 
-    suspend fun capture(context: Context, step: Int): String = withContext(Dispatchers.IO) {
+    suspend fun capture(context: Context, step: Int, expected: AsusChargingBackend.Identity? = null): String = withContext(Dispatchers.IO) {
         lock.withLock {
             val store = ChargingStore(context)
             check(!store.config().enabled && !store.pending()) { "Stop automation and restore charging first" }
@@ -122,30 +162,48 @@ internal object ChargingRuntime {
                 "Use wired power, a healthy battery temperature and 25–85% charge"
             }
             val id = requireNotNull(AsusChargingBackend.identity()) { "Supported ASUS and authorized Shizuku required" }
+            check(expected == null || expected == id) { "Shizuku session changed; restart qualification" }
+            check(step == 0 || (qualificationIdentity == id && qualificationMutable.value.step == step)) {
+                "Qualification stage changed; restart or use the current stage"
+            }
             val observation = AsusChargingBackend.observe(id)
+            var scanNote = ""
+            val modes = try { AsusChargingBackend.differential(id) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                scanNote = "\nAdditional mode scan unavailable: " + (error.message ?: "unknown error")
+                emptyMap()
+            }
+            check(AsusChargingBackend.identity() == id) { "Shizuku session changed during capture" }
+            val captureNote = "\nRead-only mode attributes: ${modes.size}; battery: $battery" + scanNote
             when (step) {
                 0 -> {
                     first = observation; second = null; qualificationIdentity = id
-                    qualificationMutable.value = QualificationProgress(1, id, "OFF: " + observation.summary())
+                    firstModes = modes; secondModes = emptyMap()
+                    qualificationMutable.value = QualificationProgress(1, id, "OFF: " + observation.summary() + captureNote)
                     "Normal charging captured; enable native Game Genie bypass, then capture ON"
                 }
                 1 -> {
                     check(first != null && qualificationIdentity == id) { "Capture normal charging again" }
-                    second = observation
+                    second = observation; secondModes = modes
                     qualificationMutable.value = QualificationProgress(2, id,
-                        "OFF: " + requireNotNull(first).summary() + "\nON: " + observation.summary())
+                        qualificationMutable.value.evidence + "\nON: " + observation.summary() + captureNote)
                     "Native bypass captured; turn it OFF, then capture restored state"
                 }
                 2 -> {
                     check(qualificationIdentity == id) { "Connection changed; start again" }
                     val endpoints = ChargingQualification.candidates(requireNotNull(first), requireNotNull(second), observation)
+                    val changes = ChargingDifferential.reversibleChanges(firstModes, secondModes, modes)
                     val evidence = "OFF: " + requireNotNull(first).summary() +
-                        "\nON: " + requireNotNull(second).summary() + "\nRESTORED: " + observation.summary()
+                        "\nON: " + requireNotNull(second).summary() + "\nRESTORED: " + observation.summary() + captureNote +
+                        "\nReversible native mode changes (read-only, not write authorization):\n" +
+                        changes.take(60).joinToString("\n").ifEmpty { "None observed; access or timing may be limiting" }
                     qualificationMutable.value = QualificationProgress(2, id, evidence)
                     val endpoint = endpoints.firstOrNull() ?: error(
                         "No readable/write-eligible allowlisted candidate followed OFF/ON/OFF; review capture evidence")
                     store.qualify(ChargingGrant(endpoint, id.fingerprint, id.uid))
                     first = null; second = null; qualificationIdentity = null
+                    firstModes = emptyMap(); secondModes = emptyMap()
                     qualificationMutable.value = QualificationProgress(evidence = evidence +
                         "\nSelected: " + endpoint.name)
                     "Candidate qualified: ${endpoint.name}. Automated writes require readback; electrical bypass is not proven."
