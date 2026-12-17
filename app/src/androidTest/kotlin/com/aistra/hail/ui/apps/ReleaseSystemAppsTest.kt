@@ -35,6 +35,13 @@ class ReleaseSystemAppsTest {
     private val target = "com.aistra.hail"
     private fun text(id: Int) = By.text(context.getString(id))
     private fun res(name: String) = By.res(target, name)
+    // Legacy APKs expose the package as app_desc; current builds display protection
+    // status there. Search is still by exact package and selection uses its app label.
+    private fun searchedApp(pkg: String, currentFork: Boolean): BySelector =
+        if (currentFork) res("app_name").textContains(
+            pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES).loadLabel(pm).toString())
+        else res("app_desc").text(pkg)
+
 
     private fun await(selector: BySelector) = requireNotNull(device.wait(Until.findObject(selector), 12_000)) {
         uiFailure("Missing $selector")
@@ -103,7 +110,8 @@ class ReleaseSystemAppsTest {
         finally { host.uiAutomation.dropShellPermissionIdentity() }
     }
 
-    private fun configure(packages: List<String>, systemApps: Boolean = true, legacyFilterPrompt: Boolean = true) {
+    private fun configure(packages: List<String>, systemApps: Boolean = true, legacyFilterPrompt: Boolean = true,
+                          currentFork: Boolean = false) {
         await(res("nav_settings")).click()
         await(text(R.string.working_mode)).click()
         await(text(R.string.mode_shizuku_disable)).click()
@@ -118,7 +126,7 @@ class ReleaseSystemAppsTest {
         menu(R.string.action_search, "action_search")
         for (pkg in packages) {
             await(res("search_src_text")).text = pkg
-            val desc = await(res("app_desc").text(pkg))
+            val desc = await(searchedApp(pkg, currentFork))
             val star = generateSequence(desc) { it.parent }.firstNotNullOf { it.findObject(res("app_star")) }
             if (!star.isChecked) star.click()
             assertTrue(device.wait(Until.hasObject(res("app_star").checked(true)), 5_000))
@@ -295,7 +303,7 @@ class ReleaseSystemAppsTest {
             if (upgrade) packages.forEach { expectSetting(it, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER) }
             else packages.forEach { setFixture(it, enabled) }
             context.startActivity(requireNotNull(pm.getLaunchIntentForPackage(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            if (!upgrade) configure(packages, legacyFilterPrompt = !fork)
+            if (!upgrade) configure(packages, legacyFilterPrompt = !fork, currentFork = fork)
             if (fork) {
                 await(res("nav_settings")).click()
                 settingsItem(R.string.debug_logging, expectedChecked = true)
@@ -331,12 +339,12 @@ class ReleaseSystemAppsTest {
                 menu(R.string.action_search, "action_search")
                 await(res("search_src_text")).text = packages.first()
                 assertOutcome(frozenCount = 1) {
-                    await(res("app_desc").text(packages.first())).longClick()
+                    await(searchedApp(packages.first(), currentFork = true)).longClick()
                     await(text(R.string.disable_app)).click()
                     expectSetting(packages.first(), disableState)
                 }
                 assertOutcome {
-                    await(res("app_desc").text(packages.first())).longClick()
+                    await(searchedApp(packages.first(), currentFork = true)).longClick()
                     await(text(R.string.enable_app)).click()
                     expectSetting(packages.first(), enabled)
                 }
