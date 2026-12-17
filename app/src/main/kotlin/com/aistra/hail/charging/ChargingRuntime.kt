@@ -50,6 +50,26 @@ internal object ChargingRuntime {
     private var second: ChargingObservation? = null
     private var qualificationIdentity: AsusChargingBackend.Identity? = null
     private var lastMessage = ""
+    data class QualificationProgress(val step: Int = 0, val identity: AsusChargingBackend.Identity? = null,
+        val evidence: String = "No qualification captures")
+    private val qualificationMutable = MutableStateFlow(QualificationProgress())
+    val qualification = qualificationMutable.asStateFlow()
+
+    suspend fun resetQualification() = withContext(Dispatchers.IO) {
+        lock.withLock {
+            first = null; second = null; qualificationIdentity = null
+            qualificationMutable.value = QualificationProgress()
+        }
+    }
+
+    suspend fun discover(): String = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val id = requireNotNull(AsusChargingBackend.identity()) {
+                "Unsupported model/user or authorized shell/root Shizuku not ready"
+            }
+            AsusChargingBackend.discover(id)
+        }
+    }
 
     private fun publish(message: String, battery: BatteryReading?, store: ChargingStore) {
         mutable.value = Snapshot(message, battery, store.grant()?.endpoint?.name, store.pending())
@@ -75,18 +95,30 @@ internal object ChargingRuntime {
             val id = requireNotNull(AsusChargingBackend.identity()) { "Supported ASUS and authorized Shizuku required" }
             val observation = AsusChargingBackend.observe(id)
             when (step) {
-                0 -> { first = observation; second = null; qualificationIdentity = id; "Normal charging captured" }
+                0 -> {
+                    first = observation; second = null; qualificationIdentity = id
+                    qualificationMutable.value = QualificationProgress(1, id, "OFF: " + observation.summary())
+                    "Normal charging captured; enable native Game Genie bypass, then capture ON"
+                }
                 1 -> {
                     check(first != null && qualificationIdentity == id) { "Capture normal charging again" }
                     second = observation
-                    "Native bypass captured"
+                    qualificationMutable.value = QualificationProgress(2, id,
+                        "OFF: " + requireNotNull(first).summary() + "\nON: " + observation.summary())
+                    "Native bypass captured; turn it OFF, then capture restored state"
                 }
                 2 -> {
                     check(qualificationIdentity == id) { "Connection changed; start again" }
                     val endpoints = ChargingQualification.candidates(requireNotNull(first), requireNotNull(second), observation)
-                    val endpoint = endpoints.firstOrNull() ?: error("No allowlisted control followed all three native transitions")
+                    val evidence = "OFF: " + requireNotNull(first).summary() +
+                        "\nON: " + requireNotNull(second).summary() + "\nRESTORED: " + observation.summary()
+                    qualificationMutable.value = QualificationProgress(2, id, evidence)
+                    val endpoint = endpoints.firstOrNull() ?: error(
+                        "No readable/write-eligible allowlisted candidate followed OFF/ON/OFF; review capture evidence")
                     store.qualify(ChargingGrant(endpoint, id.fingerprint, id.uid))
                     first = null; second = null; qualificationIdentity = null
+                    qualificationMutable.value = QualificationProgress(evidence = evidence +
+                        "\nSelected: " + endpoint.name)
                     "Candidate qualified: ${endpoint.name}. Automated writes require readback; electrical bypass is not proven."
                 }
                 else -> error("Unknown capture step")
@@ -102,6 +134,11 @@ internal object ChargingRuntime {
             try {
                 if (config.boost && (battery.percent == 100 || !battery.wired)) {
                     config = config.copy(boost = false)
+                    store.save(config)
+                }
+                if (config.startWithinRange && (!config.enabled || config.boost ||
+                        battery.percent?.let { it <= config.range.lower } == true || store.pending())) {
+                    config = config.copy(startWithinRange = false)
                     store.save(config)
                 }
                 if (!config.enabled && !store.pending()) {
@@ -145,7 +182,8 @@ internal object ChargingRuntime {
                     return@withLock
                 }
                 val action = ChargingPolicy.decide(config.enabled, battery.wired, battery.percent,
-                    config.range, config.mode, config.boost, store.pending(), battery.healthy)
+                    config.range, config.mode, config.boost, store.pending(), battery.healthy,
+                    config.startWithinRange)
                 when (action) {
                     ChargingAction.ENABLE -> {
                         // Rate-limit activation only; release is never delayed by the activation cooldown.
@@ -156,6 +194,7 @@ internal object ChargingRuntime {
                         store.pending(true); uncertainWrite = true
                         AsusChargingBackend.set(grant.endpoint, 0, 1, identity)
                         uncertainWrite = false; ownedInProcess = true
+                        if (config.startWithinRange) store.save(config.copy(startWithinRange = false))
                         lastWrite = SystemClock.elapsedRealtime()
                         publish("Native bypass request read back; measuring current", battery, store)
                     }
@@ -176,7 +215,7 @@ internal object ChargingRuntime {
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
+            catch (error: Exception) {
                 // Never replay an uncertain enable. Recovery first on the next authorized observation.
                 if (store.pending()) {
                     uncertainWrite = true
@@ -184,7 +223,8 @@ internal object ChargingRuntime {
                     runCatching { store.save(store.config().copy(enabled = false, boost = false)) }
                 }
                 publish(if (store.pending()) "Charging control uncertain — restoration pending"
-                    else "Charging control unavailable; no bypass claimed", battery, store)
+                    else "Charging control unavailable; no bypass claimed: " +
+                        (error.message ?: error.javaClass.simpleName).take(240), battery, store)
             }
         }
     }
