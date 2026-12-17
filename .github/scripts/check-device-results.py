@@ -6,6 +6,9 @@ import sys
 import xml.etree.ElementTree as ET
 
 expected = {
+    ("FirewallNetworkTest", "networkProbeRequiresControlsForTcpUdpAndExistingConnections"),
+    ("FirewallNetworkTest", "forceStopAutoFreezeRepeatsAfterExternalLaunchWithoutReopeningHail"),
+    ("FirewallNetworkTest", "notificationAllowsReleaseOnlyManualOwnershipThroughTheQueue"),
     ("TrackerScanIntegrationTest", "installedDexAndManifestInspectionRemainReadOnlyAndShared"),
     ("TrackerScanIntegrationTest", "packageUpdateKeepsCompleteHistoryAndProfilesDoNotBorrowResults"),
     ("TrackerLabelsTest", "privacyPayloadAndCategoryVisibilityPreserveFreezeRiskAndRowSelection"),

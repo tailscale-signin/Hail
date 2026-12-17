@@ -571,7 +571,7 @@ object PerUidFirewall {
         return foregroundGroup(context, uid)
     }
 
-    private suspend fun foregroundGroup(context: Context, uid: Int): List<String> {
+    internal suspend fun foregroundGroup(context: Context, uid: Int): List<String> {
         val user = uid / AppIds.PER_USER_RANGE
         val localUser = context.applicationInfo.uid / AppIds.PER_USER_RANGE
         val names = if (user == localUser) context.packageManager.getPackagesForUid(uid)?.toList().orEmpty()

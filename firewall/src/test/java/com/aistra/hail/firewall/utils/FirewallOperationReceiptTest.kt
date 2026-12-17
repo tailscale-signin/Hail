@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FirewallOperationReceiptTest {
+    @Test fun helperLivenessMayRetryWithinExistingBoundsButLinkageCannot() {
+        for (code in listOf("SHIZUKU_HEALTH_TIMEOUT", "SHIZUKU_HEALTH_BUSY", "SHIZUKU_HEALTH_FAILED")) {
+            assertTrue(FirewallRetryPolicy.mayRetry(listOf("[$code]")))
+            assertEquals(setOf(code), FirewallFailureCategories.of(listOf("[$code]")))
+        }
+        assertFalse(FirewallRetryPolicy.mayRetry(listOf("[SHIZUKU_API_LINKAGE] [UID_CAPABILITY_UNAVAILABLE]")))
+        assertFalse(FirewallRetryPolicy.mayRetry(listOf("[SHIZUKU_HEALTH_FAILED] [UID_CAPABILITY_UNAVAILABLE]")))
+    }
+
     private fun receipt(errors: Map<String, String> = emptyMap()) = FirewallOperationReceipt(
         FirewallOperationKind.ENABLE, "SHIZUKU", false, errors, false, false, true, false, false)
 
@@ -139,5 +148,16 @@ class FirewallOperationReceiptTest {
         assertTrue(value.contains("Absent unowned app targets skipped: 1"))
         assertFalse(value.contains("private.removed.app"))
         assertFalse(receipt().copy(watcherStatus = "private.foreground.app").diagnosticSummary().contains("private.foreground.app"))
+    }
+
+    @Test fun plannedStartsAreNotLabeledAsCrashesAndOnlyKnownCounterNamesAreExported() {
+        val value = receipt().copy(watcherRestarts = 23,
+            watcherLifecycleCounts = mapOf("plannedStarts" to 24, "failedStarts" to 0,
+                "private.account.identifier" to 999)).diagnosticSummary()
+        assertTrue(value.contains("Foreground watcher start attempts after first: 23"))
+        assertTrue(value.contains("Foreground watcher plannedStarts: 24"))
+        assertTrue(value.contains("Foreground watcher failedStarts: 0"))
+        assertFalse(value.contains("Foreground watcher restarts:"))
+        assertFalse(value.contains("private.account.identifier"))
     }
 }

@@ -16,6 +16,15 @@ object UpdateChecker {
 
     data class Release(val tag: String, val url: String)
 
+    /** A library BuildConfig may lag the installed host APK; it is not update/version evidence. */
+    fun installedVersion(context: Context): String? = runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName?.takeIf(String::isNotBlank)
+    }.getOrNull()
+
+    fun installedVersionLabel(context: Context): String = installedVersion(context)
+        ?: context.getString(R.string.hail_protection_version_unavailable)
+
     fun isNewer(remote: String, local: String): Boolean {
         val r = parts(remote)
         val l = parts(local)

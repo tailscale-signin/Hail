@@ -1,6 +1,7 @@
 package com.aistra.hail.firewall.trackers.ui
 
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.trackers.TrackerCategory
@@ -39,6 +40,10 @@ object TrackerDisplaySettings {
         column.addView(visibilityButton)
         val automatic = checkbox(R.string.hail_tracker_auto_scan, TrackerPreferences.automaticScanning(context))
         column.addView(trackerText(context, context.getString(R.string.hail_tracker_offline_note)))
+        column.addView(trackerButton(context, context.getString(R.string.hail_tracker_catalog_import)) {
+            context.startActivity(Intent(context, TrackerCatalogImportActivity::class.java))
+        })
+        column.addView(trackerText(context, context.getString(R.string.hail_tracker_catalog_trust)))
         column.addView(trackerButton(context, context.getString(R.string.hail_tracker_scan_apps)) {
             scope.launch {
                 try {

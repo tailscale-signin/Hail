@@ -181,6 +181,23 @@
             </intent-filter>
         </receiver>
 
+        <activity android:name=".charging.ChargingSettingsActivity" android:exported="false" android:theme="@style/Theme.Hail"/>
+        <receiver android:name=".charging.ChargingBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <service android:name=".charging.ChargingMonitorService" android:exported="false"
+                android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                    android:value="User-enabled continuous native charging threshold monitoring and recovery"/>
+        </service>
+        <service android:name=".charging.ChargingTileService" android:exported="true"
+                android:icon="@drawable/ic_round_frozen" android:label="@string/charging_protection_title"
+                android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
         <service
                 android:name=".widget.AllAppsWidgetService"
                 android:permission="android.permission.BIND_REMOTEVIEWS"

@@ -51,4 +51,31 @@ class PriorityMutationGateTest {
         try { gate.withLock { error("expected") } } catch (_: IllegalStateException) { }
         assertEquals(42, gate.withLock { 42 })
     }
+
+    @Test fun queuedCancellationAndFailureKeepHoldTimeSeparateFromQueueTime() = runTest {
+        var clock = 0L
+        val gate = PriorityMutationGate { clock }
+        val release = CompletableDeferred<Unit>()
+        launch { gate.withLock { release.await() } }
+        runCurrent()
+        assertEquals(true, gate.stats().running)
+        clock = 5_000_000
+        val cancelled = launch { gate.withLock { error("A cancelled queued request must not run") } }
+        runCurrent()
+        assertEquals(1, gate.stats().waiting)
+        clock = 9_000_000
+        cancelled.cancelAndJoin()
+        assertEquals(1L, gate.stats().cancellations)
+        assertEquals(0L, gate.stats().completedHolds)
+        clock = 12_000_000
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(false, gate.stats().running)
+        assertEquals(12L, gate.stats().totalHoldMs)
+        assertEquals(0L, gate.stats().totalWaitMs)
+        try { gate.withLock { clock = 15_000_000; error("expected") } } catch (_: IllegalStateException) { }
+        assertEquals(2L, gate.stats().completedHolds)
+        assertEquals(15L, gate.stats().totalHoldMs)
+        assertEquals(12L, gate.stats().maximumHoldMs)
+    }
 }

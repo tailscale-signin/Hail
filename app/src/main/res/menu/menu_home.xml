@@ -15,6 +15,7 @@
             app:showAsAction="always"
             tools:ignore="AlwaysShowAction"/>
     <group android:id="@+id/group_freeze_current">
+        <item android:id="@+id/action_bulk_preview" android:title="@string/home_bulk_preview_title" app:showAsAction="never" />
         <item
                 android:id="@+id/action_freeze_current"
                 android:title="@string/action_freeze_current"

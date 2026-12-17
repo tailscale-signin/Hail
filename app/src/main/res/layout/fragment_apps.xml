@@ -5,6 +5,19 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
+    <com.google.android.material.textview.MaterialTextView
+        android:id="@+id/apps_protection_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp"
+        android:gravity="center_vertical"
+        android:background="?attr/selectableItemBackground"
+        android:text="@string/hail_protection_loading"
+        android:textAppearance="@style/TextAppearance.Hail.BodySmall"
+        android:textColor="?attr/colorOnSurfaceVariant" />
+
     <LinearLayout
         android:id="@+id/apps_sort_controls"
         android:layout_width="match_parent"

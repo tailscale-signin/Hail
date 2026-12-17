@@ -10,7 +10,7 @@ public final class FirewallProbeActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         TextView text = new TextView(this);
-        text.setText("Hail firewall fixture\nHost TCP traffic and worker heartbeat");
+        text.setText("Hail firewall fixture\nHost TCP, persistent TCP, UDP and worker heartbeat");
         text.setPadding(32, 64, 32, 32);
         setContentView(text);
     }

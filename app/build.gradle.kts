@@ -29,8 +29,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 23
         targetSdk = 37
-        versionCode = 70
-        versionName = "1.13.33"
+        versionCode = 71
+        versionName = "1.13.34"
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$fullCommitHash\"")
     }
 
@@ -128,4 +128,26 @@ dependencies {
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.uiautomator)
+}
+
+// Keep runtime and instrumentation requirements separate. The BOM version alone
+// cannot establish an AAR's minimum Android version.
+tasks.register("writeDependencyQualificationInventory") {
+    group = "verification"
+    description = "Record resolved runtime and test artifacts for the API 23 compatibility audit"
+    doLast {
+        val report = layout.buildDirectory.file("reports/hail/dependency-inventory.tsv").get().asFile
+        report.parentFile.mkdirs()
+        val rows = listOf("releaseRuntimeClasspath", "debugAndroidTestRuntimeClasspath").flatMap { name ->
+            // Project components expose several AGP secondary artifacts. Their manifests
+            // are checked by the normal build; inspect published dependency AARs here.
+            configurations.getByName(name).incoming.artifactView {
+                componentFilter { it is org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            }.artifacts.artifacts.map { artifact ->
+                listOf(name, artifact.id.componentIdentifier.displayName, artifact.file.extension, artifact.file.absolutePath)
+                    .joinToString("\t")
+            }
+        }
+        report.writeText("configuration\tcoordinate\ttype\tpath\n" + rows.sorted().joinToString("\n") + "\n")
+    }
 }

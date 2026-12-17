@@ -9,6 +9,8 @@ import kotlinx.coroutines.CancellationException
 /** A current-user package view scoped to one refresh or batch. No state survives a mutation. */
 class PackageLookup(private val mode: String, private val trace: DecisionTrace? = null,
                     private val isCancelled: () -> Boolean = { false }) {
+    private val backendEpoch = ShizukuConnection.state.value.generation
+    private fun absenceKey(pkg: String) = ConfirmedAbsenceCache.Key(pkg, HPackages.myUserId, mode, backendEpoch)
     private val local by lazy { HPackages.packagesForUser() }
     val shizuku by lazy {
         if (mode == HailData.MODE_SHIZUKU_DISABLE && HShizuku.isAuthorized(trace))
@@ -26,7 +28,13 @@ class PackageLookup(private val mode: String, private val trace: DecisionTrace? 
         val privileged = shizuku?.let { service ->
             val result = runCatching { service.find(pkg) }.onFailure { trace?.error("binder_lookup_failed", pkg, it) }.getOrNull()
             trace?.event("lookup", pkg, "reader" to "Shizuku IPackageManager", "found" to (result != null))
-            if (result?.installed == true) return result
+            if (result?.installed == true) {
+                confirmedAbsence.invalidate(listOf(pkg))
+                return result
+            }
+            // A successful installed + retained query is required. A null/error is never negative evidence.
+            if (result?.installed == false && result.info?.uid?.let { it >= 0 && it / 100000 == HPackages.myUserId } == true)
+                confirmedAbsence.remember(absenceKey(pkg), android.os.SystemClock.elapsedRealtime())
             result
         }
         val localRecord = HPackages.findForUser(pkg, trace) { local[it] }
@@ -35,6 +43,7 @@ class PackageLookup(private val mode: String, private val trace: DecisionTrace? 
         val record = if (localRecord?.installed == true) localRecord.copy(
             enabledSetting = privileged?.enabledSetting ?: localRecord.enabledSetting
         ) else privileged ?: localRecord
+        if (record?.installed == true) confirmedAbsence.invalidate(listOf(pkg))
         return root?.get(pkg)?.let {
             trace?.event("lookup", pkg, "reader" to "root pm list packages", "found" to true, "enabled" to it)
             rootRecord(pkg, record, it)
@@ -77,8 +86,14 @@ class PackageLookup(private val mode: String, private val trace: DecisionTrace? 
     }
 
     /** Reuse positive inventory evidence; recheck retained or missing entries before calling them absent. */
-    fun fromInventory(pkg: String, forChange: Boolean = false): UserPackage? {
+    fun fromInventory(pkg: String, forChange: Boolean = false, installedOnly: Boolean = false): UserPackage? {
         val record = inventory[pkg]
+        // Fresh positive inventory always wins. The cache is used only to skip installed-only bulk work.
+        if (record?.installed != true && installedOnly &&
+            confirmedAbsence.contains(absenceKey(pkg), android.os.SystemClock.elapsedRealtime())) {
+            trace?.event("confirmed_absence_reused", pkg, "scope" to "INSTALLED_ONLY", "maxAgeMs" to 30_000)
+            return record?.copy(installed = false) ?: UserPackage(null, false)
+        }
         if (record?.installed != true) return find(pkg) ?: record
         trace?.event("lookup", pkg, "reader" to "current-user batch inventory", "installed" to record.installed)
         val service = shizuku
@@ -176,5 +191,10 @@ class PackageLookup(private val mode: String, private val trace: DecisionTrace? 
             else -> PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         }
         return UserPackage(local?.info, true, setting, inferredSetting = !exact)
+    }
+
+    companion object {
+        private val confirmedAbsence = ConfirmedAbsenceCache()
+        fun invalidateCachedAbsence(packages: Collection<String>? = null) = confirmedAbsence.invalidate(packages)
     }
 }

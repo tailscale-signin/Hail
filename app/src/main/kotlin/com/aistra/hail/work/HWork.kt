@@ -34,7 +34,7 @@ object HWork {
             "workId" to request.id.toString(), "delayMinutes" to minutes, "policy" to "replace")
     }
 
-    fun setAutoFreeze(screenOff: Boolean, source: String = "screen_off") {
+    fun setAutoFreeze(screenOff: Boolean, source: String = "screen_off"): java.util.UUID {
         val delay = if (screenOff) HailData.autoFreezeDelay else 0L
         // Capture the trigger before queueing; never resolve a delayed job relative to "now".
         val input = if (screenOff) workDataOf(
@@ -48,5 +48,6 @@ object HWork {
         WorkManager.getInstance(app).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, request)
         DecisionLog.change(source, true)?.event("work_enqueued", null, "workId" to request.id.toString(),
             "delayMinutes" to delay, "screenOffTrigger" to screenOff, "policy" to "replace")
+        return request.id
     }
 }

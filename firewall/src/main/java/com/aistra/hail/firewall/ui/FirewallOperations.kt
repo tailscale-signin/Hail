@@ -13,6 +13,7 @@ import com.aistra.hail.firewall.utils.FirewallUtils
 import com.aistra.hail.firewall.utils.FirewallOperationReceipt
 import com.aistra.hail.firewall.utils.FirewallReconciler
 import com.aistra.hail.firewall.utils.ManualFirewallState
+import com.aistra.hail.firewall.utils.TimedFirewallPauses
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -142,12 +143,16 @@ object FirewallOperations {
         }
     }
 
-    fun delta(context: Context, keys: List<String>, block: Boolean): Deferred<FirewallOperationReceipt> {
+    fun delta(context: Context, keys: List<String>, block: Boolean,
+        syncSelection: Boolean = false): Deferred<FirewallOperationReceipt> {
         val targets = keys.toList()
-        return submit(context, null) { app ->
+        val operation = submit(context, null) { app ->
             FirewallUtils.deltaResult(app, app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE),
-                targets, block, syncSelection = false)
+                targets, block, syncSelection = syncSelection)
         }
+        // A notification receiver has a bounded lifetime; the existing service owns ongoing work.
+        if (syncSelection) FirewallControlService.start(context.applicationContext)
+        return operation
     }
 
     /** Fresh per-app settings and mode migration are serialized with the actual firewall policy. */
@@ -161,6 +166,7 @@ object FirewallOperations {
                         // A secondary-profile display cache is not installation evidence.
                         uid >= 0 && PerUidFirewall.resolveUidChecked(app, key) == uid
                     }) { "App identity changed; refresh the app list" }
+                    TimedFirewallPauses.cancelForExplicitEdit(app, identities.keys, restoreSelection = true)
                     val beforeMode = prefs.getString(MainActivity.KEY_FIREWALL_MODE, null)
                     val beforeModes = prefs.getString(MainActivity.KEY_APP_MODES, "{}")
                     val plan = AppRuleEdits.plan(FirewallMode.fromName(beforeMode),
@@ -208,6 +214,14 @@ object FirewallOperations {
     fun reconcile(context: Context): Deferred<FirewallOperationReceipt> = submit(context, null) { app ->
         FirewallUtils.reconcileResult(app, app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE))
     }
+
+    internal fun timedPause(context: Context, key: String, durationMs: Long): Deferred<FirewallOperationReceipt> =
+        submit(context, null) { app -> FirewallUtils.timedPauseResult(app,
+            app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE), key, durationMs) }
+
+    internal fun resumeTimedPauses(context: Context, key: String? = null): Deferred<FirewallOperationReceipt> =
+        submit(context, null) { app -> FirewallUtils.resumeTimedPausesResult(app,
+            app.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE), key) }
 
     private fun submit(context: Context, enable: Boolean?, action: suspend (Context) -> FirewallOperationReceipt): Deferred<FirewallOperationReceipt> {
         val app = context.applicationContext

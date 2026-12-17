@@ -32,7 +32,8 @@ data class FirewallOperationReceipt(
     val skippedNotInstalled: Set<String> = emptySet(),
     val watcherObservationOnly: Boolean? = null,
     val watcherStatus: String? = null,
-    val watcherFallbackSampleAgeMs: Long? = null
+    val watcherFallbackSampleAgeMs: Long? = null,
+    val watcherLifecycleCounts: Map<String, Int> = emptyMap()
 ) {
     val canRecover: Boolean get() = !success &&
         RecoveryEligibility.canRestore(backend, manualEnabled || manualIntent,
@@ -51,8 +52,12 @@ data class FirewallOperationReceipt(
         appendLine("Ownership/recovery records present or unreadable: $recoveryRecords")
         appendLine("Automatic protection present or pending: $automaticProtection")
         appendLine("Foreground watcher active: $watcherActive")
-        appendLine("Foreground watcher restarts: ${watcherRestarts?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        appendLine("Foreground watcher start attempts after first: ${watcherRestarts?.takeIf { it >= 0 } ?: "UNKNOWN"}")
         appendLine("Foreground watcher restart counter scope: CURRENT_PROCESS_START_ATTEMPTS_AFTER_FIRST")
+        listOf("startAttempts", "plannedStarts", "recoveryAttempts", "successfulSubscriptions", "failedStarts",
+            "cancelledStarts", "binderInvalidations", "subscriptionFailures").forEach { counter ->
+            appendLine("Foreground watcher $counter: ${watcherLifecycleCounts[counter]?.takeIf { it >= 0 } ?: "UNKNOWN"}")
+        }
         appendLine("Foreground watcher sample age ms: ${watcherSampleAgeMs?.takeIf { it >= 0 } ?: "UNKNOWN"}")
         appendLine("Foreground watcher observation only: ${watcherObservationOnly ?: "UNKNOWN"}")
         appendLine("Foreground watcher health: ${watcherStatus?.takeIf { it in setOf("EVENT_OBSERVER_IDLE", "EVENT_OBSERVER_ACTIVE", "SUBSCRIPTION_CURRENT", "FALLBACK_CURRENT", "FOREGROUND_EVIDENCE_STALE", "INACTIVE") } ?: "UNKNOWN"}")
@@ -108,6 +113,7 @@ internal object FirewallFailureCategories {
         "SNAPSHOT_MAP_CHANGED", "SNAPSHOT_MAP_READ", "SNAPSHOT_CONFIG_MISSING",
         "SNAPSHOT_MAP_MISSING", "SNAPSHOT_CHAIN_MISMATCH", "SHIZUKU_BIND_EXCEPTION",
         "SHIZUKU_BIND_INVALIDATED", "SHIZUKU_BIND_TIMEOUT", "SHIZUKU_SERVER_TOO_OLD",
+        "SHIZUKU_API_LINKAGE", "SHIZUKU_HEALTH_FAILED", "SHIZUKU_HEALTH_TIMEOUT", "SHIZUKU_HEALTH_BUSY",
         "SHIZUKU_MIGRATION_RECOVERY", "SHIZUKU_MIGRATION_DEFERRED", "SHIZUKU_HELPER_UPGRADE_REQUIRED", "ROOT_HELPER_VERSION",
         "ROOT_HELPER_START", "ROOT_REPLY_PENDING", "ROOT_WRITE_UNCERTAIN", "LADB_REPLY_UNCERTAIN",
         "UID_BATCH_SNAPSHOT", "UID_BATCH_READBACK", "UID_RULE_CONFLICT", "UID_RULE_UNCERTAIN", "UID_NOT_BLOCKABLE", "UID_UNRESOLVED", "PACKAGE_NOT_INSTALLED",

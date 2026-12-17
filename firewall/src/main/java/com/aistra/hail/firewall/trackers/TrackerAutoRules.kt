@@ -46,22 +46,27 @@ internal object TrackerAutoRules {
                 // UI selection edits are synchronous on Main. Re-read and merge with no suspension
                 // between the final consent check and commit, while also holding the policy lock.
                 withContext(Dispatchers.Main.immediate) {
-                    if (!eligible(singlePackageUid) ||
-                        (TrackerRepository.results.value[key] as? TrackerScanner.ScanResult.Success)?.installationStamp != result.installationStamp
-                    ) return@withContext false
-                    val before = preferences.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty().toSet()
-                    if (key in before) return@withContext false
-                    val selected = before + key
-                    PrivacyEnforcementCoordinator.invalidateEvidence()
-                    if (!preferences.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, selected)
-                            .putInt(MainActivity.KEY_SELECTED_COUNT, selected.size).commit()) {
-                        preferences.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, before)
-                            .putInt(MainActivity.KEY_SELECTED_COUNT, before.size).commit()
-                        return@withContext false
+                    com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit edit@{
+                        val cached = TrackerRepository.results.value[key] as? TrackerScanner.ScanResult.Success
+                        if (!eligible(singlePackageUid) ||
+                            cached?.installationStamp != result.installationStamp ||
+                            cached?.databaseStamp != result.databaseStamp ||
+                            TrackerRegistry.stampIfLoaded() != result.databaseStamp
+                        ) return@edit false
+                        val before = preferences.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty().toSet()
+                        if (key in before) return@edit false
+                        val selected = before + key
+                        PrivacyEnforcementCoordinator.invalidateEvidence()
+                        if (!preferences.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, selected)
+                                .putInt(MainActivity.KEY_SELECTED_COUNT, selected.size).commit()) {
+                            preferences.edit().putStringSet(MainActivity.KEY_SELECTED_APPS, before)
+                                .putInt(MainActivity.KEY_SELECTED_COUNT, before.size).commit()
+                            return@edit false
+                        }
+                        // A changed selection is no longer an exact saved profile.
+                        ProfilesStore.setActiveProfileId(context, null)
+                        true
                     }
-                    // A changed selection is no longer an exact saved profile.
-                    ProfilesStore.setActiveProfileId(context, null)
-                    true
                 }
             }
         }

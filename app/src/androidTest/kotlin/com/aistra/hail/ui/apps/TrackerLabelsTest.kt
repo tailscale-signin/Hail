@@ -77,6 +77,28 @@ class TrackerLabelsTest {
                     assertFalse(privacy.contentDescription.contains("Analytics"))
                     assertTrue(privacy.contentDescription.contains("Advertising"))
                     assertEquals(riskText, badge.text.toString())
+                    assertEquals(View.VISIBLE, privacy.visibility)
+                    assertEquals(1, privacy.maxLines)
+                    assertSame(holder.itemView.findViewById<View>(R.id.app_risk_tracker_row), privacy.parent)
+                    assertSame(privacy.parent, (badge.parent as View).parent)
+                    // A recycled detected row must not leak icons, click targets or blank space.
+                    val library = Tracker(8, "Example library", listOf("push"), "", listOf("example.library"), isTracker = false)
+                    for (empty in listOf(null, ScanResult.Failed, ScanResult.Success(emptyList()),
+                        ScanResult.Success(emptyList(), complete = false), ScanResult.Success(listOf(library)))) {
+                        holder.bindChanges(updated.copy(trackerResult = empty), AppsAdapter.Changes(false, false, true))
+                        assertEquals(View.GONE, privacy.visibility)
+                        assertEquals("", privacy.text.toString())
+                        assertNull(privacy.contentDescription)
+                        assertFalse(privacy.isClickable)
+                    }
+                    holder.bindChanges(updated, AppsAdapter.Changes(false, false, true))
+                    assertEquals(View.VISIBLE, privacy.visibility)
+                    TrackerPreferences.setVisibleCategories(host, setOf(TrackerCategory.LOCATION))
+                    holder.bindChanges(updated, AppsAdapter.Changes(false, false, true))
+                    assertEquals(View.GONE, privacy.visibility)
+                    TrackerPreferences.setVisibleCategories(host, setOf(TrackerCategory.ADVERTISING))
+                    holder.bindChanges(updated, AppsAdapter.Changes(false, false, true))
+                    assertEquals(View.VISIBLE, privacy.visibility)
                     TrackerPreferences.setLabelsEnabled(host, false)
                     holder.bindChanges(updated, AppsAdapter.Changes(false, false, true))
                     assertEquals(View.GONE, privacy.visibility)

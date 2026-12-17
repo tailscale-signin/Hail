@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
+import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import com.aistra.hail.firewall.WorkingMode
@@ -17,6 +19,8 @@ import com.aistra.hail.firewall.utils.ManualFirewallState
 import com.aistra.hail.firewall.BuildConfig
 import com.aistra.hail.firewall.firewall.ForegroundTaskWatcher
 import com.aistra.hail.firewall.firewall.FirewallObservationFence
+import com.aistra.hail.firewall.firewall.BoundedDiagnosticProbe
+import com.aistra.hail.firewall.firewall.DiagnosticSample
 import com.aistra.hail.firewall.firewall.PerUidFirewall
 import com.aistra.hail.firewall.ui.MainActivity
 import com.aistra.hail.firewall.utils.FirewallUtils
@@ -26,16 +30,23 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
+import org.json.JSONArray
+import org.json.JSONObject
 
 object ShizukuUserServiceManager {
     private const val TAG = "ShizukuUserService"
     private const val BIND_TIMEOUT_MS = 10_000L
+    private const val HEALTH_TIMEOUT_MS = 1_500L
+    private const val HEALTH_FRESH_MS = 1_000L
 
     private val lock = Mutex()
 
@@ -43,6 +54,16 @@ object ShizukuUserServiceManager {
     private var service: IShizuWallUserService? = null
     @Volatile private var serviceVersion: Int? = null
     @Volatile private var migrationBlockers: Set<String> = emptySet()
+    @Volatile private var observedServerApi: Int? = null
+    @Volatile private var observedServerUid: Int? = null
+    @Volatile private var unavailableApiGeneration: Long? = null
+    private val functionalHealth = FunctionalHelperHealth()
+    private val healthProbe = BoundedDiagnosticProbe<Unit>(
+        CoroutineScope(SupervisorJob() + Dispatchers.IO), HEALTH_TIMEOUT_MS)
+    // An interrupted caller may leave cleanup running, but never a second cleanup
+    // or a new helper write admitted ahead of it.
+    private val retirementProbe = BoundedDiagnosticProbe<Boolean>(
+        CoroutineScope(SupervisorJob() + Dispatchers.IO), HEALTH_TIMEOUT_MS)
 
     internal data class CachedStatus(val expectedVersion: Int, val observedVersion: Int?,
         val available: Boolean, val blockers: Set<String>)
@@ -50,6 +71,49 @@ object ShizukuUserServiceManager {
     /** Read-only diagnostics; never binds, stops or restarts a helper. */
     internal fun cachedStatus(): CachedStatus = CachedStatus(HelperMigrationPolicy.CURRENT_VERSION,
         serviceVersion, _availability.value, migrationBlockers)
+
+    /** Package metadata and cached connection evidence only; exporting never binds or probes. */
+    fun diagnosticSnapshot(context: Context, now: Long = SystemClock.elapsedRealtime()): JSONObject {
+        val manager = installedManagerIdentity(context)
+        val helper = cachedStatus()
+        val functional = functionalHealth.snapshot()
+        return JSONObject().apply {
+            put("source", "CACHED_BINDING")
+            put("managerPackage", manager?.packageName ?: JSONObject.NULL)
+            put("managerVersionName", manager?.versionName ?: JSONObject.NULL)
+            put("managerVersionCode", manager?.let {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode else it.versionCode.toLong()
+            } ?: JSONObject.NULL)
+            put("managerVersionSource", if (manager != null) "INSTALLED_PACKAGE_METADATA" else "UNAVAILABLE")
+            put("serviceApi", observedServerApi ?: JSONObject.NULL)
+            put("serverUid", observedServerUid ?: JSONObject.NULL)
+            put("expectedProtocol", helper.expectedVersion)
+            put("observedProtocol", helper.observedVersion ?: JSONObject.NULL)
+            put("available", helper.available)
+            put("migrationBlockers", JSONArray(helper.blockers.sorted()))
+            put("connectionGeneration", generation.get())
+            put("helperPublication", synchronized(this@ShizukuUserServiceManager) { bindingPublication })
+            put("functionalHealth", JSONObject().apply {
+                put("status", functional.status.name)
+                put("scope", "HELPER_TRANSACTION_ONLY")
+                put("ageMs", functional.sampledAt.takeIf { it in 0L..now }?.let { now - it } ?: JSONObject.NULL)
+                put("durationMs", functional.durationMs)
+                put("timeoutMs", HEALTH_TIMEOUT_MS)
+                put("fresh", functional.epoch?.let { functionalHealth.recentlyResponsive(it, now, HEALTH_FRESH_MS) } == true)
+                put("networkProtectionVerified", false)
+            })
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedManagerIdentity(context: Context): android.content.pm.PackageInfo? {
+        val managerPackages = linkedSetOf("moe.shizuku.privileged.api", "moe.shizuku.manager")
+        runCatching { context.packageManager.getPermissionInfo("moe.shizuku.manager.permission.API_V23", 0).packageName }
+            .getOrNull()?.let { if (it != context.packageName) managerPackages.add(it) }
+        return managerPackages.firstNotNullOfOrNull { packageName ->
+            runCatching { context.packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+        }
+    }
 
     @Volatile
     private var everExposed = false
@@ -78,6 +142,10 @@ object ShizukuUserServiceManager {
         service?.let { previousServices.addIfAbsent(it) }
         service = null
         serviceVersion = null
+        observedServerApi = null
+        observedServerUid = null
+        unavailableApiGeneration = null
+        functionalHealth.invalidate()
         migrationBlockers = emptySet()
         _availability.value = false
         ForegroundTaskWatcher.invalidateShizuku()
@@ -109,12 +177,19 @@ object ShizukuUserServiceManager {
             _availability.value = false
             error("Shizuku binder or permission is unavailable")
         }
+        val expected = generation.get()
         try {
-            val expected = generation.get()
+            check(unavailableApiGeneration != expected) {
+                "Privileged API is unavailable for this binding [UID_CAPABILITY_UNAVAILABLE] [SHIZUKU_API_LINKAGE]"
+            }
+            observedServerApi = Shizuku.getVersion()
+            observedServerUid = Shizuku.getUid()
             val cached = alive()
             if (cached != null) {
                 check(retirePreviousLeases(cached)) { "Previous helper foreground restoration is pending; new writes are paused" }
-                return@withLock publish(cached, expected)
+                val current = publish(cached, expected)
+                requireResponsive(current, expected)
+                return@withLock current
             }
 
             // Version replacement in bindUserService can destroy the old service.
@@ -136,10 +211,12 @@ object ShizukuUserServiceManager {
                 // No helper has yet been exposed to callers in this app process.
                 // Confirm old foreground leases and watcher shutdown, then recheck
                 // durable state before requesting a version change.
-                check(observed.helper.finishForegroundLeases() == "OK") {
+                check(boundedRetirement {
+                    observed.helper.finishForegroundLeases() == "OK" &&
+                        runCatching { observed.helper.stopForegroundWatch() }.isSuccess
+                }) {
                     "Legacy Shizuku helper restoration is pending [SHIZUKU_MIGRATION_RECOVERY]"
                 }
-                observed.helper.stopForegroundWatch()
                 checkGeneration(expected)
                 val stillSafe = if (settledHandoff) proof != null && settledHandoffProof(context) == proof
                     else !recoveryPending(context)
@@ -162,13 +239,23 @@ object ShizukuUserServiceManager {
                 }
                 observed
             }
-            publish(selected.helper, expected, selected.version)
+            val current = publish(selected.helper, expected, selected.version)
+            requireResponsive(current, expected)
+            current
         } catch (cancelled: CancellationException) {
             _availability.value = false
             throw cancelled
         } catch (failure: Exception) {
             _availability.value = false
+            if (PrivilegedApiCompatibility.unavailable(failure)) {
+                if (generation.get() == expected) unavailableApiGeneration = expected
+                throw PrivilegedApiCompatibility.exception(failure)
+            }
             throw failure
+        } catch (failure: LinkageError) {
+            _availability.value = false
+            if (generation.get() == expected) unavailableApiGeneration = expected
+            throw PrivilegedApiCompatibility.exception(failure)
         }
     }
 
@@ -235,12 +322,63 @@ object ShizukuUserServiceManager {
         serviceVersion = version
         if (version == HelperMigrationPolicy.CURRENT_VERSION) migrationBlockers = emptySet()
         everExposed = true
-        _availability.value = true
+        functionalHealth.select(FunctionalHelperHealth.Epoch(expected, bindingPublication))
         return helper
     }
 
+    /** No heartbeat: one bounded transaction on demand, reused briefly within a batch. */
+    private suspend fun requireResponsive(helper: IShizuWallUserService, expected: Long) {
+        val epoch = synchronized(this) { FunctionalHelperHealth.Epoch(expected, bindingPublication) }
+        val startedAt = SystemClock.elapsedRealtime()
+        if (functionalHealth.recentlyResponsive(epoch, startedAt, HEALTH_FRESH_MS)) {
+            checkGeneration(expected)
+            _availability.value = true
+            return
+        }
+        val status = try {
+            when (healthProbe.sample {
+                // The metrics endpoint is local to the helper. Legacy helpers get a
+                // read-only chain call instead. Neither reply proves network coverage.
+                val reply = if (HelperMigrationPolicy.supportsDiagnostics(serviceVersion))
+                    helper.firewallVerificationMetrics else helper.firewallChainState
+                check(reply != null) { "Empty helper transaction [SHIZUKU_HEALTH_FAILED]" }
+            }) {
+                is DiagnosticSample.Value -> FunctionalHelperHealth.Status.RESPONSIVE
+                DiagnosticSample.TimedOut -> FunctionalHelperHealth.Status.TIMED_OUT
+                DiagnosticSample.Busy -> FunctionalHelperHealth.Status.BUSY
+            }
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (failure: Throwable) {
+            if (failure !is Exception && failure !is LinkageError) throw failure
+            val now = SystemClock.elapsedRealtime()
+            val state = if (PrivilegedApiCompatibility.unavailable(failure))
+                FunctionalHelperHealth.Status.CAPABILITY_UNAVAILABLE else FunctionalHelperHealth.Status.FAILED
+            functionalHealth.record(epoch, state, now, now - startedAt)
+            throw if (PrivilegedApiCompatibility.unavailable(failure)) PrivilegedApiCompatibility.exception(failure)
+                else IllegalStateException("Helper transaction failed [SHIZUKU_HEALTH_FAILED]", failure)
+        }
+        checkGeneration(expected)
+        val now = SystemClock.elapsedRealtime()
+        check(functionalHealth.record(epoch, status, now, now - startedAt)) {
+            "Helper changed during functional observation [SHIZUKU_BIND_INVALIDATED]"
+        }
+        check(status == FunctionalHelperHealth.Status.RESPONSIVE) {
+            if (status == FunctionalHelperHealth.Status.TIMED_OUT)
+                "Helper transaction timed out [SHIZUKU_HEALTH_TIMEOUT]"
+            else "A previous helper transaction is still pending [SHIZUKU_HEALTH_BUSY]"
+        }
+        _availability.value = true
+    }
+
     /** A replacement Shizuku server must not strand a still-live older helper lease. */
-    private fun retirePreviousLeases(current: IShizuWallUserService?): Boolean {
+    private suspend fun boundedRetirement(work: () -> Boolean): Boolean = when (
+        val result = retirementProbe.sample { work() }
+    ) {
+        is DiagnosticSample.Value -> result.value
+        DiagnosticSample.Busy, DiagnosticSample.TimedOut -> false
+    }
+
+    private suspend fun retirePreviousLeases(current: IShizuWallUserService?): Boolean = boundedRetirement {
         for (previous in previousServices.toList()) {
             val binder = previous.asBinder()
             if (binder == current?.asBinder() || !runCatching { binder.pingBinder() }.getOrDefault(false)) {
@@ -252,10 +390,10 @@ object ShizukuUserServiceManager {
                 previousServices.remove(previous)
             } else {
                 Log.w(TAG, "Previous helper foreground restoration is pending; new writes are paused")
-                return false
+                return@boundedRetirement false
             }
         }
-        return true
+        true
     }
 
     fun peek(): IShizuWallUserService? = alive()

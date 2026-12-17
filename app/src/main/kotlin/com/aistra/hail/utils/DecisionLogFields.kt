@@ -3,7 +3,8 @@ package com.aistra.hail.utils
 /** Caller details cannot replace the trace identity, ordering, or operation clock. */
 internal object DecisionLogFields {
     private val reserved = setOf("time", "session", "seq", "operation", "elapsedms", "source", "action",
-        "mode", "androiduser", "step", "package")
+        "mode", "androiduser", "step", "package", "version", "build", "buildcommit", "bootcount",
+        "backendepochatstart", "backendepochatcompletion", "evidencescope", "failures", "omittedfailures")
 
     fun bounded(fields: Array<out Pair<String, Any?>>, summary: Boolean = false): List<Pair<String, Any?>> {
         val values = linkedMapOf<String, Any?>()

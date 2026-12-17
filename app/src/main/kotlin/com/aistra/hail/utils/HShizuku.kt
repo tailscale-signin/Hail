@@ -152,16 +152,17 @@ object HShizuku {
                 installed != null || info.flags and ApplicationInfo.FLAG_INSTALLED != 0, setting(pkg))
         }
 
-        fun applications(includeRetained: Boolean = false): List<ApplicationInfo> {
+        fun applications(includeRetained: Boolean = false): List<ApplicationInfo> = PrivilegedInventory.call {
             val queryFlags = if (includeRetained) retainedFlags else flags
-            val entries = if (HTarget.P) {
-                val slice = HiddenApiBypass.invoke(pm.javaClass, pm, "getInstalledApplications", queryFlags, user)
-                HiddenApiBypass.invoke(Class.forName("android.content.pm.BaseParceledListSlice"), slice, "getList")
-            } else {
-                val slice = pm.javaClass.getMethod("getInstalledApplications", flagType, Int::class.java).invoke(pm, queryFlags, user)
-                slice.javaClass.getMethod("getList").invoke(slice)
+            val result = if (HTarget.P)
+                HiddenApiBypass.invoke(pm.javaClass, pm, "getInstalledApplications", queryFlags, user)
+            else pm.javaClass.getMethod("getInstalledApplications", flagType, Int::class.java).invoke(pm, queryFlags, user)
+            val entries = PrivilegedInventory.list(result) { slice ->
+                if (HTarget.P) HiddenApiBypass.invoke(slice.javaClass, slice, "getList")
+                else slice.javaClass.getMethod("getList").invoke(slice)
             }
-            return (entries as List<*>).filterIsInstance<ApplicationInfo>()
+            check(entries.all { it is ApplicationInfo }) { "Privileged application inventory has an incompatible entry type" }
+            entries.filterIsInstance<ApplicationInfo>()
         }
 
         fun setDisabled(packages: List<String>, disabled: Boolean, singleWrites: Set<String>, trace: DecisionTrace?,

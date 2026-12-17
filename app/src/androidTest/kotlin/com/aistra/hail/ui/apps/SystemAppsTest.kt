@@ -96,7 +96,8 @@ class SystemAppsTest {
         scenario.onActivity { activity ->
             activity.findViewById<EditText>(androidx.appcompat.R.id.search_src_text).setText(pkg)
         }
-        return By.res(ctx.packageName, "app_desc").text(pkg)
+        return By.res(ctx.packageName, "app_name").textContains(
+            pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES).loadLabel(pm).toString())
     }
 
     private fun selectShizukuDisable() {

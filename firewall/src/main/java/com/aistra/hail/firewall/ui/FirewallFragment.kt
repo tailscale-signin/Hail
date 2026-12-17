@@ -389,7 +389,8 @@ class FirewallFragment : FirewallFragmentHost() {
         if (sharedPreferences.getBoolean(KEY_AUTO_CHECK_UPDATES, false)) viewLifecycleOwner.lifecycleScope.launch {
             val release = withContext(Dispatchers.IO) { runCatching { UpdateChecker.fetchLatest() }.getOrNull() }
             val fresh = release != null && release.tag != sharedPreferences.getString(KEY_SKIPPED_UPDATE, null)
-            if (fresh && UpdateChecker.isNewer(release!!.tag, BuildConfig.VERSION_NAME)) {
+            val installedVersion = UpdateChecker.installedVersion(firewallContext)
+            if (fresh && installedVersion != null && UpdateChecker.isNewer(release!!.tag, installedVersion)) {
                 UpdateChecker.showDialog(firewallContext, release)
             }
         }
@@ -517,7 +518,8 @@ class FirewallFragment : FirewallFragmentHost() {
         val scrollTopButton = findViewById<FloatingActionButton>(R.id.hail_fw_scrollTopButton)
         scrollTopButton.setOnClickListener {
             if (filteredAppList.isNotEmpty()) {
-                recyclerView.smoothScrollToPosition(0)
+                if (UiMotion.enabled(requireContext())) recyclerView.smoothScrollToPosition(0)
+                else recyclerView.scrollToPosition(0)
             }
             findViewById<com.google.android.material.appbar.AppBarLayout>(R.id.hail_fw_firewallHeader)
                 .setExpanded(true)
@@ -897,7 +899,9 @@ class FirewallFragment : FirewallFragmentHost() {
                 toggleFavorite(appInfo)
             },
             onAppIconClick = { appInfo ->
-                AppInfoDialog.show(firewallContext, viewLifecycleOwner, appInfo.packageName, appInfo.appName, appInfo.userId)
+                ProtectionDetailsDialog.show(firewallContext, viewLifecycleOwner, appInfo.key, appInfo.appName) {
+                    AppInfoDialog.show(firewallContext, viewLifecycleOwner, appInfo.packageName, appInfo.appName, appInfo.userId)
+                }
             },
             onAppSwitchLongClick = { app ->
                 val allowedSelection = firewallMode == FirewallMode.WHITELIST
@@ -1764,7 +1768,7 @@ class FirewallFragment : FirewallFragmentHost() {
         sharedPreferences.edit().putString(KEY_LAST_SEEN_CHANGELOG, id).apply()
 
         FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
-            .setTitle(firewallContext.getString(R.string.hail_fw_changelog_title, com.aistra.hail.firewall.BuildConfig.VERSION_NAME))
+            .setTitle(firewallContext.getString(R.string.hail_fw_changelog_title, UpdateChecker.installedVersionLabel(firewallContext)))
             .setMessage(firewallContext.getString(R.string.hail_fw_changelog_message))
             .setPositiveButton(R.string.hail_fw_ok, null)
             .show()
@@ -1944,19 +1948,22 @@ class FirewallFragment : FirewallFragmentHost() {
                         (AppKey.isSecondary(key) && !secondaryScanUsable)
                 }
 
-                val savedSelected = loadSelectedApps().toMutableSet()
-                val selectedToRemove = if (rememberDisabled) emptyList() else savedSelected.filterNot(isKnown)
-                var selectedChanged = false
-                if (savedSelected.remove(selfPkg)) selectedChanged = true
-                if (selectedToRemove.isNotEmpty()) {
-                    savedSelected.removeAll(selectedToRemove.toSet())
-                    selectedChanged = true
-                }
-                if (selectedChanged) {
-                    sharedPreferences.edit()
-                        .putStringSet(KEY_SELECTED_APPS, savedSelected)
-                        .putInt(KEY_SELECTED_COUNT, savedSelected.size)
-                        .apply()
+                val savedSelected = com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+                    val savedSelected = loadSelectedApps().toMutableSet()
+                    val selectedToRemove = if (rememberDisabled) emptyList() else savedSelected.filterNot(isKnown)
+                    var selectedChanged = false
+                    if (savedSelected.remove(selfPkg)) selectedChanged = true
+                    if (selectedToRemove.isNotEmpty()) {
+                        savedSelected.removeAll(selectedToRemove.toSet())
+                        selectedChanged = true
+                    }
+                    if (selectedChanged) {
+                        sharedPreferences.edit()
+                            .putStringSet(KEY_SELECTED_APPS, savedSelected)
+                            .putInt(KEY_SELECTED_COUNT, savedSelected.size)
+                            .apply()
+                    }
+                    savedSelected
                 }
 
 
@@ -2350,29 +2357,34 @@ class FirewallFragment : FirewallFragmentHost() {
             .filter { it.isSelected && !ShizukuPackageResolver.isShizukuPackage(firewallContext, it.packageName) }
             .map { it.key }
             .toSet()
-        // A background tracker rule may have selected another app since the last UI snapshot.
-        // User actions update only their targets, retaining unrelated freshly persisted rules.
-        val selectedPackages = if (changedKeys == null) selectedInList
-            else AppSelectionEdits.merge(loadSelectedApps(), selectedInList, changedKeys)
-        if (changedKeys != null) {
-            appList.replaceAll { app ->
-                if (app.key !in changedKeys && app.isSelected != (app.key in selectedPackages)) {
-                    app.copy(isSelected = app.key in selectedPackages)
-                } else app
+        com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+            val oldSelection = loadSelectedApps()
+            // A background tracker rule may have selected another app since the last UI snapshot.
+            // User actions update only their targets, retaining unrelated freshly persisted rules.
+            val selectedPackages = if (changedKeys == null) selectedInList
+                else AppSelectionEdits.merge(loadSelectedApps(), selectedInList, changedKeys)
+            com.aistra.hail.firewall.utils.TimedFirewallPauses.cancelForExplicitEdit(requireContext(),
+                changedKeys ?: ((oldSelection - selectedPackages) + (selectedPackages - oldSelection)))
+            if (changedKeys != null) {
+                appList.replaceAll { app ->
+                    if (app.key !in changedKeys && app.isSelected != (app.key in selectedPackages)) {
+                        app.copy(isSelected = app.key in selectedPackages)
+                    } else app
+                }
             }
-        }
 
-        val modesJson = try { JSONObject(sharedPreferences.getString(KEY_APP_MODES, "{}") ?: "{}") }
-            catch (_: Exception) { JSONObject() }
-        appList.forEach {
-            if (it.appFirewallMode != 0) modesJson.put(it.key, it.appFirewallMode) else modesJson.remove(it.key)
-        }
+            val modesJson = try { JSONObject(sharedPreferences.getString(KEY_APP_MODES, "{}") ?: "{}") }
+                catch (_: Exception) { JSONObject() }
+            appList.forEach {
+                if (it.appFirewallMode != 0) modesJson.put(it.key, it.appFirewallMode) else modesJson.remove(it.key)
+            }
             
-        sharedPreferences.edit()
-            .putStringSet(KEY_SELECTED_APPS, selectedPackages)
-            .putInt(KEY_SELECTED_COUNT, selectedPackages.size)
-            .putString(KEY_APP_MODES, modesJson.toString())
-            .apply()
+            sharedPreferences.edit()
+                .putStringSet(KEY_SELECTED_APPS, selectedPackages)
+                .putInt(KEY_SELECTED_COUNT, selectedPackages.size)
+                .putString(KEY_APP_MODES, modesJson.toString())
+                .apply()
+        }
 
         reconcileActiveProfile()
     }
@@ -2425,20 +2437,14 @@ class FirewallFragment : FirewallFragmentHost() {
         }
     }
 
-    private fun updateProtectionStatus(state: com.aistra.hail.firewall.repo.FirewallState) {
-        val status = when (state.protectionState) {
-            FirewallProtectionState.PROTECTED -> R.string.hail_fw_status_protected
-            FirewallProtectionState.PARTIAL -> R.string.hail_fw_status_partial
-            FirewallProtectionState.RECOVERING -> R.string.hail_fw_status_recovering
-            FirewallProtectionState.FAILED -> R.string.hail_fw_status_failed
-            FirewallProtectionState.DISABLED -> R.string.hail_fw_status_disabled
-        }
-        val targetCount = state.requestedPackages.size
-        val verified = state.verifiedPackages.intersect(state.requestedPackages).size
-        val pending = (state.pendingBlocks + state.pendingAllows + state.pendingScopes).size
+    private suspend fun updateProtectionStatus(state: com.aistra.hail.firewall.repo.FirewallState) {
+        val snapshot = com.aistra.hail.firewall.utils.ProtectionSnapshots.capture(requireContext())
+        appListAdapter.setProtectionSnapshot(snapshot)
         val label = findViewById<TextView>(R.id.hail_fw_protectionStatus)
-        label.text = getString(R.string.hail_fw_status_details, getString(status), verified, targetCount, pending)
-        label.setOnClickListener { showLatestProtectionReport() }
+        ProtectionPresentation.bindSummary(label, snapshot) {
+            ProtectionDetailsDialog.showSummary(firewallContext, viewLifecycleOwner)
+        }
+        label.setOnLongClickListener { showLatestProtectionReport(); true }
         if (firewallToggleRef.isInitialized) firewallToggle.contentDescription = label.text
     }
 
@@ -2570,12 +2576,15 @@ class FirewallFragment : FirewallFragmentHost() {
                 }
 
                 if (!keepSelection) {
-                    val currentSelected = sharedPreferences.getStringSet(KEY_SELECTED_APPS, emptySet())?.toMutableSet() ?: mutableSetOf()
-                    if (currentSelected.remove(pkg)) {
-                        sharedPreferences.edit().apply {
-                            putStringSet(KEY_SELECTED_APPS, currentSelected)
-                            putInt(KEY_SELECTED_COUNT, currentSelected.size)
-                            apply()
+                    com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+                        com.aistra.hail.firewall.utils.TimedFirewallPauses.cancelForExplicitEdit(requireContext(), setOf(pkg))
+                        val currentSelected = sharedPreferences.getStringSet(KEY_SELECTED_APPS, emptySet())?.toMutableSet() ?: mutableSetOf()
+                        if (currentSelected.remove(pkg)) {
+                            sharedPreferences.edit().apply {
+                                putStringSet(KEY_SELECTED_APPS, currentSelected)
+                                putInt(KEY_SELECTED_COUNT, currentSelected.size)
+                                apply()
+                            }
                         }
                     }
                 }

@@ -24,12 +24,11 @@ class AllAppsWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         if (ids.isNotEmpty()) context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(EVER_PINNED, true).apply()
-        ids.forEach { manager.updateAppWidget(it, views(context, it)) }
-        refresh(context)
+        update(context, manager, ids)
     }
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
-        manager.updateAppWidget(id, views(context, id))
+        update(context, manager, intArrayOf(id))
     }
 
     override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
@@ -106,9 +105,24 @@ class AllAppsWidget : AppWidgetProvider() {
             val manager = AppWidgetManager.getInstance(context)
             val ids = widgetIds(context)
             if (ids.isEmpty()) return
-            ids.forEach { manager.updateAppWidget(it, views(context, it)) }
+            update(context, manager, ids)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun update(context: Context, manager: AppWidgetManager, ids: IntArray) {
+            ids.forEach { id ->
+                try {
+                    // Parent contains resource-backed views only; each collection cell
+                    // supplies a separately bounded icon when the host requests it.
+                    manager.updateAppWidget(id, views(context, id))
+                } catch (failure: RuntimeException) {
+                    // A removed/restoring host ID cannot prevent the other widgets updating.
+                    HLog.e(failure)
+                }
+            }
             // Collection cells are loaded on demand, avoiding a bitmap/Binder payload for 300 apps.
-            manager.notifyAppWidgetViewDataChanged(ids, R.id.all_apps_grid)
+            if (ids.isNotEmpty()) runCatching { manager.notifyAppWidgetViewDataChanged(ids, R.id.all_apps_grid) }
+                .onFailure { HLog.e(it) }
         }
 
         fun launchTemplate(context: Context, widgetId: Int): Intent =

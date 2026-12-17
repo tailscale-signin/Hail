@@ -60,6 +60,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -390,10 +391,11 @@ class PrivacyShieldFragment : MainFragment() {
                                      checked: Boolean, enabled: Boolean = true,
                                      @StringRes unavailableReason: Int? = null, change: (Boolean) -> Unit) {
     val label = stringResource(title)
+    val dependency = unavailableReason?.let { stringResource(R.string.privacy_state_waiting, stringResource(it)) }
     val textColor = MaterialTheme.colorScheme.onSurface.let { if (enabled) it else it.copy(alpha = 0.65f) }
     Row(modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp)
         .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = change)
-        .semantics(mergeDescendants = true) { }
+        .semantics(mergeDescendants = true) { if (!enabled && dependency != null) stateDescription = dependency }
         .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp),
@@ -418,11 +420,11 @@ class PrivacyShieldFragment : MainFragment() {
     val focus = LocalFocusManager.current
     val delay = text.toIntOrNull()
     val valid = delay != null && delay in PrivacyAutomationPolicy.MIN_DELAY_SECONDS..PrivacyAutomationPolicy.MAX_DELAY_SECONDS
-    Row(Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.privacy_refreeze_delay), modifier = Modifier.weight(1f),
+    Column(Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(stringResource(R.string.privacy_refreeze_delay),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedTextField(value = text, modifier = Modifier.width(112.dp),
+        OutlinedTextField(value = text, modifier = Modifier.fillMaxWidth(),
             onValueChange = { value ->
                 text = value.filter(Char::isDigit).take(3)
                 text.toIntOrNull()?.takeIf {

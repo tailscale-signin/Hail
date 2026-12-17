@@ -19,6 +19,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import rikka.shizuku.Shizuku
 import org.json.JSONObject
 
@@ -29,23 +34,24 @@ object ForegroundTaskWatcher {
     private const val KEEPALIVE = "."
 
     private val health = ForegroundWatchHealth()
+    private val metrics = ForegroundWatchMetrics()
+    private val focusEvidence = MutableStateFlow(LaunchObservationEvidence.Sample())
+    private val shizukuRegistrations = BoundedForegroundRegistration(
+        CoroutineScope(SupervisorJob() + Dispatchers.IO), 1_500L
+    ) { Log.w(TAG, "Foreground watch registration or retirement failed", it) }
     private val startLock = Mutex()
-    // Registration and teardown share this monitor. Suspending helper discovery and
-    // opening sockets happen outside it, then recheck their generation before attaching.
+    // Local ownership shares this monitor. Shizuku IPC runs outside it in a
+    // bounded, serialized registration lease and rechecks generation before dispatch.
     private val lifecycleLock = Any()
     val isActive: Boolean get() = health.state.active
     val lastSampleAt: Long get() = health.state.sampleAt
     @Volatile var restartCount: Int = 0
         private set
-    private var hasStarted = false
     @Volatile var observationOnly: Boolean = false
         private set
     @Volatile private var taskConsumer: ((String) -> Unit)? = null
     fun isStale(now: Long = SystemClock.elapsedRealtime()): Boolean = health.stale(now)
     enum class StartReason { START_REQUEST, OBSERVE_EVENTS, STALE_SUBSCRIPTION, MODE_CHANGED, DISCONNECTED }
-    private val restartReasons = linkedMapOf<StartReason, Int>()
-    private var lastStartReason: StartReason? = null
-    private var startFailures = 0
     private var fallbackSampleAt = -1L
     private var fallbackAvailable = false
 
@@ -53,7 +59,10 @@ object ForegroundTaskWatcher {
     fun diagnosticSnapshot(now: Long = SystemClock.elapsedRealtime()): JSONObject = synchronized(lifecycleLock) {
         val active = health.state.active
         val stale = health.stale(now)
+        val counts = metrics.snapshot()
+        val registration = shizukuRegistrations.snapshot()
         JSONObject().apply {
+            put("schema", 2)
             put("active", active)
             put("stale", stale)
             put("subscriptionStale", stale)
@@ -67,12 +76,50 @@ object ForegroundTaskWatcher {
                 ?.let { it < ForegroundMonitorPolicy.WATCHDOG_MS } == true)
             put("watchdogMs", ForegroundMonitorPolicy.WATCHDOG_MS)
             put("fallbackIntervalMs", ForegroundMonitorPolicy.FALLBACK_PROBE_MS)
+            put("heartbeatRequired", !observationOnly && mode != null)
+            put("fallbackRequired", !observationOnly && mode != null)
+            put("visibilityScope", "FOCUSED_TASK_ONLY")
+            put("visibleAppsEnumerated", false)
+            put("interceptsExternalLaunches", false)
+            put("counterScope", "CURRENT_PROCESS")
+            put("startAttempts", counts.startAttempts)
+            put("plannedStarts", counts.plannedStarts)
+            put("recoveryAttempts", counts.recoveryAttempts)
+            put("successfulSubscriptions", counts.successfulSubscriptions)
+            put("failedStarts", counts.failedStarts)
+            put("cancelledStarts", counts.cancelledStarts)
+            put("binderInvalidations", counts.binderInvalidations)
+            put("subscriptionFailures", counts.subscriptionFailures)
+            put("staleRecoveries", counts.staleRecoveries)
+            put("disconnectedRecoveries", counts.disconnectedRecoveries)
             put("restarts", restartCount)
             put("restartCounterScope", "CURRENT_PROCESS_START_ATTEMPTS_AFTER_FIRST")
-            put("startFailures", startFailures)
-            put("lastStartReason", lastStartReason?.name ?: JSONObject.NULL)
-            put("restartReasons", JSONObject().apply { restartReasons.forEach { (reason, count) -> put(reason.name, count) } })
+            put("restartCounterDeprecated", true)
+            put("startFailures", counts.failedStarts)
+            put("lastStartReason", counts.lastStartReason ?: JSONObject.NULL)
+            put("startReasons", JSONObject(counts.startReasons))
+            put("registrationPhase", registration.phase.name)
+            put("registrationGeneration", registration.generation ?: JSONObject.NULL)
+            put("registrationWaitBoundMs", 1_500L)
         }
+    }
+
+    /** Capture immediately before dispatch. Same-millisecond old focus cannot confirm a new launch. */
+    fun launchObservationFence(): LaunchObservationEvidence.Fence = synchronized(lifecycleLock) {
+        val sample = focusEvidence.value
+        LaunchObservationEvidence.Fence(health.state.generation, sample.sequence, health.state.active)
+    }
+
+    /** Reuses an already-running observer. This does not start a service, poll tasks or grant access. */
+    suspend fun awaitLaunchObservation(key: String, fence: LaunchObservationEvidence.Fence,
+        timeoutMs: Long = 1_500L): LaunchObservationEvidence.Result {
+        if (!fence.active) return LaunchObservationEvidence.Result.OBSERVER_UNAVAILABLE
+        val observed = withTimeoutOrNull(timeoutMs.coerceIn(1L, 3_000L)) {
+            focusEvidence.first { LaunchObservationEvidence.classify(key, fence, it) !=
+                LaunchObservationEvidence.Result.NOT_OBSERVED }
+        }
+        return if (observed == null) LaunchObservationEvidence.Result.NOT_OBSERVED
+            else LaunchObservationEvidence.classify(key, fence, observed)
     }
 
     internal fun recordFallback(owner: Any, sampledAt: Long, available: Boolean) = synchronized(lifecycleLock) {
@@ -89,6 +136,7 @@ object ForegroundTaskWatcher {
     private var reader: Thread? = null
     private var shizukuListener: IShizuWallForegroundListener? = null
     private var shizukuService: IShizuWallUserService? = null
+    private var shizukuGeneration: Long? = null
     private var rootOwner: Any? = null
 
     fun isActiveFor(owner: Any): Boolean = synchronized(lifecycleLock) {
@@ -108,12 +156,9 @@ object ForegroundTaskWatcher {
                 taskConsumer = onTask
                 mode = working
                 observationOnly = observeOnly
-                if (hasStarted) {
-                    restartCount++
-                    restartReasons[reason] = (restartReasons[reason] ?: 0) + 1
-                }
-                lastStartReason = reason
-                hasStarted = true
+                metrics.started(generation, reason.name)
+                restartCount = (metrics.snapshot().startAttempts - 1).coerceAtLeast(0)
+                focusEvidence.value = LaunchObservationEvidence.Sample(generation = generation)
                 generation
             }
             try {
@@ -135,23 +180,36 @@ object ForegroundTaskWatcher {
                 }
                 job.ensureActive()
                 val accepted = synchronized(lifecycleLock) {
-                    if (!health.belongsTo(owner) || health.state.generation != expectedGeneration) false
+                    if (!health.belongsTo(owner) || health.state.generation != expectedGeneration) {
+                        metrics.cancelled(expectedGeneration)
+                        false
+                    }
                     else health.connected(expectedGeneration, started).also {
-                        if (!it) { startFailures++; closeResourcesLocked() }
+                        metrics.completed(expectedGeneration, it)
+                        focusEvidence.value = focusEvidence.value.copy(active = it)
+                        if (!it) closeResourcesLocked()
                     }
                 }
                 if (!accepted && health.state.generation == expectedGeneration) onTask("")
                 accepted
             } catch (cancelled: CancellationException) {
                 synchronized(lifecycleLock) {
+                    metrics.cancelled(expectedGeneration)
                     if (health.state.generation == expectedGeneration) stopLocked(owner)
                 }
                 throw cancelled
-            } catch (t: Exception) {
+            } catch (t: Throwable) {
+                if (t !is Exception && t !is LinkageError) throw t
                 Log.w(TAG, "Foreground watch failed to start", t)
                 val notify = synchronized(lifecycleLock) {
                     if (!health.belongsTo(owner) || health.state.generation != expectedGeneration) false
-                    else { health.failed(expectedGeneration); startFailures++; closeResourcesLocked(); true }
+                    else {
+                        health.failed(expectedGeneration)
+                        metrics.completed(expectedGeneration, false)
+                        focusEvidence.value = focusEvidence.value.copy(active = false)
+                        closeResourcesLocked()
+                        true
+                    }
                 }
                 if (notify) onTask("")
                 false
@@ -163,14 +221,17 @@ object ForegroundTaskWatcher {
     fun stop(owner: Any? = null) = synchronized(lifecycleLock) { stopLocked(owner) }
 
     private fun stopLocked(owner: Any? = null): Boolean {
+        val oldGeneration = health.state.generation
         if (!health.stop(owner)) return false
+        metrics.cancelled(oldGeneration)
+        focusEvidence.value = LaunchObservationEvidence.Sample(generation = health.state.generation)
         closeResourcesLocked()
         return true
     }
 
     private fun closeResourcesLocked() {
         when (mode) {
-            WorkingMode.SHIZUKU -> runCatching { shizukuService?.stopForegroundWatch() }
+            WorkingMode.SHIZUKU -> shizukuGeneration?.let(shizukuRegistrations::stop)
             WorkingMode.LADB -> {
                 runCatching { socket?.close() }
                 socket = null
@@ -181,6 +242,7 @@ object ForegroundTaskWatcher {
         }
         shizukuListener = null
         shizukuService = null
+        shizukuGeneration = null
         rootOwner = null
         taskConsumer = null
         mode = null
@@ -194,9 +256,13 @@ object ForegroundTaskWatcher {
             if (mode != WorkingMode.SHIZUKU) null
             else {
                 val consumer = taskConsumer
+                metrics.binderInvalidated()
+                metrics.cancelled(health.state.generation)
                 health.stop()
-                // The manager owns retiring the invalidated helper. Do not bind or
-                // issue IPC from its binder invalidation callback.
+                focusEvidence.value = LaunchObservationEvidence.Sample(generation = health.state.generation)
+                // Only signal the already-owned worker here. A hung old registration
+                // must retire before any replacement; this callback never calls Binder.
+                shizukuGeneration?.let(shizukuRegistrations::stop)
                 taskConsumer = null
                 mode = null
                 observationOnly = false
@@ -204,6 +270,7 @@ object ForegroundTaskWatcher {
                 fallbackAvailable = false
                 shizukuListener = null
                 shizukuService = null
+                shizukuGeneration = null
                 consumer
             }
         }
@@ -223,16 +290,27 @@ object ForegroundTaskWatcher {
                 dispatch(task, expectedGeneration, onTask)
             }
         }
-        return synchronized(lifecycleLock) {
+        val attached = synchronized(lifecycleLock) {
             job.ensureActive()
             if (!isCurrent(owner, expectedGeneration)) false
             else {
                 shizukuService = service
                 shizukuListener = listener
-                if (observeOnly) service.startForegroundObserver(listener) else service.startForegroundWatch(listener)
+                shizukuGeneration = expectedGeneration
                 true
             }
         }
+        if (!attached) return false
+        return shizukuRegistrations.start(expectedGeneration,
+            mayStart = { synchronized(lifecycleLock) { isCurrent(owner, expectedGeneration) } },
+            start = {
+                if (observeOnly) service.startForegroundObserver(listener) else service.startForegroundWatch(listener)
+            },
+            stop = {
+                // A dead binder cannot retain a remote subscription. A live binder
+                // whose stop failed remains quarantined until cleanup succeeds.
+                if (service.asBinder().isBinderAlive) service.stopForegroundWatch()
+            })
     }
 
     private suspend fun startDaemon(context: Context, owner: Any, expectedGeneration: Long, observeOnly: Boolean, onTask: (String) -> Unit): Boolean {
@@ -255,7 +333,7 @@ object ForegroundTaskWatcher {
                             else {
                                 socket = null
                                 reader = null
-                                health.failed(expectedGeneration)
+                                markSubscriptionFailed(expectedGeneration)
                             }
                         }
                         runCatching { opened.close() }
@@ -277,17 +355,36 @@ object ForegroundTaskWatcher {
         if (value.startsWith("Error (code 2):")) {
             // A focus transition is a healthy empty sample in both modes. Revoke
             // temporary access immediately without restarting the subscription.
-            if (health.sample(expectedGeneration, SystemClock.elapsedRealtime())) onTask("")
+            if (recordFocus(expectedGeneration, null)) onTask("")
             return
         }
         if (value.startsWith("Error", ignoreCase = true)) {
             Log.w(TAG, "Foreground watch helper stopped")
-            if (health.failed(expectedGeneration)) onTask("")
+            if (markSubscriptionFailed(expectedGeneration)) onTask("")
             return
         }
         val task = ForegroundTaskProbe.parse(value)
         if (task == null) {
-            if (health.failed(expectedGeneration)) onTask("")
-        } else if (health.sample(expectedGeneration, SystemClock.elapsedRealtime())) onTask(task)
+            if (markSubscriptionFailed(expectedGeneration)) onTask("")
+        } else if (recordFocus(expectedGeneration, task)) onTask(task)
+    }
+
+    private fun recordFocus(generation: Long, key: String?): Boolean = synchronized(lifecycleLock) {
+        val now = SystemClock.elapsedRealtime()
+        if (!health.sample(generation, now)) return@synchronized false
+        val previous = focusEvidence.value
+        focusEvidence.value = LaunchObservationEvidence.Sample(generation, previous.sequence + 1, key,
+            now, health.state.active)
+        true
+    }
+
+    private fun markSubscriptionFailed(generation: Long): Boolean = synchronized(lifecycleLock) {
+        if (!health.failed(generation)) return@synchronized false
+        // Failure during registration is a failed start; later stream loss is separate.
+        val before = metrics.snapshot().failedStarts
+        metrics.completed(generation, false)
+        if (metrics.snapshot().failedStarts == before) metrics.subscriptionFailed()
+        focusEvidence.value = focusEvidence.value.copy(active = false)
+        true
     }
 }

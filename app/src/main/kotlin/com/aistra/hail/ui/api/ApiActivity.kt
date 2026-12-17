@@ -41,6 +41,7 @@ import androidx.compose.ui.res.stringResource
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
 import com.aistra.hail.app.AppManager
+import com.aistra.hail.app.ApiOperationReceipt
 import com.aistra.hail.app.FreezeActionException
 import com.aistra.hail.app.FreezeResult
 import com.aistra.hail.app.HailApi
@@ -60,6 +61,7 @@ open class ApiActivity : FragmentActivity() {
     private var requestSource = "api"
     private var actionJob: Job? = null
     private var lastRequest = 0L
+    private var receipt = ApiOperationReceipt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         window.protectContent()
@@ -77,22 +79,42 @@ open class ApiActivity : FragmentActivity() {
     }
 
     private fun dispatch(request: Intent) = enqueue {
+        receipt = ApiOperationReceipt()
         val internal = this is InternalActionActivity
         requestSource = when {
             !internal -> if (request.action == Intent.ACTION_VIEW) "hail_link" else "api"
             else -> request.getStringExtra(HailApi.EXTRA_ORIGIN) ?: "hail"
         }
+        val dispatchTrace = DecisionLog.begin(requestSource, "api_dispatch")
+        dispatchTrace?.event("api_operation", null, "clientOperationId" to receipt.id)
         try {
             setContent { }
             val action = HailApi.parse(request)
             setIntent(action)
-            if (!unlocked()) return@enqueue true
-            handleAction(action.action)
+            if (!unlocked()) { receipt.complete("DENIED"); return@enqueue true }
+            handleAction(action.action).also { receipt.complete("SUCCESS") }
         } catch (e: Exception) {
+            if (e is CancellationException) {
+                receipt.interrupted()
+                app.recheckSavedProtection()
+            } else receipt.failed()
             if (e !is CancellationException) DecisionLog.begin(requestSource, "dispatch")?.event("dispatch_failed", null,
                 "errorType" to e.javaClass.name)
             throw e
+        } finally {
+            dispatchTrace?.complete(receipt.status, "clientOperationId" to receipt.id,
+                "changed" to receipt.changed, "failed" to receipt.failed, "workId" to receipt.workId,
+                "launchOutcome" to receipt.launchOutcome)
+            publishReceipt()
         }
+    }
+
+    private fun publishReceipt() {
+        setResult(if (receipt.successfulOrAccepted) RESULT_OK else RESULT_CANCELED,
+            Intent().putExtra(HailApi.EXTRA_OPERATION_ID, receipt.id)
+                .putExtra(HailApi.EXTRA_OPERATION_STATUS, receipt.status)
+                .putExtra(HailApi.EXTRA_CHANGED, receipt.changed).putExtra(HailApi.EXTRA_FAILED, receipt.failed)
+                .putExtra(HailApi.EXTRA_WORK_ID, receipt.workId).putExtra(HailApi.EXTRA_LAUNCH_OUTCOME, receipt.launchOutcome))
     }
 
     private fun enqueue(action: suspend () -> Boolean) {
@@ -136,7 +158,7 @@ open class ApiActivity : FragmentActivity() {
             HailApi.ACTION_FREEZE_NON_WHITELISTED -> changeWithFeedback(true) { setListFrozen(true, skipWhitelisted = true) }
             HailApi.ACTION_FREEZE_AUTO -> changeWithFeedback(true) {
                 // The worker owns completion feedback; enqueueing work is not a freeze result.
-                setAutoFreeze(false, requestSource)
+                receipt.queued(setAutoFreeze(false, requestSource).toString())
                 null
             }
             HailApi.ACTION_LOCK -> lockScreen(false)
@@ -182,7 +204,20 @@ open class ApiActivity : FragmentActivity() {
     @Composable
     private fun ClickableItem(icon: ImageVector, @StringRes title: Int, onClick: suspend () -> Unit) = Row(
         modifier = Modifier.fillMaxWidth().clickable(onClick = {
-            enqueue { if (unlocked()) onClick(); true }
+            enqueue {
+                receipt = ApiOperationReceipt()
+                try {
+                    if (unlocked()) { onClick(); receipt.complete("SUCCESS") } else receipt.complete("DENIED")
+                    true
+                } catch (cancelled: CancellationException) {
+                    receipt.interrupted()
+                    app.recheckSavedProtection()
+                    throw cancelled
+                } catch (failure: Exception) {
+                    receipt.failed()
+                    throw failure
+                } finally { publishReceipt() }
+            }
         }), verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -218,59 +253,92 @@ open class ApiActivity : FragmentActivity() {
 
     private suspend fun launchApp(pkg: String, tagName: String? = null) {
         val trustedShortcut = this is InternalActionActivity && requestSource == HailApi.SHORTCUT
-        if (trustedShortcut && ShortcutPinAccessibilityService.hasPendingRebootRecovery(pkg)) return
+        if (trustedShortcut && ShortcutPinAccessibilityService.hasPendingRebootRecovery(pkg)) {
+            receipt.launch("RECOVERY_PENDING")
+            return
+        }
         if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
             .onFailure { HLog.e(it) }
         val mode = HailData.workingMode
         val trace = DecisionLog.begin(requestSource, "launch", mode, pkg)
-        val target = AppManager.prepareLaunch(pkg, mode, trace) {
-            if (tagName != null) {
-                val tagId = HailData.tags.find { it.first == tagName }?.second
-                    ?: throw IllegalStateException("Tag unavailable:\n$tagName")
-                changeWithFeedback(false) { setListFrozen(false, tagId = tagId, trace = trace) }
+        try {
+            val target = AppManager.prepareLaunch(pkg, mode, trace, onUnfreezeResult = { result ->
+                receipt.changed(result.changed.size, result.failed.size + result.missing.size + result.firewallFailures.size)
+            }) {
+                if (tagName != null) {
+                    val tagId = HailData.tags.find { it.first == tagName }?.second
+                        ?: throw IllegalStateException("Tag unavailable:\n$tagName")
+                    changeWithFeedback(false) { setListFrozen(false, tagId = tagId, trace = trace) }
+                }
+            } ?: run {
+                receipt.launch("NOT_DISPATCHED")
+                trace?.complete(receipt.status, "launchOutcome" to "NOT_DISPATCHED", "changed" to receipt.changed,
+                    "failed" to receipt.failed)
+                return
             }
-        } ?: return
-        // The system may intercept a suspended app and the user may cancel its recovery dialog.
-        val recoveryPending = withContext(Dispatchers.IO) { HPackages.isAppSuspended(pkg) }
-        if (trustedShortcut && recoveryPending && HailData.rebootSafeFreezing) {
-            // Immediately after a reboot Android may still be binding the user-enabled service.
-            // Never enable it programmatically, and never wait indefinitely.
-            if (!ShortcutPinAccessibilityService.isConnected() &&
-                ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
-                withTimeoutOrNull(3_000L) {
-                    while (!ShortcutPinAccessibilityService.isConnected() &&
-                        ShortcutPinAccessibilityService.isAuthorizedInSettings(this@ApiActivity)) delay(50)
+            // The system may intercept a suspended app and the user may cancel its recovery dialog.
+            val recoveryPending = withContext(Dispatchers.IO) { HPackages.isAppSuspended(pkg) }
+            if (trustedShortcut && recoveryPending && HailData.rebootSafeFreezing) {
+                // Immediately after a reboot Android may still be binding the user-enabled service.
+                // Never enable it programmatically, and never wait indefinitely.
+                if (!ShortcutPinAccessibilityService.isConnected() &&
+                    ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
+                    withTimeoutOrNull(3_000L) {
+                        while (!ShortcutPinAccessibilityService.isConnected() &&
+                            ShortcutPinAccessibilityService.isAuthorizedInSettings(this@ApiActivity)) delay(50)
+                    }
+                }
+                if (ShortcutPinAccessibilityService.isConnected() &&
+                    ShortcutPinAccessibilityService.isEnabled(this) &&
+                    ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
+                    val spec = withContext(Dispatchers.IO) { RebootRecoveryMatcher.prepare(pkg, mode) }
+                    if (spec != null) runCatching { ShortcutPinAccessibilityService.beginRebootRecovery(spec) }
+                        .onFailure { HLog.e(it) }
                 }
             }
-            if (ShortcutPinAccessibilityService.isConnected() &&
-                ShortcutPinAccessibilityService.isEnabled(this) &&
-                ShortcutPinAccessibilityService.isAuthorizedInSettings(this)) {
-                val spec = withContext(Dispatchers.IO) { RebootRecoveryMatcher.prepare(pkg, mode) }
-                if (spec != null) runCatching { ShortcutPinAccessibilityService.beginRebootRecovery(spec) }
+            val launchFence = LaunchDiagnostics.beforeDispatch()
+            try {
+                startActivity(target)
+                receipt.launch(if (recoveryPending) "RECOVERY_DISPATCHED" else "DISPATCHED")
+            } catch (e: RuntimeException) {
+                if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
                     .onFailure { HLog.e(it) }
+                trace?.error("launch_failed", pkg, e)
+                receipt.launch("DISPATCH_FAILED")
+                trace?.complete(if (receipt.changed > 0 || receipt.failed > 0) "PARTIAL" else "DISPATCH_FAILED",
+                    "launchOutcome" to "DISPATCH_FAILED", "errorType" to e.javaClass.simpleName,
+                    "changed" to receipt.changed, "prerequisiteFailures" to receipt.failed)
+                throw e
             }
+            if (!recoveryPending) app.recordLaunch(pkg)
+            else app.observeNativeRebootRecovery(pkg)
+            LaunchDiagnostics.dispatched(pkg, trace, launchFence, recoveryPending, receipt.failed)
+        } catch (cancelled: CancellationException) {
+            trace?.complete("CANCELLED_UNKNOWN", "launchOutcome" to receipt.launchOutcome,
+                "changed" to receipt.changed, "reconciliationRequired" to true, "rollbackVerified" to false)
+            throw cancelled
+        } catch (failure: Exception) {
+            if (receipt.launchOutcome == null) receipt.launch("NOT_DISPATCHED")
+            if (receipt.launchOutcome != "DISPATCH_FAILED") trace?.error(
+                if (receipt.launchOutcome in setOf("DISPATCHED", "RECOVERY_DISPATCHED")) "launch_post_dispatch_failed"
+                else "launch_preparation_failed", pkg, failure)
+            trace?.complete(if (receipt.changed > 0 || receipt.launchOutcome in setOf("DISPATCHED", "RECOVERY_DISPATCHED")) "PARTIAL" else "FAILED",
+                "launchOutcome" to receipt.launchOutcome, "changed" to receipt.changed,
+                "failed" to receipt.failed, "errorType" to failure.javaClass.simpleName)
+            throw failure
         }
-        try {
-            startActivity(target)
-            trace?.event(if (recoveryPending) "native_recovery_requested" else "activity_started", pkg)
-        } catch (e: RuntimeException) {
-            if (trustedShortcut) runCatching { ShortcutPinAccessibilityService.cancelRebootRecovery() }
-                .onFailure { HLog.e(it) }
-            trace?.error("launch_failed", pkg, e)
-            throw e
-        }
-        if (!recoveryPending) app.recordLaunch(pkg)
-        else app.observeNativeRebootRecovery(pkg)
     }
 
     private suspend fun setAppFrozen(pkg: String, frozen: Boolean): FreezeResult {
         val trace = DecisionLog.change(requestSource, frozen, pkg = pkg)
         if (pkg == packageName) {
             trace?.skipped(pkg, "API cannot change Hail itself")
+            trace?.complete("DENIED", "reason" to "SELF_TARGET")
             throw SecurityException(getString(R.string.permission_denied))
         }
         if (frozen && !HailData.isChecked(pkg)) {
             trace?.skipped(pkg, "API freeze requires a package in the Hail list")
+            trace?.complete("DENIED", "reason" to "UNMANAGED_TARGET")
             throw SecurityException("Package not checked")
         }
         return AppManager.changeFrozen(listOf(pkg), frozen, includeLabel = false, source = requestSource, trace = trace)
@@ -298,10 +366,13 @@ open class ApiActivity : FragmentActivity() {
     private suspend fun changeWithFeedback(frozen: Boolean, action: suspend () -> FreezeResult?) {
         try {
             val result = action()
+            if (result != null) receipt.changed(result.changed.size,
+                result.failed.size + result.missing.size + result.firewallFailures.size)
             if (frozen && result != null) FreezeFeedback.show(result)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            receipt.failed()
             DecisionLog.change(requestSource, frozen)?.error("package_change_request_failed", null, e)
             if (frozen) FreezeFeedback.showFailure()
         }

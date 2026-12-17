@@ -1,6 +1,7 @@
 """Compare package-state transitions and work performed by two APKs on the same emulator."""
 import json
 import statistics
+import math
 import sys
 from pathlib import Path
 
@@ -50,7 +51,8 @@ for build, version, code in (("baseline", "1.13.3", 40), ("current", release_ver
         assert len(samples) == 6, (build, action, samples)
         median = statistics.median(samples[1:])
         times[build, action] = median
-        print(f"{build} {action}: {median:g} ms median, measured {samples[1:]}, warm-up {samples[0]}, explicit force-stops {stops[1:]}")
+        p95 = sorted(samples[1:])[math.ceil(len(samples[1:]) * 0.95) - 1]
+        print(f"{build} {action}: {median:g} ms p50, {p95:g} ms nearest-rank p95, measured {samples[1:]}, warm-up {samples[0]}, explicit force-stops {stops[1:]}")
         # Report stage timings for the exact same complete operations, without treating
         # omitted or older-schema events as zero latency.
         if build == "current":

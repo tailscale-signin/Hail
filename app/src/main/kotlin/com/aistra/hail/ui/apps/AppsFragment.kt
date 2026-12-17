@@ -30,6 +30,11 @@ import com.aistra.hail.firewall.trackers.TrackerScanner
 import com.aistra.hail.firewall.trackers.ui.TrackerDetailsDialog
 import com.aistra.hail.firewall.trackers.ui.TrackerDisplaySettings
 import com.aistra.hail.firewall.trackers.ui.TrackerFilter
+import com.aistra.hail.firewall.repo.FirewallStateRepository
+import com.aistra.hail.firewall.ui.ProtectionDetailsDialog
+import com.aistra.hail.firewall.ui.ProtectionPresentation
+import com.aistra.hail.firewall.utils.ProtectionSnapshots
+import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.extensions.*
 import com.aistra.hail.ui.home.PackageStatusDialog
 import com.aistra.hail.ui.main.MainFragment
@@ -104,6 +109,12 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             onItemClickListener = this@AppsFragment
             onItemCheckedChangeListener = this@AppsFragment
             onTrackerClick = ::showPrivacyDetails
+            if (android.os.Build.VERSION.SDK_INT >= 30) onProtectionClick = { row ->
+                ProtectionDetailsDialog.show(requireContext(), viewLifecycleOwner,
+                    AppKey.of(HPackages.myUserId, row.info.packageName), row.label) {
+                    PackageStatusDialog.show(childFragmentManager, row.info.packageName, source = "apps_status")
+                }
+            }
         }
         binding.refresh.apply {
             setOnRefreshListener { model.updateAppList(forceRefresh = true) }
@@ -138,6 +149,21 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
                 // Mutation completion already invalidates metadata; a second collector cancels
                 // the same refresh again and duplicates work during bulk package broadcasts.
                 AppMetadataRepository.invalidations.collect { updateAppList() }
+            }
+        }
+        binding.appsProtectionStatus.visibility = if (android.os.Build.VERSION.SDK_INT >= 30) View.VISIBLE else View.GONE
+        if (android.os.Build.VERSION.SDK_INT >= 30) viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val repository = FirewallStateRepository(requireContext().applicationContext)
+                try {
+                    repository.state.collect {
+                        val snapshot = ProtectionSnapshots.capture(requireContext())
+                        appsAdapter.setProtectionSnapshot(snapshot)
+                        ProtectionPresentation.bindSummary(binding.appsProtectionStatus, snapshot) {
+                            ProtectionDetailsDialog.showSummary(requireContext(), viewLifecycleOwner)
+                        }
+                    }
+                } finally { repository.close() }
             }
         }
         return binding.root

@@ -31,6 +31,11 @@
         android:label="@string/privacy_shield_title" />
 
     <fragment
+        android:id="@+id/nav_asus_rog"
+        android:name="com.aistra.hail.rog.RogFragment"
+        android:label="@string/title_asus_rog" />
+
+    <fragment
         android:id="@+id/nav_about"
         android:name="com.aistra.hail.ui.about.AboutFragment"
         android:label="@string/title_about"

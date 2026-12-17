@@ -5,6 +5,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticRedactorTest {
+    @Test fun protectionAndRegistrationScopesRemainExplicitButFreeTextDoesNot() {
+        val input = """{"evidenceScope":"SAVED_STATE_WITH_CURRENT_BOOT_READBACK_MARKERS","scopeNames":["ALL_COVERED_NETWORKS","METERED_NETWORKS","private name"],"countUnits":"PACKAGE_OWNER_KEYS_UIDS_AND_CHAIN_RULES_ARE_DISTINCT","registrationPhase":"RETIREMENT_FAILED","typedExclusions":["CAPABILITY_UNAVAILABLE","private exclusion"]}"""
+        val output = JSONObject(DiagnosticRedactor("export").redactLine(input))
+        assertEquals("SAVED_STATE_WITH_CURRENT_BOOT_READBACK_MARKERS", output.getString("evidenceScope"))
+        assertEquals("METERED_NETWORKS", output.getJSONArray("scopeNames").getString(1))
+        assertEquals("[text removed]", output.getJSONArray("scopeNames").getString(2))
+        assertEquals("PACKAGE_OWNER_KEYS_UIDS_AND_CHAIN_RULES_ARE_DISTINCT", output.getString("countUnits"))
+        assertEquals("RETIREMENT_FAILED", output.getString("registrationPhase"))
+        assertEquals("CAPABILITY_UNAVAILABLE", output.getJSONArray("typedExclusions").getString(0))
+        assertEquals("[text removed]", output.getJSONArray("typedExclusions").getString(1))
+    }
+
+    @Test fun watcherLifecycleAndManagerVersionRemainSeparateWithoutExposingPackageIdentity() {
+        val input = """{"helper":{"managerPackage":"moe.shizuku.privileged.api","managerVersionName":"13.6.0.r1086.2650830c","serviceApi":13,"observedProtocol":4714,"managerVersionSource":"INSTALLED_PACKAGE_METADATA","functionalHealth":{"status":"RESPONSIVE","scope":"HELPER_TRANSACTION_ONLY"}},"watcher":{"counterScope":"CURRENT_PROCESS","visibilityScope":"FOCUSED_TASK_ONLY","lastStartReason":"OBSERVE_EVENTS","plannedStarts":24,"failedStarts":0}}"""
+        val output = DiagnosticRedactor("export").redactLine(input)
+        assertFalse(output.contains("moe.shizuku.privileged.api"))
+        val parsed = JSONObject(output)
+        assertEquals("13.6.0.r1086.2650830c", parsed.getJSONObject("helper").getString("managerVersionName"))
+        assertEquals(13, parsed.getJSONObject("helper").getInt("serviceApi"))
+        assertEquals("HELPER_TRANSACTION_ONLY", parsed.getJSONObject("helper").getJSONObject("functionalHealth").getString("scope"))
+        assertEquals("CURRENT_PROCESS", parsed.getJSONObject("watcher").getString("counterScope"))
+        assertEquals("FOCUSED_TASK_ONLY", parsed.getJSONObject("watcher").getString("visibilityScope"))
+        assertEquals(0, parsed.getJSONObject("watcher").getInt("failedStarts"))
+    }
+
     @Test fun identifiersInKeysArraysAndMessagesAreRedactedWithStableLocalPseudonyms() {
         val input = """{"time":"2026-12-06T01:20:30Z","package":"com.example.secret","uid":12345,"elapsedMs":15,"nested":{"com.example.secret":{"error":"com.example.secret failed"}},"keys":["com.example.secret"]}"""
         val result = DiagnosticRedactor("one-export").redactLine(input)

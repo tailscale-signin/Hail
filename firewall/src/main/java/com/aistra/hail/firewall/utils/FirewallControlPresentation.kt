@@ -43,7 +43,9 @@ internal object FirewallControlPresentation {
     }.joinToString(" · ")
 
     fun changed(key: String?): Boolean = key == null || key.startsWith("manual_firewall_") ||
-        key.startsWith("freeze_firewall_") || key in setOf(MainActivity.KEY_FIREWALL_ENABLED,
+        key.startsWith("freeze_firewall_") || key.startsWith("privacy_lockdown_") || key in setOf(MainActivity.KEY_FIREWALL_ENABLED,
         MainActivity.KEY_ACTIVE_PACKAGES, MainActivity.KEY_FIREWALL_SAVED_ELAPSED,
-        MainActivity.KEY_FIREWALL_MODE, MainActivity.KEY_FIREWALL_UPDATE_TS)
+        MainActivity.KEY_FIREWALL_MODE, MainActivity.KEY_FIREWALL_UPDATE_TS, MainActivity.KEY_SELECTED_APPS,
+        MainActivity.KEY_APP_MODES, MainActivity.KEY_MOBILE_ONLY_APPS, MainActivity.KEY_WORKING_MODE,
+        MainActivity.KEY_SHOW_OTHER_PROFILES)
 }

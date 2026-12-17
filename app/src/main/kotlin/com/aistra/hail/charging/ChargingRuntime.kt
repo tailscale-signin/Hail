@@ -1,0 +1,191 @@
+package com.aistra.hail.charging
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.SystemClock
+import com.aistra.hail.utils.DecisionLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+internal data class BatteryReading(val percent: Int?, val wired: Boolean, val temperature: Float?,
+    val currentMa: Int?, val status: Int) {
+    val healthy get() = temperature != null && temperature in 0f..45f
+    companion object {
+        fun read(context: Context): BatteryReading {
+            val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val plugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+            val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            val manager = context.getSystemService(BatteryManager::class.java)
+            val current = manager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+            return BatteryReading(if (scale > 0 && level in 0..scale) (level.toLong() * 100 / scale).toInt() else null,
+                plugged == BatteryManager.BATTERY_PLUGGED_AC || plugged == BatteryManager.BATTERY_PLUGGED_USB,
+                temp?.takeIf { it != Int.MIN_VALUE }?.div(10f),
+                current?.takeIf { it != Int.MIN_VALUE }?.div(1000),
+                battery?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+                    ?: BatteryManager.BATTERY_STATUS_UNKNOWN)
+        }
+    }
+}
+internal object ChargingRuntime {
+    data class Snapshot(val message: String = "Not running", val battery: BatteryReading? = null,
+        val endpoint: String? = null, val pending: Boolean = false)
+    private val mutable = MutableStateFlow(Snapshot())
+    val state = mutable.asStateFlow()
+    private val lock = Mutex()
+    private var sessionRecovered = false
+    private var ownedInProcess = false
+    private var uncertainWrite = false
+    private var lastWrite = 0L
+    private var first: ChargingObservation? = null
+    private var second: ChargingObservation? = null
+    private var qualificationIdentity: AsusChargingBackend.Identity? = null
+    private var lastMessage = ""
+
+    private fun publish(message: String, battery: BatteryReading?, store: ChargingStore) {
+        mutable.value = Snapshot(message, battery, store.grant()?.endpoint?.name, store.pending())
+        if (message != lastMessage) {
+            lastMessage = message
+            DecisionLog.begin("charging", "controller")?.complete("observed",
+                "state" to message, "level" to battery?.percent, "pending" to store.pending())
+        }
+    }
+
+    suspend fun configure(context: Context, config: ChargingConfig) = withContext(Dispatchers.IO) {
+        lock.withLock { ChargingStore(context).save(config) }
+    }
+
+    suspend fun capture(context: Context, step: Int): String = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val store = ChargingStore(context)
+            check(!store.config().enabled && !store.pending()) { "Stop automation and restore charging first" }
+            val battery = BatteryReading.read(context)
+            check(battery.wired && battery.healthy && battery.percent != null && battery.percent in 25..85) {
+                "Use wired power, a healthy battery temperature and 25–85% charge"
+            }
+            val id = requireNotNull(AsusChargingBackend.identity()) { "Supported ASUS and authorized Shizuku required" }
+            val observation = AsusChargingBackend.observe(id)
+            when (step) {
+                0 -> { first = observation; second = null; qualificationIdentity = id; "Normal charging captured" }
+                1 -> {
+                    check(first != null && qualificationIdentity == id) { "Capture normal charging again" }
+                    second = observation
+                    "Native bypass captured"
+                }
+                2 -> {
+                    check(qualificationIdentity == id) { "Connection changed; start again" }
+                    val endpoints = ChargingQualification.candidates(requireNotNull(first), requireNotNull(second), observation)
+                    val endpoint = endpoints.firstOrNull() ?: error("No allowlisted control followed all three native transitions")
+                    store.qualify(ChargingGrant(endpoint, id.fingerprint, id.uid))
+                    first = null; second = null; qualificationIdentity = null
+                    "Candidate qualified: ${endpoint.name}. Automated writes require readback; electrical bypass is not proven."
+                }
+                else -> error("Unknown capture step")
+            }
+        }
+    }
+
+    suspend fun tick(context: Context) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val store = ChargingStore(context)
+            val battery = BatteryReading.read(context)
+            var config = store.config()
+            try {
+                if (config.boost && (battery.percent == 100 || !battery.wired)) {
+                    config = config.copy(boost = false)
+                    store.save(config)
+                }
+                if (!config.enabled && !store.pending()) {
+                    publish("Automation off; ASUS controls charging", battery, store)
+                    return@withLock
+                }
+                val grant = store.grant()
+                val identity = AsusChargingBackend.identity()
+                if (grant == null || identity == null || !store.matches(grant, identity)) {
+                    publish(if (store.pending()) "Restoration pending — reconnect qualified Shizuku or turn off native bypass manually"
+                        else "Waiting for device qualification / authorized Shizuku", battery, store)
+                    return@withLock
+                }
+                // Don't launch a privileged helper for unplugged idle monitoring.
+                if (!battery.wired && !store.pending()) {
+                    sessionRecovered = true
+                    publish("Unplugged; ASUS controls charging", battery, store)
+                    return@withLock
+                }
+                val observed = AsusChargingBackend.observe(identity).value(grant.endpoint)
+                check(observed != null) { "Native charging control unreadable" }
+                // Recover durable ownership before admitting new mutations after a process restart or an uncertain write.
+                if (store.pending() && (!sessionRecovered || uncertainWrite || !ownedInProcess)) {
+                    if (observed == 1) AsusChargingBackend.set(grant.endpoint, 1, 0, identity)
+                    store.pending(false)
+                    ownedInProcess = false; uncertainWrite = false; sessionRecovered = true
+                    lastWrite = SystemClock.elapsedRealtime()
+                    publish("Previous bypass request released; awaiting next observation", battery, store)
+                    return@withLock
+                }
+                sessionRecovered = true
+                if (store.pending() && observed == 0) {
+                    store.pending(false); ownedInProcess = false
+                    // Native firmware/user changed our request. Do not fight another owner.
+                    store.save(config.copy(enabled = false, boost = false))
+                    publish("Native override detected; automation paused", battery, store)
+                    return@withLock
+                }
+                if (!store.pending() && observed == 1) {
+                    publish("Native bypass already requested externally; Hail will not override it", battery, store)
+                    return@withLock
+                }
+                val action = ChargingPolicy.decide(config.enabled, battery.wired, battery.percent,
+                    config.range, config.mode, config.boost, store.pending(), battery.healthy)
+                when (action) {
+                    ChargingAction.ENABLE -> {
+                        // Rate-limit activation only; release is never delayed by the activation cooldown.
+                        if (lastWrite != 0L && SystemClock.elapsedRealtime() - lastWrite < 60_000) {
+                            publish("Waiting for charging transition cooldown", battery, store)
+                            return@withLock
+                        }
+                        store.pending(true); uncertainWrite = true
+                        AsusChargingBackend.set(grant.endpoint, 0, 1, identity)
+                        uncertainWrite = false; ownedInProcess = true
+                        lastWrite = SystemClock.elapsedRealtime()
+                        publish("Native bypass request read back; measuring current", battery, store)
+                    }
+                    ChargingAction.RELEASE -> {
+                        uncertainWrite = true
+                        AsusChargingBackend.set(grant.endpoint, 1, 0, identity)
+                        store.pending(false); uncertainWrite = false; ownedInProcess = false
+                        lastWrite = SystemClock.elapsedRealtime()
+                        publish("Hail request released; ASUS controls charging", battery, store)
+                    }
+                    ChargingAction.HOLD -> {
+                        val current = battery.currentMa
+                        val evidence = if (current != null && abs(current.toLong()) <= 50) "near-zero battery current"
+                            else "battery idle not established"
+                        publish(if (store.pending()) "Native request read back; $evidence (power path unverified)"
+                            else if (!battery.healthy) "Temperature unavailable/outside policy; ASUS controls charging"
+                            else "Normal ASUS charging policy", battery, store)
+                    }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                // Never replay an uncertain enable. Recovery first on the next authorized observation.
+                if (store.pending()) {
+                    uncertainWrite = true
+                    // An ambiguous mutation requires restoration and explicit re-enable.
+                    runCatching { store.save(store.config().copy(enabled = false, boost = false)) }
+                }
+                publish(if (store.pending()) "Charging control uncertain — restoration pending"
+                    else "Charging control unavailable; no bypass claimed", battery, store)
+            }
+        }
+    }
+}

@@ -14,6 +14,8 @@ In either list, filter by category, known trackers, any known SDK, complete scan
 
 Privacy-label settings control label visibility, visible categories and automatic scanning. Hiding labels does not silently turn off a separately enabled automatic rule. Manual scan actions work when automatic scanning is disabled.
 
+Privacy-label settings also supports a user-selected, publisher-signed catalog import. The current installed Hail APK signer keys are the trust anchors; there is no automatic download endpoint or certificate import. Verification, revision/size/schema bounds, atomic recovery and publisher tooling are documented in [signed-tracker-catalogs.md](signed-tracker-catalogs.md). Catalog changes clear stale labels and never masquerade as SDK additions caused by an APK update.
+
 ## Scan meaning and limits
 
 | Result | Meaning |

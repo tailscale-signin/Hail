@@ -38,32 +38,59 @@
                 android:ellipsize="end"
                 android:maxLines="2"
                 android:textAppearance="@style/TextAppearance.Hail.BodySmall"
-                tools:text="com.aistra.hail"/>
-
-        <com.google.android.material.textview.MaterialTextView
-            android:id="@+id/app_privacy_labels"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="48dp"
+                tools:text="com.aistra.hail"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
             android:gravity="center_vertical"
-            android:textAppearance="@style/TextAppearance.Hail.LabelSmall"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:background="?attr/selectableItemBackground"
-            android:clickable="true"
-            android:focusable="true"
-            android:ellipsize="end"
-            android:maxLines="3" />
+            />
 
-        <com.google.android.material.textview.MaterialTextView
-                android:id="@+id/app_risk"
-                android:layout_width="wrap_content"
+        <LinearLayout
+                android:id="@+id/app_risk_tracker_row"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:maxLines="1"
-                android:ellipsize="end"
-                android:textStyle="bold"
-                android:textAppearance="@style/TextAppearance.Hail.LabelSmall"
-                tools:text="Unsafe · Essential app"/>
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+            <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="start|center_vertical"
+                    android:orientation="horizontal">
+
+                <com.google.android.material.textview.MaterialTextView
+                        android:id="@+id/app_risk"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:gravity="start|center_vertical"
+                        android:drawablePadding="3dp"
+                        android:drawableEnd="@drawable/ic_guidance_expand"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:maxLines="1"
+                        android:ellipsize="end"
+                        android:textStyle="bold"
+                        android:textAppearance="@style/TextAppearance.Hail.LabelSmall"
+                        tools:text="Risky · System app"/>
+            </LinearLayout>
+
+            <com.google.android.material.textview.MaterialTextView
+                    android:id="@+id/app_privacy_labels"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginStart="4dp"
+                    android:minHeight="48dp"
+                    android:gravity="end|center_vertical"
+                    android:textAppearance="@style/TextAppearance.Hail.LabelSmall"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:background="?attr/selectableItemBackground"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:visibility="gone"/>
+        </LinearLayout>
 
         <com.google.android.material.textview.MaterialTextView
                 android:id="@+id/app_risk_reason"
@@ -71,12 +98,10 @@
                 android:layout_height="wrap_content"
                 android:paddingTop="2dp"
                 android:paddingBottom="4dp"
-                android:ellipsize="end"
-                android:maxLines="2"
-                android:clickable="true"
-                android:focusable="true"
+                android:visibility="gone"
                 android:textAppearance="@style/TextAppearance.Hail.BodySmall"
-                tools:text="Core Android component. Disabling can break system functions or prevent startup."/>
+                tools:text="Core Android component. Disabling can break system functions or prevent startup."
+                android:gravity="center_vertical"/> 
     </LinearLayout>
 
     <com.google.android.material.checkbox.MaterialCheckBox

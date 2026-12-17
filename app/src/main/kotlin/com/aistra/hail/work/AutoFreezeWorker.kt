@@ -37,6 +37,7 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         }
         suspend fun skip(reason: String): Result {
             trace?.skipped(null, reason)
+            trace?.complete("SKIPPED", "reason" to reason)
             if (!screenOff) withContext(Dispatchers.Main.immediate) { FreezeFeedback.showSkipped() }
             return Result.success()
         }

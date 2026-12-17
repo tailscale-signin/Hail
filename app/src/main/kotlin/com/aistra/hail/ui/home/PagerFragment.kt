@@ -4,6 +4,9 @@ import android.os.Bundle
 import android.os.Build
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.utils.ManualFirewallState
+import com.aistra.hail.firewall.utils.ProtectionSnapshots
+import com.aistra.hail.firewall.utils.ProtectionState
+import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.firewall.repo.FirewallStateRepository
 import android.provider.Settings
 import android.text.InputType
@@ -156,6 +159,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     // A replacement view observes completion too; the action's original binding
                     // is deliberately not used to deliver feedback or refresh the new view.
                     if (completed && activeOperations == 0) updateCurrentList(origin = "action_complete")
+                    if (completed) (parentFragment as? HomeFragment)?.refreshUndo()
                     updateActionControls()
                 }
             }
@@ -277,20 +281,19 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                         .thenComparator { a, b -> collator.compare(a.label, b.label) })
                 }
             }.also { baseRows = baseKey to it }
-            val (blocked, pending) = withContext(Dispatchers.IO) {
-                val verified = FreezeFirewall.activeKeys(app)
-                val firewallPrefs = app.getSharedPreferences(
-                    com.aistra.hail.firewall.ui.MainActivity.PREF_NAME, android.content.Context.MODE_PRIVATE)
-                verified to ((FreezeFirewall.tracked(app) - verified) +
-                    ManualFirewallState.pendingBlocks(firewallPrefs) + ManualFirewallState.pendingAllows(firewallPrefs))
-            }
+            val protection = if (Build.VERSION.SDK_INT >= 30) ProtectionSnapshots.capture(app) else null
+            protection?.let { (parentFragment as? HomeFragment)?.renderProtection(it) }
+            (parentFragment as? HomeFragment)?.refreshUndo()
             val rows = withContext(Dispatchers.Default) {
                 ordered.mapNotNull { row ->
                     ensureActive()
                     val pkg = row.info.packageName
                     val index = source.entries[pkg]?.search ?: AppSearchIndex(pkg, row.label)
                     if (!index.matches(search)) return@mapNotNull null
-                    row.copy(firewallBlocked = pkg in blocked, firewallPending = pkg in pending,
+                    val target = protection?.target(AppKey.of(HPackages.myUserId, pkg))
+                    row.copy(firewallBlocked = target?.verified == true,
+                        firewallPending = target?.pendingRelease == true || target?.state in
+                            setOf(ProtectionState.PENDING, ProtectionState.UNSUPPORTED, ProtectionState.UNVERIFIED),
                         iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))
                 }
             }
@@ -685,28 +688,55 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         val trace = DecisionLog.begin("home", "launch", mode, packageName)
         binding.root.showActionFeedback(null)
         viewLifecycleOwner.lifecycleScope.launch {
+            var dispatched = false
+            var observationScheduled = false
+            var recoveryRequested = false
+            var changed = 0
+            var prerequisiteFailures = 0
+            var outcome = "NOT_DISPATCHED"
             try {
-                val target = AppManager.prepareLaunch(packageName, mode, trace)
+                val target = AppManager.prepareLaunch(packageName, mode, trace,
+                    onUnfreezeResult = { result ->
+                        changed += result.changed.size
+                        prerequisiteFailures += result.failed.size + result.missing.size + result.firewallFailures.size
+                    }, onRecoveryRequested = { recoveryRequested = true })
                 if (!isResumed) {
                     trace?.skipped(packageName, "Home is no longer in the foreground")
                     return@launch
                 }
                 if (target != null) {
+                    val fence = LaunchDiagnostics.beforeDispatch()
                     startActivity(target)
-                    trace?.event("activity_started", packageName)
-                    app.recordLaunch(packageName)
+                    dispatched = true
+                    if (recoveryRequested) app.observeNativeRebootRecovery(packageName)
+                    else app.recordLaunch(packageName)
+                    LaunchDiagnostics.dispatched(packageName, trace, fence, recoveryRequested, prerequisiteFailures)
+                    observationScheduled = true
                 }
             } catch (e: CancellationException) {
+                outcome = "CANCELLED_UNKNOWN"
+                app.recheckSavedProtection()
                 throw e
             } catch (e: FreezeActionException) {
+                outcome = "DISPATCH_FAILED"
                 trace?.error("unfreeze_request_failed", packageName, e)
             } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+                outcome = "DISPATCH_FAILED"
                 trace?.event("launch_unavailable", packageName, "reason" to "No current-user installation evidence")
                 _binding?.root?.showActionFeedback(getString(R.string.unavailable_app_inline))
             } catch (e: RuntimeException) {
+                outcome = "DISPATCH_FAILED"
                 trace?.error("launch_failed", packageName, e)
                 _binding?.root?.showActionFeedback(e.localizedMessage ?: getString(R.string.activity_not_found))
             } finally {
+                if (!observationScheduled) trace?.complete(
+                    if (outcome == "CANCELLED_UNKNOWN") outcome else if (changed > 0 || dispatched) "PARTIAL" else outcome,
+                    "launchOutcome" to if (dispatched) {
+                        if (recoveryRequested) "RECOVERY_DISPATCHED" else "DISPATCHED"
+                    } else outcome,
+                    "dispatched" to dispatched, "foregroundConfirmed" to false,
+                    "changed" to changed, "prerequisiteFailures" to prerequisiteFailures,
+                    "reconciliationRequired" to (outcome == "CANCELLED_UNKNOWN"), "rollbackVerified" to false)
                 launchingPackages.remove(packageName)
                 if (_binding != null) pagerAdapter.setPendingPackages(
                     activity.homeActions.state.value.pendingPackages + launchingPackages)
@@ -761,6 +791,30 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             "reason" to "Identical Home action is already in flight")
         pagerAdapter.setPendingPackages(host.homeActions.state.value.pendingPackages + launchingPackages)
         updateActionControls()
+    }
+
+    private fun showBulkPreview() {
+        // Optional and informational. This never queues a mutation, asks for confirmation or
+        // supplies authorization data to the actual action.
+        val targets = (if (multiselect) selectedList.toList() else currentApps()).toList()
+        val skipWhitelist = !multiselect
+        viewLifecycleOwner.lifecycleScope.launch {
+            val snapshot = AppMetadataRepository.snapshot()
+            val summary = withContext(Dispatchers.Default) {
+                val uidCounts = snapshot.entries.values.filter { it.record.installed }
+                    .groupingBy { it.info.uid }.eachCount()
+                BulkFreezePreview.summarize(targets.map { info ->
+                    val entry = snapshot.entries[info.packageName]
+                    BulkFreezePreview.Target(info.packageName, when {
+                        entry == null || entry.state.unavailable -> BulkFreezePreview.State.ABSENT
+                        entry.state == AppInfo.State.FROZEN -> BulkFreezePreview.State.ALREADY_FROZEN
+                        else -> BulkFreezePreview.State.READY
+                    }, entry?.info?.uid, info.packageName == requireContext().packageName || (skipWhitelist && info.whitelisted))
+                }, uidCounts)
+            }
+            (parentFragment as? HomeFragment)?.showBulkPreview(getString(R.string.home_bulk_preview_summary,
+                summary.ready, summary.settled, summary.absent, summary.excluded, summary.sharedUid))
+        }
     }
 
     private fun showTagDialog(list: List<AppInfo>? = null) {
@@ -876,6 +930,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             }
 
             R.id.action_freeze_current -> setListFrozen(true, currentApps(), skipWhitelisted = true, source = "home_current")
+            R.id.action_bulk_preview -> showBulkPreview()
 
             R.id.action_unfreeze_current -> setListFrozen(false, currentApps(), source = "home_current")
             R.id.action_freeze_all -> setListFrozen(true, source = "home_all")

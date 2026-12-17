@@ -145,15 +145,18 @@ object ProfilesStore {
             PerUidFirewall.isBlockableKey(context, it)
         }
         if (updateStoredProfile && packages != profile.packages) update(context, profile.copy(packages = packages))
-        prefs(context).edit().apply {
-            putStringSet(MainActivity.KEY_SELECTED_APPS, packages)
-            putInt(MainActivity.KEY_SELECTED_COUNT, packages.size)
-            putString(MainActivity.KEY_FIREWALL_MODE, profile.firewallMode)
-            putString(MainActivity.KEY_APP_MODES, profile.appModesJson)
-            putBoolean(MainActivity.KEY_SHOW_SYSTEM_APPS, profile.showSystemApps)
-            putString(MainActivity.KEY_ACTIVE_PROFILE_ID, profile.id)
-            if (profile.firewallMode != FirewallMode.DEFAULT.name) putBoolean(MainActivity.KEY_SKIP_ENABLE_CONFIRM, true)
-            apply()
+        com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+            com.aistra.hail.firewall.utils.TimedFirewallPauses.cancelAllForProfile(prefs(context))
+            prefs(context).edit().apply {
+                putStringSet(MainActivity.KEY_SELECTED_APPS, packages)
+                putInt(MainActivity.KEY_SELECTED_COUNT, packages.size)
+                putString(MainActivity.KEY_FIREWALL_MODE, profile.firewallMode)
+                putString(MainActivity.KEY_APP_MODES, profile.appModesJson)
+                putBoolean(MainActivity.KEY_SHOW_SYSTEM_APPS, profile.showSystemApps)
+                putString(MainActivity.KEY_ACTIVE_PROFILE_ID, profile.id)
+                if (profile.firewallMode != FirewallMode.DEFAULT.name) putBoolean(MainActivity.KEY_SKIP_ENABLE_CONFIRM, true)
+                apply()
+            }
         }
         FirewallUtils.setWorkingMode(prefs(context), WorkingMode.of(context))
     }

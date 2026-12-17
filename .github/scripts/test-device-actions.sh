@@ -134,11 +134,12 @@ PY
     "$sdk_tools/apksigner" verify --print-certs "$instrumentation" > "$journal_report/instrumentation-certificate.txt"
     adb install --no-incremental --no-streaming -t "$instrumentation"
     timeout 2m adb shell am instrument -w -r \
-        -e class com.aistra.hail.firewall.firewall.FirewallJournalStoreTest \
+        -e class com.aistra.hail.firewall.firewall.FirewallJournalStoreTest,com.aistra.hail.firewall.trackers.SignedCatalogScanTest,com.aistra.hail.firewall.ui.ProtectionTouchTargetTest \
         com.aistra.hail.firewall.test/androidx.test.runner.AndroidJUnitRunner \
         2>&1 | tr -d '\r' | tee "$journal_report/runner.txt" || rc=$?
     if ! python3 - "$journal_report/runner.txt" "$rc" <<'PY'
 from pathlib import Path
+from collections import Counter
 import sys
 import xml.etree.ElementTree as ET
 log = Path(sys.argv[1])
@@ -149,7 +150,12 @@ expected = {('com.aistra.hail.firewall.firewall.FirewallJournalStoreTest', name)
     'newBootDoesNotReuseOldKernelOwnership',
     'missingOrCorruptMigratedDatabaseFailsClosedAndIsPreserved',
 )}
+expected |= {
+    ('com.aistra.hail.firewall.trackers.SignedCatalogScanTest', 'newVerifiedCatalogCannotReuseOldScanLabels'),
+    ('com.aistra.hail.firewall.ui.ProtectionTouchTargetTest', 'ruleActionsHaveSeparate48dpTargetsAtLargeFontAndInBothDirections'),
+}
 bundle, results = {}, {}
+completions = Counter()
 finished = False
 for line in log.read_text().splitlines():
     if line.startswith('INSTRUMENTATION_STATUS: '):
@@ -160,6 +166,7 @@ for line in log.read_text().splitlines():
         code = int(line.split(': ', 1)[1])
         if code != 1 and 'class' in bundle and 'test' in bundle:
             results[(bundle['class'], bundle['test'])] = code
+            completions[(bundle['class'], bundle['test'])] += 1
         bundle.clear()
     elif line == 'INSTRUMENTATION_CODE: -1':
         finished = True
@@ -169,9 +176,9 @@ failures = 0
 for cls, name in sorted(expected):
     node = ET.SubElement(suite, 'testcase', classname=cls, name=name)
     code = results.get((cls, name))
-    if code != 0:
+    if code != 0 or completions[(cls, name)] != 1:
         failures += 1
-        message = 'No completion record' if code is None else f'Instrumentation status {code}'
+        message = 'No completion record' if code is None else f'Instrumentation status {code}; completions={completions[(cls, name)]}'
         ET.SubElement(node, 'failure', message=message)
         print(f'{cls}.{name}: {message}', file=sys.stderr)
 if int(sys.argv[2]) != 0 or not finished:
