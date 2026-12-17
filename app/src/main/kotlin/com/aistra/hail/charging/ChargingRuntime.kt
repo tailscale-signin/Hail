@@ -305,7 +305,34 @@ internal object ChargingRuntime {
             }
             testedIdentity = null; testedEndpoint = null
             modeTestMutable.value = ModeTest("Testing native selector; restoration required before automation")
-            val evidence = mutableListOf("Baseline: $battery")
+            val evidence = mutableListOf<String>()
+            val baseline = mutableListOf<Int?>()
+            val bypass = mutableListOf<Int?>()
+            // Observe stable normal charging before acquiring durable write ownership.
+            try {
+                repeat(3) {
+                    if (it > 0) delay(3_000)
+                    val sample = BatteryReading.read(context)
+                    evidence += "Normal baseline ${it + 1}: $sample"
+                    check(sample.wired && sample.healthy && sample.percent != null && sample.percent in 25..85) {
+                        "Power or battery condition changed before test"
+                    }
+                    check(AsusChargingBackend.observe(id).value(grant.endpoint) == 0) { "Native normal mode changed before test" }
+                    baseline += sample.currentMa
+                }
+                check(ChargingCurrentQualification.baselineReady(baseline)) {
+                    "Normal charging baseline inconclusive; retry with three stable positive current readings (at least 100 mA each)"
+                }
+            } catch (cancelled: CancellationException) {
+                modeTestMutable.value = ModeTest("Baseline capture cancelled; no test write issued")
+                throw cancelled
+            } catch (error: Exception) {
+                val report = (evidence + (error.message ?: "Baseline unavailable") + "No test write issued.").joinToString("\n")
+                modeTestMutable.value = ModeTest(report)
+                store.saveQualificationReport(store.qualificationReport().substringBefore("\nSupervised mode test:") +
+                    "\nSupervised mode test:\n" + report)
+                return@withLock report
+            }
             var restored = false
             var accepted = false
             var failure: String? = null
@@ -322,12 +349,15 @@ internal object ChargingRuntime {
                     delay(5_000)
                     val sample = BatteryReading.read(context)
                     evidence += "Test sample ${it + 1}: $sample"
+                    bypass += sample.currentMa
                     check(sample.wired && sample.healthy && sample.percent != null && sample.percent in 25..85) {
                         "Power or battery condition changed during test"
                     }
                     check(AsusChargingBackend.observe(id).value(grant.endpoint) == 1) { "Native mode changed during test" }
                 }
-                accepted = true
+                evidence += "Current assessment: " + ChargingCurrentQualification.assessment(baseline, bypass)
+                accepted = ChargingCurrentQualification.supportsBypass(baseline, bypass)
+                if (!accepted) failure = "Selector readback alone is insufficient; authorization remains locked. Retry with stable load and power."
             } catch (cancelled: CancellationException) {
                 failure = "Test cancelled"
                 throw cancelled
@@ -357,7 +387,9 @@ internal object ChargingRuntime {
                     modeTestMutable.value = ModeTest(report, passed)
                     store.saveQualificationReport(store.qualificationReport().substringBefore("\nSupervised mode test:") +
                         "\nSupervised mode test:\n" + report)
-                    publish(if (restored) "ASUS mode test finished; original mode restored" else "ASUS mode test restoration pending",
+                    publish(if (!restored) "ASUS mode test restoration pending"
+                        else if (passed) "ASUS mode test passed telemetry gate; original mode restored"
+                        else "ASUS mode test inconclusive or failed; original mode restored",
                         BatteryReading.read(context), store)
                 }
             }

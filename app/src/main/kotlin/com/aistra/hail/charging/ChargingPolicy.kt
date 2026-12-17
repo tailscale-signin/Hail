@@ -90,3 +90,25 @@ internal object ChargingDifferential {
             if (a != b && a == c) "$key: $a -> $b -> $c" else null
         }
 }
+
+/** Conservative telemetry gate for the experimental selector, not electrical certification. */
+internal object ChargingCurrentQualification {
+    private const val MIN_BASELINE_MA = 100
+    private const val NEAR_ZERO_MA = 50
+    fun baselineReady(samples: List<Int?>): Boolean =
+        samples.size == 3 && samples.all { it != null && it >= MIN_BASELINE_MA }
+    fun assessment(baseline: List<Int?>, bypass: List<Int?>): String {
+        if (!baselineReady(baseline)) return "Normal charging baseline inconclusive; retry with stable positive battery current"
+        if (bypass.size != 3 || bypass.any { it == null }) return "Bypass current unavailable or incomplete; retry"
+        val values = bypass.filterNotNull()
+        return when {
+            values.all { kotlin.math.abs(it.toLong()) <= NEAR_ZERO_MA } -> "Sustained near-zero reported battery current"
+            values.all { it > NEAR_ZERO_MA } -> "Battery still reports charging; bypass not established"
+            values.all { it < -NEAR_ZERO_MA } -> "Battery reports sustained discharge; external power may be inadequate"
+            else -> "Variable battery current; bypass not established"
+        }
+    }
+    fun supportsBypass(baseline: List<Int?>, bypass: List<Int?>): Boolean =
+        baselineReady(baseline) && bypass.size == 3 &&
+            bypass.all { it != null && kotlin.math.abs(it.toLong()) <= NEAR_ZERO_MA }
+}

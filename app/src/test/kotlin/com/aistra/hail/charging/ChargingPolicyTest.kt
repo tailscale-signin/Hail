@@ -67,6 +67,19 @@ class ChargingPolicyTest {
             ChargingDifferential.reversibleChanges(off, on, restored))
         assertTrue(ChargingDifferential.reversibleChanges(off, emptyMap(), restored).isEmpty())
     }
+    @Test fun experimentalTestRejectsContradictoryOrMissingCurrent() {
+        val normal = listOf(814, 770, 866)
+        assertTrue(ChargingCurrentQualification.supportsBypass(normal, listOf(0, 25, -50)))
+        assertTrue(!ChargingCurrentQualification.supportsBypass(normal, listOf(773, 731, 512)))
+        assertTrue(!ChargingCurrentQualification.supportsBypass(normal, listOf(-270, -100, -80)))
+        assertTrue(!ChargingCurrentQualification.supportsBypass(normal, listOf(0, 0, 51)))
+        assertTrue(!ChargingCurrentQualification.supportsBypass(normal, listOf(0, null, 0)))
+        assertTrue(!ChargingCurrentQualification.supportsBypass(normal, listOf(0, 0)))
+        assertTrue(!ChargingCurrentQualification.supportsBypass(listOf(0, 0, 0), listOf(0, 0, 0)))
+        assertTrue(!ChargingCurrentQualification.supportsBypass(listOf(99, 100, 110), listOf(0, 0, 0)))
+        assertTrue(!ChargingCurrentQualification.supportsBypass(normal, listOf(0, Int.MIN_VALUE, 0)))
+        assertTrue(ChargingCurrentQualification.assessment(normal, listOf(773, 731, 512)).contains("still reports charging"))
+    }
     @Test fun provisionalOnMustActuallyChangeAnEligibleSelector() {
         val off = ChargingObservation(null, false, 1, globalMode = 0)
         val on = off.copy(globalMode = 1, rawGlobalMode = "1")

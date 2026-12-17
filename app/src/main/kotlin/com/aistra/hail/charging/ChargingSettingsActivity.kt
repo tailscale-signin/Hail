@@ -176,7 +176,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 if (matchingGrant && grant?.endpoint?.experimental == true && !qualified) {
                     Text("Supervised ASUS mode selector test", style = MaterialTheme.typography.titleMedium)
                     Text("Native OFF raw=${grant?.endpoint?.raw(0)}; ON raw=${grant?.endpoint?.raw(1)}. The reported current may contradict the captured labels. Verify you selected normal charging, not smart bypass, for OFF. If reversed, restart qualification before testing.")
-                    Text("The test changes only the captured ASUS global selector, samples current three times and restores the original value. Keep the same charger, port, load and Shizuku session. If restoration fails, restore normal charging in ASUS settings.")
+                    Text("The test first requires three normal charging readings of at least 100 mA, then changes only the captured ASUS global selector and samples current three times. All bypass readings must be within ±50 mA to unlock manual confirmation. The original selector is restored even if the test fails. This is a conservative telemetry gate, not electrical proof. Keep the same charger, port, load and Shizuku session. If restoration fails, restore normal charging in ASUS settings.")
                     OutlinedButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending(),
                         onClick = { task { message = ChargingRuntime.testGlobalMode(context) } }) {
                         Text("Test ASUS selector and restore")
