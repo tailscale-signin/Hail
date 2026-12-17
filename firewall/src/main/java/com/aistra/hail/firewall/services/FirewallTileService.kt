@@ -72,6 +72,21 @@ class FirewallTileService : TileService() {
     private fun updateTile() {
         rendering?.cancel()
         rendering = scope.launch {
+            // Busy rendering must not wait behind the same mutation lock held by
+            // the operation. No protection claim is made while work is pending.
+            val initialState = FirewallControlPresentation.state(this@FirewallTileService, sharedPreferences)
+            if (initialState.busy) {
+                qsTile?.apply {
+                    state = Tile.STATE_INACTIVE
+                    label = getString(R.string.hail_fw_manual_firewall)
+                    val updating = getString(R.string.hail_fw_control_updating)
+                    contentDescription = updating
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) subtitle = updating
+                    icon = Icon.createWithResource(this@FirewallTileService, R.drawable.hail_fw_ic_quick_tile)
+                    updateTile()
+                }
+                return@launch
+            }
             val snapshot = try { ProtectionSnapshots.capture(applicationContext) }
             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) {

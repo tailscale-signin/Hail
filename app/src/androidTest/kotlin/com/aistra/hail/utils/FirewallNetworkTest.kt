@@ -307,7 +307,10 @@ class FirewallNetworkTest {
                 assertTrue(FreezeFirewall.retryKeys(context).isEmpty())
                 assertEquals(setOf(target), prefs.getStringSet(FirewallSettings.KEY_SELECTED_APPS, emptySet()))
                 assertTrue(ManualFirewallState.intent(prefs))
-                assertEquals(setOf(target), ManualFirewallState.pendingBlocks(prefs))
+                // Reconciliation may already have promoted pending manual evidence to
+                // verified evidence. Ownership and kernel readback must survive either way.
+                assertEquals(setOf(target), ManualFirewallState.requestedKeys(prefs))
+                assertTrue(target in (ManualFirewallState.pendingBlocks(prefs) + ManualFirewallState.verifiedKeys(prefs)))
                 assertEquals(setOf(control), PrivacyEnforcementCoordinator.lockdownKeys(context))
                 assertEquals("The manual rule survives automatic Off", 2, PerUidFirewall.readRule(context, targetUid, 9))
                 assertEquals("The lockdown rule survives automatic Off", 2, PerUidFirewall.readRule(context, controlUid, 9))

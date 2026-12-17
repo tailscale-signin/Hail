@@ -222,11 +222,10 @@ class FirewallTabTest {
                     // Exercise saved-mode presentation on a detached holder, with no backend calls.
                     preferences.edit().putString(FirewallEntry.KEY_WORKING_MODE, WorkingMode.ROOT.name).commit()
                     holder.bind(app)
-                    assertEquals(View.VISIBLE, network.visibility)
-                    assertEquals(4, network.childCount)
-                    assertTrue((0 until network.childCount).all { !network.getChildAt(it).isEnabled })
-                    assertTrue((0 until network.childCount).map { network.getChildAt(it) as MaterialButton }
-                        .single { it.text.toString().startsWith(context.getString(FirewallR.string.hail_fw_network_local)) }.contentDescription.toString().contains("localhost", ignoreCase = true))
+                    // Root is a transport, not an independently verified packet-filter engine.
+                    assertEquals(View.GONE, network.visibility)
+                    assertEquals(0, network.childCount)
+                    assertEquals(View.VISIBLE, holder.itemView.findViewById<View>(FirewallR.id.hail_fw_appScopeControls).visibility)
                     preferences.edit().putString(FirewallEntry.KEY_WORKING_MODE, WorkingMode.SHIZUKU.name).commit()
                     holder.bind(app)
                     assertEquals(View.GONE, network.visibility)
