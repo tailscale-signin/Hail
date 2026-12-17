@@ -49,6 +49,8 @@ class HailApp : Application() {
         super.onCreate()
         com.aistra.hail.utils.PlatformDebugDiagnostics.enableBlockedLaunchDetection()
         app = this
+        // Exclude the ASUS shortcut on other manufacturers, including restored installations.
+        com.aistra.hail.rog.RogDevice.configureChargingTile(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 com.aistra.hail.privacy.HailPrivacySettings.applyRecentsPrivacy(activity)

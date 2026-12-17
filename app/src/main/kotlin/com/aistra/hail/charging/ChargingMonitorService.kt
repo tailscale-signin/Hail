@@ -95,11 +95,12 @@ class ChargingMonitorService : Service() {
         private const val CHANNEL = "hail_hardware_charging"
         private const val NOTIFICATION = 8042
         @Volatile private var running = false
-        fun start(context: Context): Boolean = try {
+        fun start(context: Context): Boolean = if (!com.aistra.hail.rog.RogDevice.isAsus) false else try {
             ContextCompat.startForegroundService(context, Intent(context, ChargingMonitorService::class.java))
             true
         } catch (_: RuntimeException) { false }
         fun resumeIfNeeded(context: Context) {
+            if (!com.aistra.hail.rog.RogDevice.isAsus) return
             val store = ChargingStore(context)
             if (!running && (store.config().enabled || store.pending())) start(context)
         }
@@ -109,6 +110,7 @@ class ChargingMonitorService : Service() {
 class ChargingBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        if (!com.aistra.hail.rog.RogDevice.isAsus) return
         val store = ChargingStore(context)
         if (store.pending() || store.config().enabled && store.config().boot) ChargingMonitorService.start(context)
     }

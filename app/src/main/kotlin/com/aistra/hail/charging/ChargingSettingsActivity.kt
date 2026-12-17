@@ -1,7 +1,10 @@
 package com.aistra.hail.charging
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.ClipData
+import com.aistra.hail.rog.RogDevice
+import com.aistra.hail.ui.main.MainActivity
 import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
@@ -10,7 +13,6 @@ import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,7 +20,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.aistra.hail.ui.theme.AppTheme
 import com.aistra.hail.utils.ShizukuConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -27,15 +28,18 @@ import kotlin.math.roundToInt
 class ChargingSettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { AppTheme { ChargingScreen() } }
+        // Existing notification and tile PendingIntents remain valid after the upgrade.
+        // Route via MainActivity so the ASUS tab inherits Hail's biometric/content guard.
+        if (RogDevice.isAsus) startActivity(Intent(this, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_OPEN_ASUS_ROG, true)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        finish()
     }
-    override fun onResume() {
-        super.onResume()
-        ShizukuConnection.refreshAsync()
-        ChargingMonitorService.resumeIfNeeded(this)
-    }
-    @Composable private fun ChargingScreen() {
-        val store = remember { ChargingStore(this) }
+}
+
+@Composable
+internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, dashboard: @Composable () -> Unit) {
+        val store = remember(context) { ChargingStore(context) }
         var config by remember { mutableStateOf(store.config()) }
         var grant by remember { mutableStateOf(store.grant()) }
         var lower by remember { mutableIntStateOf(config.range.lower) }
@@ -45,7 +49,6 @@ class ChargingSettingsActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
         var step by remember { mutableIntStateOf(0) }
         var message by remember { mutableStateOf("") }
-        var manualBattery by remember { mutableStateOf(BatteryReading.read(this)) }
         val snapshot by ChargingRuntime.state.collectAsState()
         val connection by ShizukuConnection.state.collectAsState()
         val scope = rememberCoroutineScope()
@@ -59,23 +62,24 @@ class ChargingSettingsActivity : ComponentActivity() {
                 try { block() }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { message = error.message ?: "Charging operation failed" }
-                finally { busy = false; config = store.config(); grant = store.grant(); manualBattery = BatteryReading.read(this@ChargingSettingsActivity) }
+                finally { busy = false; config = store.config(); grant = store.grant() }
             }
         }
         suspend fun save(enabled: Boolean, boost: Boolean = config.boost) {
-            ChargingRuntime.configure(this@ChargingSettingsActivity,
+            ChargingRuntime.configure(context,
                 ChargingConfig(enabled, ChargingRange(lower, upper), if (always) ChargingMode.ALWAYS else ChargingMode.RANGE, boost, boot))
             if (enabled || store.pending() || config.enabled) {
-                if (!ChargingMonitorService.start(this@ChargingSettingsActivity)) {
-                    ChargingRuntime.configure(this@ChargingSettingsActivity, store.config().copy(enabled = false))
+                if (!ChargingMonitorService.start(context)) {
+                    ChargingRuntime.configure(context, store.config().copy(enabled = false))
                     message = "Android refused monitor startup. Open Hail again to recover pending changes."
                 } else message = "Policy saved; awaiting hardware observation"
             } else message = "Automation disabled"
         }
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton(onClick = { finish() }) { Text("Back to Hail") }
+                dashboard()
+                HorizontalDivider()
                 Text("Battery protection", style = MaterialTheme.typography.headlineMedium)
                 Text("Smart bypass charging", style = MaterialTheme.typography.titleLarge)
                 Text("Use a qualified ASUS native charging request. This is not a guarantee of electrical bypass.")
@@ -89,7 +93,7 @@ class ChargingSettingsActivity : ComponentActivity() {
                 }
                 Text("Backend: ${grant?.endpoint?.name ?: "Not qualified"}")
                 Text(if (qualified) "Matching firmware and privilege" else "Qualification required for this firmware and privilege")
-                val battery = snapshot.battery ?: manualBattery
+                val battery = batteryReading
                 Text("Battery: ${battery.percent ?: "?"}% · ${battery.currentMa ?: "?"} mA · ${battery.temperature ?: "?"} °C")
                 Text(if (battery.wired) "Wired power connected" else "No supported wired power")
                 Text(snapshot.message, style = MaterialTheme.typography.bodyLarge)
@@ -127,11 +131,11 @@ class ChargingSettingsActivity : ComponentActivity() {
                 Text("With wired power and 25–85% battery, manually turn ASUS bypass OFF, ON, then OFF. Capture each state after changing it. Disable other charging automation first. No commands are written during discovery.")
                 OutlinedButton(onClick = {
                     val intent = Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
-                    try { startActivity(intent) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                    try { context.startActivity(intent) } catch (_: Exception) { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
                 }) { Text("Open Android battery settings") }
                 val steps = listOf("Capture normal charging (OFF)", "Capture ASUS bypass (ON)", "Capture restored charging (OFF)")
                 Button(enabled = !busy && !config.enabled && !store.pending() && connection.ready && AsusChargingBackend.supportedDevice,
-                    onClick = { task { message = ChargingRuntime.capture(this@ChargingSettingsActivity, step); step = (step + 1) % 3 } }) {
+                    onClick = { task { message = ChargingRuntime.capture(context, step); step = (step + 1) % 3 } }) {
                     Text(steps[step])
                 }
                 TextButton(enabled = !busy, onClick = { step = 0; message = "Qualification restarted" }) { Text("Restart qualification") }
@@ -140,25 +144,26 @@ class ChargingSettingsActivity : ComponentActivity() {
                 Text("If the ASUS native setting cannot be observed, automatic hardware control stays disabled. Use Battery Care / Game Genie manually. Shizuku with root is supported when separately qualified.")
                 OutlinedButton(onClick = {
                     val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}"
-                    requireNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
+                    requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
                     message = "Local diagnostics copied"
                 }) { Text("Copy charging diagnostics") }
             }
         }
-    }
 }
 
 class ChargingTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         qsTile?.apply {
-            state = if (ChargingStore(this@ChargingTileService).config().enabled) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+            state = if (!RogDevice.isAsus) Tile.STATE_UNAVAILABLE
+                else if (ChargingStore(this@ChargingTileService).config().enabled) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             if (Build.VERSION.SDK_INT >= 29) subtitle = "Open charging controls"
             updateTile()
         }
     }
     override fun onClick() {
         super.onClick()
+        if (!RogDevice.isAsus) return
         val intent = Intent(this, ChargingSettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= 34)
             startActivityAndCollapse(PendingIntent.getActivity(this, 802, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))

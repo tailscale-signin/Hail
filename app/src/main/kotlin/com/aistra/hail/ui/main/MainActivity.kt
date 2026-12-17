@@ -5,6 +5,11 @@ import com.aistra.hail.ui.protectContent
 import android.os.Bundle
 import android.content.Intent
 import android.view.Menu
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.content.res.Configuration
+import com.aistra.hail.rog.RogDevice
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.MenuCompat
 import androidx.core.view.WindowCompat
@@ -42,6 +47,7 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
     private var authenticated = false
     private var authenticating = false
     private var pendingFirewallNavigation = false
+    private var pendingRogNavigation = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         window.protectContent()
@@ -58,6 +64,10 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
     }
 
     private fun readFirewallDestination(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_ASUS_ROG, false) == true) {
+            pendingRogNavigation = RogDevice.isAsus
+            intent.removeExtra(EXTRA_OPEN_ASUS_ROG)
+        }
         val extra = com.aistra.hail.firewall.ui.MainActivity.EXTRA_OPEN_FIREWALL
         if (intent?.getBooleanExtra(extra, false) == true) {
             pendingFirewallNavigation = true
@@ -76,7 +86,10 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
             unlock.request { allowed ->
                 authenticating = false
                 authenticated = allowed
-                if (allowed) binding.root.isVisible = true else finishAndRemoveTask()
+                if (allowed) {
+                    binding.root.isVisible = true
+                    openPendingRog()
+                } else finishAndRemoveTask()
             }
         }
     }
@@ -92,6 +105,7 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
     override fun onResume() {
         super.onResume()
         app.repairShortcutIconsOnce()
+        openPendingRog()
         if (pendingFirewallNavigation) {
             pendingFirewallNavigation = false
             val host = supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
@@ -106,6 +120,20 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
         }
     }
 
+    private fun openPendingRog() {
+        if (!pendingRogNavigation || !RogDevice.isAsus || (HailData.biometricLogin && !authenticated)) return
+        pendingRogNavigation = false
+        val host = supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
+        val controller = host.navController
+        if (controller.currentDestination?.id != R.id.nav_asus_rog) {
+            controller.navigate(R.id.nav_asus_rog, null, navOptions {
+                launchSingleTop = true
+                restoreState = true
+                popUpTo(controller.graph.findStartDestination().id) { saveState = true }
+            })
+        }
+    }
+
     private fun initView() = ActivityMainBinding.inflate(layoutInflater).apply {
         setContentView(root)
         setSupportActionBar(appBarMain.toolbar)
@@ -115,9 +143,23 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
         val navHostFragment = supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
         val navController = navHostFragment.navController
         navController.addOnDestinationChangedListener(this@MainActivity)
-        val appBarConfiguration = AppBarConfiguration.Builder(
-            R.id.nav_home, R.id.nav_apps, R.id.nav_firewall, R.id.nav_settings, R.id.nav_privacy
-        ).build()
+        val destinations = mutableSetOf(R.id.nav_home, R.id.nav_apps, R.id.nav_firewall, R.id.nav_settings, R.id.nav_privacy)
+        if (RogDevice.isAsus) {
+            destinations += R.id.nav_asus_rog
+            val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+            val red = if (dark) 0xffff5252.toInt() else 0xffb00020.toInt()
+            listOfNotNull(bottomNav, navRail).forEach { navigation ->
+                val title = SpannableString(getString(R.string.title_asus_rog)).apply {
+                    setSpan(ForegroundColorSpan(red), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                navigation.menu.add(Menu.NONE, R.id.nav_asus_rog, Menu.NONE, title)
+                    .setIcon(R.drawable.ic_rog_control)
+                    .isCheckable = true
+                navigation.labelMaxLines = 2
+            }
+            bottomNav?.isItemHorizontalTranslationEnabled = false
+        }
+        val appBarConfiguration = AppBarConfiguration.Builder(destinations).build()
         setupActionBarWithNavController(navController, appBarConfiguration)
         bottomNav?.setupWithNavController(navController)
         navRail?.setupWithNavController(navController)
@@ -154,6 +196,10 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
         super.onStop()
         if (HailData.biometricLogin) finishAndRemoveTask()
     } */
+
+    companion object {
+        const val EXTRA_OPEN_ASUS_ROG = "com.aistra.hail.OPEN_ASUS_ROG"
+    }
 
     override fun onDestinationChanged(
         controller: NavController, destination: NavDestination, arguments: Bundle?
