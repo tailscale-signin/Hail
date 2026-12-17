@@ -8,11 +8,12 @@ internal data class ChargingRange(val lower: Int = 40, val upper: Int = 60) {
 }
 internal object ChargingPolicy {
     fun decide(enabled: Boolean, wired: Boolean, level: Int?, range: ChargingRange,
-               mode: ChargingMode, boost: Boolean, owns: Boolean, healthy: Boolean): ChargingAction {
+               mode: ChargingMode, boost: Boolean, owns: Boolean, healthy: Boolean,
+               startWithinRange: Boolean = false): ChargingAction {
         if (!enabled || !wired || level == null || level !in 0..100 || !healthy || boost)
             return if (owns) ChargingAction.RELEASE else ChargingAction.HOLD
         if (level <= range.lower) return if (owns) ChargingAction.RELEASE else ChargingAction.HOLD
-        if (mode == ChargingMode.ALWAYS || level >= range.upper)
+        if (mode == ChargingMode.ALWAYS || startWithinRange || level >= range.upper)
             return if (owns) ChargingAction.HOLD else ChargingAction.ENABLE
         return ChargingAction.HOLD
     }
