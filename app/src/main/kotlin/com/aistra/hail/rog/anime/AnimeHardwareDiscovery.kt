@@ -31,14 +31,21 @@ internal object AnimeHardwareDiscovery {
         Probe("Vendor HAL services", "lshal"),
         Probe("LED class nodes", "ls -1 /sys/class/leds"),
         Probe("ASUS driver nodes", "ls -1 /sys/class/asuslib"),
-        Probe("System packages", "pm list packages -s")
+        Probe("System packages", "pm list packages -s"),
+        Probe("SELinux mode", "getenforce"),
+        Probe("ASUS driver metadata", "ls -l /sys/class/asuslib"),
+        Probe("LED class metadata", "ls -l /sys/class/leds")
     )
     private val relevant = Regex("asus|anime|aura|matrix|dot.?matrix|led|light|rog|gamecenter|armoury|aw22|is31|lp55", RegexOption.IGNORE_CASE)
 
     internal fun candidates(name: String, output: String): List<String> =
         output.lineSequence().map { it.trim() }.filter { line ->
             line.isNotBlank() && line.length <= 240 &&
-                (name == "LED class nodes" || name == "ASUS driver nodes" || relevant.containsMatchIn(line)) &&
+                (when (name) {
+                    "SELinux mode" -> line in listOf("Enforcing", "Permissive", "Disabled")
+                    "LED class nodes", "ASUS driver nodes", "LED class metadata", "ASUS driver metadata" -> !line.startsWith("total ")
+                    else -> relevant.containsMatchIn(line)
+                }) &&
                 !line.contains("permission denied", true) && !line.contains("not found", true) &&
                 !line.startsWith("ls:") && !line.startsWith("error", true) &&
                 !line.contains("Exception")
@@ -67,7 +74,7 @@ internal object AnimeHardwareDiscovery {
                 result.truncated -> "Incomplete output"
                 result.exitCode != 0 -> "Unavailable or access denied"
                 lines.isEmpty() -> "No matching candidates observed"
-                else -> "Candidate names observed (not qualified)"
+                else -> "Read-only evidence observed (not qualified)"
             }, lines)
             progress(index + 1, probes.size)
         }

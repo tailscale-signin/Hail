@@ -9,27 +9,36 @@ internal enum class AnimeEffect(val label: String) {
     EYES("Cybernetic eyes"), LIGHTNING("Lightning"), ORBIT("Particle orbit")
 }
 
+internal enum class ArtworkMode { PROCEDURAL, OVERLAY, PULSE }
+
 internal data class AnimeConfig(
     val effect: AnimeEffect = AnimeEffect.REACTOR,
     val fps: Int = 25,
     val cycles: Int = 1,
-    val brightness: Int = 80
+    val brightness: Int = 80,
+    val duration: Int = 2,
+    val artworkMode: ArtworkMode = ArtworkMode.PROCEDURAL,
+    val pixels: String = ""
 ) {
     init {
-        require(fps in FPS && cycles in 1..4 && brightness in 10..100)
+        require(fps in FPS && cycles in 1..4 && brightness in 10..100 && duration in 1..4)
+        require(AnimeArtwork.valid(pixels))
     }
-    val frames get() = fps * LOOP_SECONDS
+    val frames get() = fps * duration
     val delayCs get() = 100 / fps
     companion object {
         val FPS = listOf(10, 20, 25, 50)
         const val LOOP_SECONDS = 2
         fun parse(value: String): AnimeConfig? = runCatching {
             val fields = value.split(',')
-            require(fields.size == 4)
-            AnimeConfig(AnimeEffect.valueOf(fields[0]), fields[1].toInt(), fields[2].toInt(), fields[3].toInt())
+            require(fields.size == 4 || fields.size == 7)
+            AnimeConfig(AnimeEffect.valueOf(fields[0]), fields[1].toInt(), fields[2].toInt(), fields[3].toInt(),
+                fields.getOrNull(4)?.toInt() ?: 2,
+                fields.getOrNull(5)?.let(ArtworkMode::valueOf) ?: ArtworkMode.PROCEDURAL,
+                fields.getOrNull(6).orEmpty())
         }.getOrNull()
     }
-    fun serialize() = "${effect.name},$fps,$cycles,$brightness"
+    fun serialize() = "${effect.name},$fps,$cycles,$brightness,$duration,${artworkMode.name},$pixels"
 }
 
 internal object AnimeRenderer {
@@ -91,7 +100,14 @@ internal object AnimeRenderer {
                     max(glow(radius - 9, .9) * orbit, glow(radius - 5, .8) * max(0.0, cos(3 * angle + phase)).pow(8))
                 }
             }
-            target[y * COLS + x] = (value.coerceIn(0.0, 1.0) * (LEVELS - 1) * config.brightness / 100.0)
+            val i = y * COLS + x
+            val art = AnimeArtwork.level(config.pixels, i) / 15.0
+            val blended = when (config.artworkMode) {
+                ArtworkMode.PROCEDURAL -> value
+                ArtworkMode.OVERLAY -> max(value, art)
+                ArtworkMode.PULSE -> art * (.55 + .45 * cos(phase))
+            }
+            target[i] = (blended.coerceIn(0.0, 1.0) * (LEVELS - 1) * config.brightness / 100.0)
                 .roundToInt().coerceIn(0, LEVELS - 1).toByte()
         }
         return target

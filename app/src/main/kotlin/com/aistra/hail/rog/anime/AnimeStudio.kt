@@ -9,6 +9,8 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -50,6 +52,13 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
     var fps by rememberSaveable { mutableIntStateOf(25) }
     var cycles by rememberSaveable { mutableIntStateOf(1) }
     var brightness by rememberSaveable { mutableIntStateOf(80) }
+    var duration by rememberSaveable { mutableIntStateOf(2) }
+    var artwork by rememberSaveable { mutableStateOf("") }
+    var mode by rememberSaveable { mutableStateOf(ArtworkMode.PROCEDURAL.name) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var brush by rememberSaveable { mutableIntStateOf(15) }
+    var mirror by rememberSaveable { mutableStateOf(false) }
+    var undo by remember { mutableStateOf(emptyList<String>()) }
     var preview by rememberSaveable { mutableStateOf(true) }
     var adaptive by rememberSaveable { mutableStateOf(true) }
     var frame by remember { mutableStateOf(ByteArray(AnimeRenderer.COLS * AnimeRenderer.ROWS)) }
@@ -58,8 +67,34 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    val config = AnimeConfig(AnimeEffect.entries.firstOrNull { it.name == effectName } ?: AnimeEffect.REACTOR, fps, cycles, brightness)
+    val config = AnimeConfig(AnimeEffect.entries.firstOrNull { it.name == effectName } ?: AnimeEffect.REACTOR,
+        fps, cycles, brightness, duration, ArtworkMode.entries.firstOrNull { it.name == mode } ?: ArtworkMode.PROCEDURAL, artwork)
     val app = context.applicationContext
+    val projects = remember(app) { app.getSharedPreferences("hail_anime_studio", Context.MODE_PRIVATE) }
+    fun updateArt(next: String) {
+        if (next != artwork) { undo = (undo + artwork).takeLast(32); artwork = next }
+    }
+    fun load(config: AnimeConfig) {
+        effectName = config.effect.name; fps = config.fps; cycles = config.cycles; brightness = config.brightness
+        duration = config.duration; mode = config.artworkMode.name; artwork = config.pixels; undo = emptyList()
+    }
+    val importImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !busy) {
+            busy = true; message = "Importing static artwork…"
+            scope.launch {
+                try {
+                    val imported = withContext(Dispatchers.IO) {
+                        val job = currentCoroutineContext()
+                        AnimeArtworkImport.read(app.contentResolver, uri) { job.ensureActive() }
+                    }
+                    updateArt(imported); mode = ArtworkMode.PULSE.name; editing = true
+                    message = "Artwork imported. Animated files use only the first decoded frame."
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { message = "Import failed: ${error.message ?: "unavailable"}" }
+                finally { busy = false }
+            }
+        }
+    }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/gif")) { uri ->
         val requested = pendingConfig?.let(AnimeConfig::parse)
         pendingConfig = null
@@ -90,10 +125,10 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
             message = "Export cancelled"
         }
     }
-    LaunchedEffect(owner, config, preview, adaptive, busy) {
+    LaunchedEffect(owner, config, preview, adaptive, busy, editing) {
         frame = AnimeRenderer.frame(config, 0)
-        if (!preview || busy) {
-            previewStatus = if (busy) "Paused during export" else "Preview paused"
+        if (!preview || busy || editing) {
+            previewStatus = if (busy) "Paused during file operation" else if (editing) "Editing logical artwork" else "Preview paused"
             return@LaunchedEffect
         }
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -116,7 +151,7 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
                     }
                     if (cap == 0) { delay(1000); continue }
                     val elapsed = SystemClock.elapsedRealtime() - start
-                    val index = ((elapsed % 2000L) * config.fps / 1000).toInt()
+                    val index = ((elapsed % (config.duration * 1000L)) * config.fps / 1000).toInt()
                     frame = withContext(Dispatchers.Default) { AnimeRenderer.frame(config, index) }
                     val interval = 1000L / cap
                     delay(interval - ((SystemClock.elapsedRealtime() - start) % interval))
@@ -127,18 +162,59 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
         }
     }
     Text("Logical LED preview — not the physical ASUS pixel map")
-    Canvas(Modifier.fillMaxWidth().aspectRatio(266f / 247f)) {
+    val currentPaint by rememberUpdatedState<(Int, Int) -> Unit>({ x, y ->
+        if (!busy) updateArt(AnimeArtwork.paint(artwork, x, y, brush, mirror))
+    })
+    val editorModifier = if (editing && !busy) Modifier.pointerInput(Unit) {
+        detectTapGestures { point ->
+            if (size.width > 0 && size.height > 0) currentPaint(
+                (point.x * AnimeRenderer.COLS / size.width).toInt(),
+                (point.y * AnimeRenderer.ROWS / size.height).toInt())
+        }
+    } else Modifier
+    Canvas(Modifier.fillMaxWidth().aspectRatio(266f / 247f).then(editorModifier)) {
         drawRect(Color(0xFF090909))
         val dx = size.width / AnimeRenderer.COLS
         val dy = size.height / AnimeRenderer.ROWS
         val radius = minOf(dx, dy) * .31f
         for (y in 0 until AnimeRenderer.ROWS) for (x in 0 until AnimeRenderer.COLS) {
-            val v = frame[y * AnimeRenderer.COLS + x].toInt() / 15f
+            val i = y * AnimeRenderer.COLS + x
+            val v = (if (editing) AnimeArtwork.level(artwork, i) else frame[i].toInt()) / 15f
             val light = .06f + .94f * v
             drawCircle(Color(light, light, light), radius, Offset((x + .5f) * dx, (y + .5f) * dy))
         }
     }
     Text(previewStatus, style = MaterialTheme.typography.bodySmall)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("Pixel editor (tap to paint)", Modifier.weight(1f))
+        Switch(checked = editing, enabled = !busy, onCheckedChange = { editing = it })
+    }
+    Text("Artwork mode")
+    ArtworkMode.entries.forEach { option ->
+        FilterChip(selected = config.artworkMode == option, onClick = { mode = option.name }, enabled = !busy,
+            label = { Text(when (option) {
+                ArtworkMode.PROCEDURAL -> "Procedural animation only"
+                ArtworkMode.OVERLAY -> "Overlay custom pixels"
+                ArtworkMode.PULSE -> "Pulse custom artwork"
+            }) })
+    }
+    if (editing) {
+        Text("Brush brightness: $brush / 15 (0 = erase)")
+        Slider(value = brush.toFloat(), onValueChange = { brush = it.roundToInt().coerceIn(0, 15) },
+            valueRange = 0f..15f, steps = 14, enabled = !busy)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Mirror horizontally", Modifier.weight(1f))
+            Switch(checked = mirror, enabled = !busy, onCheckedChange = { mirror = it })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(enabled = !busy && undo.isNotEmpty(), onClick = { artwork = undo.last(); undo = undo.dropLast(1) }) { Text("Undo") }
+            TextButton(enabled = !busy, onClick = { updateArt(AnimeArtwork.invert(artwork)) }) { Text("Invert") }
+            TextButton(enabled = !busy, onClick = { updateArt("") }) { Text("Clear") }
+        }
+    }
+    OutlinedButton(enabled = !busy, onClick = {
+        try { importImage.launch(arrayOf("image/*")) } catch (_: Exception) { message = "No image picker available" }
+    }) { Text("Import static image") }
     Text("Effect: ${config.effect.label}", style = MaterialTheme.typography.titleMedium)
     AnimeEffect.entries.chunked(2).forEach { row ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -149,7 +225,10 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
             if (row.size == 1) Spacer(Modifier.weight(1f))
         }
     }
-    Text("GIF frame rate: $fps FPS · ${config.frames} frames · 2-second loop")
+    Text("GIF frame rate: $fps FPS · ${config.frames} frames · $duration-second loop")
+    Text("Loop duration: $duration seconds")
+    Slider(value = duration.toFloat(), onValueChange = { duration = it.roundToInt().coerceIn(1, 4) },
+        valueRange = 1f..4f, steps = 2, enabled = !busy)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         AnimeConfig.FPS.forEach { rate ->
             FilterChip(selected = fps == rate, onClick = { fps = rate }, label = { Text("$rate") }, enabled = !busy)
@@ -170,6 +249,15 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
         Switch(checked = adaptive, onCheckedChange = { adaptive = it })
     }
     Text("Thermal pause is always enabled. GIF FPS and artwork brightness do not set physical LED timing or brightness.")
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(enabled = !busy, onClick = {
+            projects.edit().putString("saved_project", config.serialize()).apply(); message = "Project saved locally"
+        }) { Text("Save project") }
+        OutlinedButton(enabled = !busy, onClick = {
+            val saved = projects.getString("saved_project", null)?.let(AnimeConfig::parse)
+            if (saved != null) { load(saved); message = "Saved project loaded" } else message = "No valid saved project"
+        }) { Text("Load project") }
+    }
     Button(enabled = !busy && pendingConfig == null, onClick = {
         pendingConfig = config.serialize()
         try {
@@ -207,7 +295,7 @@ private fun AnimeDiscoveryControls(context: Context) {
     Text("AniMe Vision Hardware Engine", style = MaterialTheme.typography.titleLarge)
     Text("Driver state: Unqualified · direct LED rendering disabled", color = MaterialTheme.colorScheme.error)
     Text("Shizuku: ${connection.status.name} · UID ${connection.uid ?: "unknown"}")
-    Text("Discovery only enumerates candidate ASUS services, vendor HALs, LED nodes and packages. It does not invoke undocumented transactions or write hardware.")
+    Text("Discovery only reads candidate ASUS services, vendor HALs, LED node names, permission metadata, SELinux mode and packages. It does not invoke undocumented transactions or write hardware.")
     if (!connection.ready) {
         OutlinedButton(enabled = connection.status == ShizukuConnection.Status.PERMISSION_REQUIRED && !scanning,
             onClick = { scope.launch { status = if (ShizukuConnection.requestPermission()) "Authorized" else "Authorization unavailable" } }) {
