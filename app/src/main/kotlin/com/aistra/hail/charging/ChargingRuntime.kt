@@ -88,7 +88,7 @@ internal object ChargingRuntime {
         }
     }
     data class QualificationProgress(val step: Int = 0, val identity: AsusChargingBackend.Identity? = null,
-        val evidence: String = "No qualification captures")
+        val evidence: String = "No qualification captures", val systemWide: Boolean = true)
     private val qualificationMutable = MutableStateFlow(QualificationProgress())
     val qualification = qualificationMutable.asStateFlow()
     data class DelayedCapture(val running: Boolean = false, val message: String = "")
@@ -99,7 +99,7 @@ internal object ChargingRuntime {
 
     // UI-thread entry points. Only read-only probes and a qualification record are
     // involved; no foreground-service exemption or wake lock is requested.
-    fun scheduleCapture(context: Context, step: Int) {
+    fun scheduleCapture(context: Context, step: Int, systemWide: Boolean) {
         if (captureJob?.isActive == true) return
         val expected = AsusChargingBackend.identity()
         if (expected == null) {
@@ -107,14 +107,14 @@ internal object ChargingRuntime {
             return
         }
         val app = context.applicationContext
-        delayedMutable.value = DelayedCapture(true, "Capture in 20 seconds: switch to the game now")
+        delayedMutable.value = DelayedCapture(true, "Capture in 20 seconds: switch to the selected native charging controls now")
         val deadline = SystemClock.elapsedRealtime() + 20_000
         captureJob = captureScope.launch {
             try {
                 delay(20_000)
                 check(SystemClock.elapsedRealtime() <= deadline + 10_000) { "Capture timing missed while app was suspended; retry" }
                 delayedMutable.value = DelayedCapture(true, "Capturing native charging state")
-                val result = capture(app, step, expected)
+                val result = capture(app, step, expected, systemWide)
                 delayedMutable.value = DelayedCapture(message = result)
             } catch (cancelled: CancellationException) {
                 delayedMutable.value = DelayedCapture(message = "Delayed capture cancelled")
@@ -169,7 +169,8 @@ internal object ChargingRuntime {
         }
     }
 
-    suspend fun capture(context: Context, step: Int, expected: AsusChargingBackend.Identity? = null): String = withContext(Dispatchers.IO) {
+    suspend fun capture(context: Context, step: Int, expected: AsusChargingBackend.Identity? = null,
+        systemWide: Boolean = true): String = withContext(Dispatchers.IO) {
         lock.withLock {
             val store = ChargingStore(context)
             check(!store.config().enabled && !store.pending()) { "Stop automation and restore charging first" }
@@ -179,7 +180,8 @@ internal object ChargingRuntime {
             }
             val id = requireNotNull(AsusChargingBackend.identity()) { "Supported ASUS and authorized Shizuku required" }
             check(expected == null || expected == id) { "Shizuku session changed; restart qualification" }
-            check(step == 0 || (qualificationIdentity == id && qualificationMutable.value.step == step)) {
+            check(step == 0 || (qualificationIdentity == id && qualificationMutable.value.step == step &&
+                    qualificationMutable.value.systemWide == systemWide)) {
                 "Qualification stage changed; restart or use the current stage"
             }
             if (step == 0) {
@@ -204,18 +206,19 @@ internal object ChargingRuntime {
                 0 -> {
                     first = observation; second = null; qualificationIdentity = id
                     firstModes = modes; secondModes = emptyMap()
-                    firstEvidence = "OFF: " + observation.summary() + captureNote
+                    firstEvidence = "Native source: " + (if (systemWide) "System Battery Charging Mode" else "Game Genie (diagnostic only)") +
+                        "\nOFF: " + observation.summary() + captureNote
                     secondEvidence = ""
                     store.saveQualificationReport(firstEvidence)
-                    qualificationMutable.value = QualificationProgress(1, id, firstEvidence)
-                    "Normal charging captured; enable native Game Genie bypass, then capture ON"
+                    qualificationMutable.value = QualificationProgress(1, id, firstEvidence, systemWide)
+                    "Normal charging captured; enable native bypass in the same source, then capture ON"
                 }
                 1 -> {
                     check(first != null && qualificationIdentity == id) { "Capture normal charging again" }
                     second = observation; secondModes = modes
                     secondEvidence = "ON: " + observation.summary() + captureNote
                     store.saveQualificationReport(firstEvidence + "\n" + secondEvidence)
-                    qualificationMutable.value = QualificationProgress(2, id, firstEvidence + "\n" + secondEvidence)
+                    qualificationMutable.value = QualificationProgress(2, id, firstEvidence + "\n" + secondEvidence, systemWide)
                     "Native bypass captured; turn it OFF, then capture restored state"
                 }
                 2 -> {
@@ -226,7 +229,16 @@ internal object ChargingRuntime {
                         "\nReversible native mode changes (read-only, not write authorization):\n" +
                         changes.take(60).joinToString("\n").ifEmpty { "None observed; access or timing may be limiting" }
                     store.saveQualificationReport(evidence)
-                    qualificationMutable.value = QualificationProgress(2, id, evidence)
+                    qualificationMutable.value = QualificationProgress(2, id, evidence, systemWide)
+                    if (!systemWide) {
+                        val report = evidence + "\nGame Genie evidence only; qualify through system charging mode before automation."
+                        store.saveQualificationReport(report)
+                        first = null; second = null; qualificationIdentity = null
+                        firstModes = emptyMap(); secondModes = emptyMap()
+                        firstEvidence = ""; secondEvidence = ""
+                        qualificationMutable.value = QualificationProgress(evidence = report, systemWide = false)
+                        return@withLock "Game Genie comparison saved; no global charging authorization granted"
+                    }
                     val endpoint = endpoints.firstOrNull() ?: error(
                         "No readable/write-eligible allowlisted candidate followed OFF/ON/OFF; review capture evidence")
                     store.qualify(ChargingGrant(endpoint, id.fingerprint, id.uid))
