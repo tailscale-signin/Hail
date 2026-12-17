@@ -30,6 +30,20 @@ internal class ChargingStore(context: Context) {
         check(prefs.edit().putString("endpoint", grant.endpoint.name)
             .putString("fingerprint", grant.fingerprint).putInt("uid", grant.uid).commit())
     }
+    /** Requalification revokes stale authorization, but never discards pending restoration. */
+    fun beginQualification() {
+        check(!config().enabled && !pending()) { "Stop automation and restore charging first" }
+        check(prefs.edit().remove("endpoint").remove("fingerprint").remove("uid").commit()) {
+            "Could not revoke previous charging qualification"
+        }
+    }
+    fun qualificationReport(): String = prefs.getString("qualification_report", null)
+        ?: "No saved qualification report"
+    fun saveQualificationReport(report: String) {
+        check(prefs.edit().putString("qualification_report", report.take(32_000)).commit()) {
+            "Could not persist qualification evidence"
+        }
+    }
     fun pending() = prefs.getBoolean("pending", false)
     // Must persist intent before sending a mutation; a crash cannot silently forget ownership.
     fun pending(value: Boolean) = check(prefs.edit().putBoolean("pending", value).commit())
