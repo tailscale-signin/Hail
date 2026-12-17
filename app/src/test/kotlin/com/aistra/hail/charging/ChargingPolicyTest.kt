@@ -67,6 +67,28 @@ class ChargingPolicyTest {
             ChargingDifferential.reversibleChanges(off, on, restored))
         assertTrue(ChargingDifferential.reversibleChanges(off, emptyMap(), restored).isEmpty())
     }
+    @Test fun exactAsusProfileAndBothNativePolarities() {
+        val normal = ChargingObservation(null, false, 1, globalMode = 1, nodeListed = true)
+        val bypass = normal.copy(globalMode = 0, rawGlobalMode = "0")
+        assertTrue(ChargingQualification.candidates(normal, bypass, normal).isEmpty())
+        assertEquals(listOf(ChargingEndpoint.ASUS_GLOBAL_BYPASS_ZERO),
+            ChargingQualification.candidates(normal, bypass, normal, allowAsusGlobal = true))
+        assertEquals(listOf(ChargingEndpoint.ASUS_GLOBAL_BYPASS_ONE),
+            ChargingQualification.candidates(bypass, normal, bypass, allowAsusGlobal = true))
+        assertTrue(ChargingQualification.candidates(normal, normal, normal, true).isEmpty())
+        assertTrue(ChargingQualification.candidates(normal, bypass, bypass, true).isEmpty())
+        assertTrue(ChargingQualification.candidates(normal, bypass, normal.copy(globalMode = 2), true).isEmpty())
+        val zero = ChargingEndpoint.ASUS_GLOBAL_BYPASS_ZERO
+        assertEquals(1, zero.raw(0))
+        assertEquals(0, zero.raw(1))
+        assertEquals(0, zero.logical(1))
+        assertEquals(1, zero.logical(0))
+        assertEquals(null, zero.logical(2))
+        assertEquals(null, zero.logical(null))
+        assertTrue(AsusGlobalModeProfile.supports(AsusGlobalModeProfile.FINGERPRINT))
+        assertTrue(!AsusGlobalModeProfile.supports(AsusGlobalModeProfile.FINGERPRINT.replace(".96", ".97")))
+        assertTrue(normal.summary().contains("listed but inaccessible"))
+    }
     @Test(expected = IllegalArgumentException::class)
     fun invalidRange() { ChargingRange(60, 60) }
 }
