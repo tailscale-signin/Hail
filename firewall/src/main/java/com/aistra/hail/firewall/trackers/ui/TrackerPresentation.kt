@@ -40,11 +40,35 @@ object TrackerPresentation {
 
     /** Cards show only small color-coded category icons and distinct SDK counts.
      * Keep the full localized summary for assistive technology and the detail dialog. */
-    fun bind(view: TextView, context: Context, result: ScanResult?, onClick: (() -> Unit)? = null) {
+    fun bind(view: TextView, context: Context, result: ScanResult?, onClick: (() -> Unit)? = null) =
+        bindInternal(view, context, result, false, onClick)
+
+    /** Apps-only compact row: no placeholder or non-tracker SDK badges. Unknown is not a clean scan. */
+    fun bindDetected(view: TextView, context: Context, result: ScanResult?, onClick: (() -> Unit)? = null) {
+        val success = result as? ScanResult.Success
+        val detected = success?.trackers?.filter { it.isTracker }.orEmpty()
+        val visible = TrackerPreferences.visibleCategories(context)
+        if (!TrackerPreferences.labelsEnabled(context) || detected.none { tracker ->
+                categoriesOf(tracker).any { it in visible }
+            }) {
+            // Clear recycled content and click target as well as visual space.
+            view.text = ""
+            view.contentDescription = null
+            view.setOnClickListener(null)
+            view.isClickable = false
+            view.isFocusable = false
+            view.visibility = View.GONE
+            return
+        }
+        bindInternal(view, context, requireNotNull(success).copy(trackers = detected), true, onClick)
+    }
+
+    private fun bindInternal(view: TextView, context: Context, result: ScanResult?,
+                             compactDetected: Boolean, onClick: (() -> Unit)?) {
         view.visibility = if (TrackerPreferences.labelsEnabled(context)) View.VISIBLE else View.GONE
         val text = SpannableStringBuilder()
         fun appendBadge(iconId: Int, color: Int, count: String? = null) {
-            if (text.isNotEmpty()) text.append("   ")
+            if (text.isNotEmpty()) text.append(if (compactDetected) " " else "   ")
             val start = text.length
             val drawable = AppCompatResources.getDrawable(context, iconId)?.mutate()
             if (drawable != null) {
@@ -82,7 +106,7 @@ object TrackerPresentation {
                         result.trackers.isEmpty() -> appendBadge(R.drawable.hail_tracker_ic_tracking, neutral, "0")
                         else -> appendBadge(R.drawable.hail_fw_info_24px, neutral, "—")
                     }
-                } else if (!result.complete) {
+                } else if (!result.complete && !compactDetected) {
                     // A warning icon distinguishes partial evidence from a complete scan.
                     appendBadge(R.drawable.hail_fw_ic_picon_warning, warning)
                 }

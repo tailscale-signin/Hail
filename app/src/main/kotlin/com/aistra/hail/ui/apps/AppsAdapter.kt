@@ -1,7 +1,9 @@
 package com.aistra.hail.ui.apps
 
 import android.content.pm.ApplicationInfo
-import android.text.TextUtils
+import android.view.View
+import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.graphics.drawable.DrawableCompat
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.CompoundButton
@@ -154,7 +156,7 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
 
         private fun bindPrivacy(row: InstalledRow) {
             val context = binding.root.context
-            TrackerPresentation.bind(binding.appPrivacyLabels, context, row.trackerResult) { onTrackerClick?.invoke(row) }
+            TrackerPresentation.bindDetected(binding.appPrivacyLabels, context, row.trackerResult) { onTrackerClick?.invoke(row) }
             if (row.trackerResult == null && TrackerPreferences.automaticScanning(context)) {
                 TrackerRepository.request(context, pkg, HPackages.myUserId, priority = true)
             }
@@ -177,24 +179,29 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
                 text = AppRiskPresentation.label(context, row.risk)
                 setTextColor(AppRiskPresentation.colors(context, row.risk.level, riskColors))
             }
-            binding.appRiskReason.apply {
-                text = AppRiskPresentation.explanation(context, row.risk)
-                fun showGuidance() {
-                    val expanded = pkg in expandedGuidance
-                    maxLines = if (expanded) Int.MAX_VALUE else 2
-                    ellipsize = if (expanded) null else TextUtils.TruncateAt.END
-                }
-                showGuidance()
-                setOnClickListener {
-                    if (!expandedGuidance.remove(pkg)) expandedGuidance.add(pkg)
-                    showGuidance()
-                }
-                ViewCompat.replaceAccessibilityAction(this,
-                    AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
-                    context.getString(R.string.app_risk_description_toggle)) { view, _ ->
-                    view.performClick()
+            binding.appRiskReason.text = AppRiskPresentation.explanation(binding.root.context, row.risk)
+            fun showGuidance() {
+                val expanded = pkg in expandedGuidance
+                binding.appRiskReason.visibility = if (expanded) View.VISIBLE else View.GONE
+                binding.appRisk.apply {
+                    val icon = AppCompatResources.getDrawable(context,
+                        if (expanded) R.drawable.ic_guidance_collapse else R.drawable.ic_guidance_expand)?.mutate()
+                    icon?.let { DrawableCompat.setTint(it, currentTextColor) }
+                    setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, icon, null)
+                    val action = context.getString(if (expanded) R.string.app_guidance_collapse else R.string.app_guidance_expand)
+                    ViewCompat.setStateDescription(this, context.getString(
+                        if (expanded) R.string.app_guidance_expanded else R.string.app_guidance_collapsed))
+                    ViewCompat.replaceAccessibilityAction(this,
+                        AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK, action) { view, _ ->
+                        view.performClick()
+                    }
                 }
             }
+            binding.appRisk.setOnClickListener {
+                if (!expandedGuidance.remove(pkg)) expandedGuidance.add(pkg)
+                showGuidance()
+            }
+            showGuidance()
             binding.appStar.isChecked = row.checked
             updating = false
         }
