@@ -1,0 +1,133 @@
+package com.aistra.hail.rog
+
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+import com.aistra.hail.utils.HPackages
+import com.aistra.hail.utils.ShizukuCommandClient
+import com.aistra.hail.utils.ShizukuConnection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Android controls are distinct from unqualified ASUS proprietary modes. */
+internal object RogPowerControls {
+    private const val OP = "RUN_ANY_IN_BACKGROUND"
+    private val lock = Mutex()
+    private var cached = emptySet<String>()
+    private var sampledAt = -1L
+    private var sampledGeneration = -1L
+    val available get() = RogDevice.isAsus && Build.VERSION.SDK_INT >= 28 &&
+        HPackages.myUserId == 0 && ShizukuConnection.state.value.let { it.ready && it.uid in listOf(0, 2000) }
+
+    internal fun packageName(value: String): Boolean =
+        value.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))
+
+    internal fun parseRestricted(output: String): Set<String>? {
+        val lines = output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (lines.isEmpty() || lines == listOf("No operations.")) return emptySet()
+        return if (lines.all(::packageName)) lines.toSet() else null
+    }
+
+    internal fun parseMode(output: String): String? {
+        if (output.trim() == "No operations.") return "default"
+        val modes = output.lineSequence().mapNotNull {
+            Regex("^\\s*(?:Uid mode: )?RUN_ANY_IN_BACKGROUND: (allow|ignore|deny|default|foreground)(?:;.*)?$")
+                .matchEntire(it)?.groupValues?.get(1)
+        }.distinct().toList()
+        return modes.singleOrNull()
+    }
+
+    private suspend fun command(vararg args: String): String {
+        check(available) { "Authorized ASUS owner-user Shizuku required" }
+        val identity = ShizukuConnection.state.value
+        val result = ShizukuCommandClient.execute(args.toList(), 5_000)
+        val current = ShizukuConnection.state.value
+        check(available && current.generation == identity.generation && current.uid == identity.uid) {
+            "Shizuku session changed; check native settings"
+        }
+        check(result.exitCode == 0 && !result.timedOut && !result.truncated) {
+            "Power control unavailable: " + result.output.take(180)
+        }
+        return result.output.trim()
+    }
+
+    /** Single bounded query, not one privileged process per visible app. Unknown never means enabled. */
+    suspend fun restrictedApps(force: Boolean = false): Set<String> = lock.withLock {
+        if (!available) { cached = emptySet(); sampledAt = -1; return@withLock emptySet() }
+        val generation = ShizukuConnection.state.value.generation
+        val now = SystemClock.elapsedRealtime()
+        if (!force && generation == sampledGeneration && sampledAt >= 0 && now - sampledAt < 15_000)
+            return@withLock cached
+        cached = try {
+            parseRestricted(command("/system/bin/cmd", "appops", "query-op", "--user", "0", OP, "ignore"))
+                ?: emptySet()
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { emptySet() }
+        sampledGeneration = generation
+        sampledAt = now
+        cached
+    }
+
+    fun eligible(context: Context, info: ApplicationInfo): Boolean =
+        RogDevice.isAsus && HPackages.myUserId == 0 && Build.VERSION.SDK_INT >= 28 &&
+            packageName(info.packageName) && info.packageName != context.packageName &&
+            info.flags and ApplicationInfo.FLAG_SYSTEM == 0 &&
+            context.packageManager.getPackagesForUid(info.uid)?.toSet() == setOf(info.packageName)
+
+    @Suppress("DEPRECATION")
+    suspend fun setAppRestriction(context: Context, pkg: String, restricted: Boolean): String = lock.withLock {
+        check(packageName(pkg))
+        val info = context.packageManager.getApplicationInfo(pkg, 0)
+        check(eligible(context, info)) { "System, shared-UID or Hail apps must use native settings" }
+        val prefs = context.getSharedPreferences("rog_app_power", Context.MODE_PRIVATE)
+        val key = "prior:${info.uid}:$pkg"
+        val before = requireNotNull(parseMode(command("/system/bin/cmd", "appops", "get", "--user", "0", pkg, OP))) {
+            "Cannot establish existing Android background restriction"
+        }
+        if (restricted && before == "ignore") return@withLock "Android background restriction already active"
+        if (!restricted && before != "ignore") return@withLock "Android background restriction is not active"
+        check(!restricted || before in setOf("allow", "default")) { "Existing policy is not safe to replace; use native settings" }
+        val target = if (restricted) "ignore" else prefs.getString(key, "default").takeIf { it in setOf("allow", "default") } ?: "default"
+        if (restricted) check(prefs.edit().putString(key, before).commit()) { "Cannot save original app policy" }
+        sampledAt = -1
+        cached = emptySet()
+        command("/system/bin/cmd", "appops", "set", "--user", "0", pkg, OP, target)
+        val after = parseMode(command("/system/bin/cmd", "appops", "get", "--user", "0", pkg, OP))
+        check(after == target || target == "default" && after == "allow") {
+            "Android policy not verified; inspect native app battery settings before retrying"
+        }
+        if (!restricted) prefs.edit().remove(key).apply()
+        if (restricted) "Android background battery restriction verified" else "Android background restriction removed"
+    }
+
+    suspend fun setAndroidSaver(context: Context, enabled: Boolean): String = lock.withLock {
+        command("/system/bin/cmd", "power", "set-mode", if (enabled) "1" else "0")
+        delay(750)
+        val observed = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode
+        check(observed == enabled) { "Android did not confirm Battery Saver; it may be unavailable while charging" }
+        "Android Battery Saver " + if (enabled) "on" else "off"
+    }
+
+    /** Only small numeric/boolean settings with relevant OEM names. No mode writes. */
+    suspend fun nativeModeSnapshot(): Map<String, String> = lock.withLock {
+        val script = """
+            for ns in system secure global; do
+                settings --user 0 list "${'$'}ns" 2>/dev/null |
+                    grep -Ei '^(asus|rog|xmode|x_mode|power_master|powermaster)[^=]*(power|mode|battery|performance|durable|saver)[^=]*=' |
+                    head -n 50 |
+                    while IFS= read -r line; do printf '%s:%s\n' "${'$'}ns" "${'$'}line"; done
+            done
+            true
+        """.trimIndent()
+        command("/system/bin/sh", "-c", script).lineSequence().mapNotNull {
+            val parts = it.split('=', limit = 2)
+            if (parts.size == 2 && parts[0].length <= 180 &&
+                parts[1].matches(Regex("[-+]?[0-9]{1,10}|true|false|on|off", RegexOption.IGNORE_CASE)))
+                parts[0] to parts[1] else null
+        }.take(150).toMap()
+    }
+}
