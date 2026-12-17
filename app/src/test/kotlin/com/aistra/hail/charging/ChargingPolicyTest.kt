@@ -59,6 +59,14 @@ class ChargingPolicyTest {
         assertTrue(ChargingObservation(null, false, null, false, false, null, "null").summary().contains("absent"))
         assertTrue(ChargingObservation(null, false, null, true, true, "2", "unexpected").summary().contains("unsupported value"))
     }
+    @Test fun differentialDiscoveryRequiresReversibleTransition() {
+        val off = mapOf("a" to "0", "b" to "0", "c" to "1", "d" to "0", "e" to "2")
+        val on = mapOf("a" to "1", "b" to "1", "c" to "1", "e" to "3")
+        val restored = mapOf("a" to "0", "b" to "1", "c" to "1", "d" to "0", "e" to "2")
+        assertEquals(listOf("a: 0 -> 1 -> 0", "e: 2 -> 3 -> 2"),
+            ChargingDifferential.reversibleChanges(off, on, restored))
+        assertTrue(ChargingDifferential.reversibleChanges(off, emptyMap(), restored).isEmpty())
+    }
     @Test(expected = IllegalArgumentException::class)
     fun invalidRange() { ChargingRange(60, 60) }
 }
