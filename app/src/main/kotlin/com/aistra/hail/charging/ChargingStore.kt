@@ -5,7 +5,8 @@ import android.os.Build
 
 internal data class ChargingConfig(val enabled: Boolean, val range: ChargingRange,
     val mode: ChargingMode, val boost: Boolean, val boot: Boolean, val startWithinRange: Boolean = false)
-internal data class ChargingGrant(val endpoint: ChargingEndpoint, val fingerprint: String, val uid: Int)
+internal data class ChargingGrant(val endpoint: ChargingEndpoint, val fingerprint: String, val uid: Int,
+    val validated: Boolean = !endpoint.experimental)
 internal class ChargingStore(context: Context) {
     private val prefs = context.getSharedPreferences("hardware_battery_protection", Context.MODE_PRIVATE)
     fun config(): ChargingConfig {
@@ -23,17 +24,19 @@ internal class ChargingStore(context: Context) {
         val endpoint = prefs.getString("endpoint", null)?.let { name ->
             ChargingEndpoint.entries.firstOrNull { it.name == name }
         } ?: return null
-        return ChargingGrant(endpoint, prefs.getString("fingerprint", "") ?: "", prefs.getInt("uid", -1))
+        return ChargingGrant(endpoint, prefs.getString("fingerprint", "") ?: "", prefs.getInt("uid", -1),
+            !endpoint.experimental || prefs.getBoolean("experimental_validated", false))
     }
     fun qualify(grant: ChargingGrant) {
         check(!pending()) { "Restore charging before changing backend" }
         check(prefs.edit().putString("endpoint", grant.endpoint.name)
-            .putString("fingerprint", grant.fingerprint).putInt("uid", grant.uid).commit())
+            .putString("fingerprint", grant.fingerprint).putInt("uid", grant.uid)
+            .putBoolean("experimental_validated", grant.endpoint.experimental && grant.validated).commit())
     }
     /** Requalification revokes stale authorization, but never discards pending restoration. */
     fun beginQualification() {
         check(!config().enabled && !pending()) { "Stop automation and restore charging first" }
-        check(prefs.edit().remove("endpoint").remove("fingerprint").remove("uid").commit()) {
+        check(prefs.edit().remove("endpoint").remove("fingerprint").remove("uid").remove("experimental_validated").commit()) {
             "Could not revoke previous charging qualification"
         }
     }
@@ -48,5 +51,6 @@ internal class ChargingStore(context: Context) {
     // Must persist intent before sending a mutation; a crash cannot silently forget ownership.
     fun pending(value: Boolean) = check(prefs.edit().putBoolean("pending", value).commit())
     fun matches(grant: ChargingGrant, identity: AsusChargingBackend.Identity) =
-        grant.fingerprint == Build.FINGERPRINT && grant.fingerprint == identity.fingerprint && grant.uid == identity.uid
+        grant.fingerprint == Build.FINGERPRINT && grant.fingerprint == identity.fingerprint && grant.uid == identity.uid &&
+            (!grant.endpoint.experimental || AsusGlobalModeProfile.supports(identity.fingerprint))
 }
