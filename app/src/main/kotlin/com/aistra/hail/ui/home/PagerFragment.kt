@@ -1,6 +1,8 @@
 package com.aistra.hail.ui.home
 
 import android.os.Bundle
+import com.aistra.hail.rog.RogDevice
+import com.aistra.hail.rog.RogPowerControls
 import android.os.Build
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.utils.ManualFirewallState
@@ -284,6 +286,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             val protection = if (Build.VERSION.SDK_INT >= 30) ProtectionSnapshots.capture(app) else null
             protection?.let { (parentFragment as? HomeFragment)?.renderProtection(it) }
             (parentFragment as? HomeFragment)?.refreshUndo()
+            val restrictedApps = RogPowerControls.restrictedApps()
             val rows = withContext(Dispatchers.Default) {
                 ordered.mapNotNull { row ->
                     ensureActive()
@@ -291,7 +294,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     val index = source.entries[pkg]?.search ?: AppSearchIndex(pkg, row.label)
                     if (!index.matches(search)) return@mapNotNull null
                     val target = protection?.target(AppKey.of(HPackages.myUserId, pkg))
-                    row.copy(firewallBlocked = target?.verified == true,
+                    row.copy(batteryRestricted = pkg in restrictedApps, firewallBlocked = target?.verified == true,
                         firewallPending = target?.pendingRelease == true || target?.state in
                             setOf(ProtectionState.PENDING, ProtectionState.UNSUPPORTED, ProtectionState.UNVERIFIED),
                         iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))
@@ -434,12 +437,14 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             }
         val extra = listOfNotNull(
             if (showStatus) getString(R.string.package_status_controls) else null,
-            if (row.firewallBlocked || row.firewallPending) getString(R.string.action_disable_firewall) else null
+            if (row.firewallBlocked || row.firewallPending) getString(R.string.action_disable_firewall) else null,
+            if (RogDevice.isAsus) getString(R.string.rog_app_battery_menu) else null
         )
         val menu = extra + entries
         PrivateDialogBuilder(activity).setTitle(row.label).setItems(menu.toTypedArray()) { _, index ->
             if (index < extra.size) {
                 if (extra[index] == getString(R.string.action_disable_firewall)) disableFirewall(pkg)
+                else if (extra[index] == getString(R.string.rog_app_battery_menu)) showAppBatteryControls(row)
                 else showPackageStatus(pkg)
                 return@setItems
             }
@@ -505,6 +510,42 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             )
         }.setNegativeButton(android.R.string.cancel, null).show()
         return true
+    }
+
+    private fun showAppBatteryControls(row: HomeRow) {
+        val pkg = row.info.packageName
+        val canWrite = RogPowerControls.available && row.application?.let { RogPowerControls.eligible(requireContext(), it) } == true
+        val native = "Open native app battery settings"
+        val restriction = if (row.batteryRestricted) "Remove Android battery restriction" else "Add Android battery restriction"
+        val options = if (canWrite) arrayOf(native, restriction) else arrayOf(native)
+        PrivateDialogBuilder(activity).setTitle("Battery controls · ${row.label}")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    HUI.startActivity(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, HPackages.packageUri(pkg))
+                } else {
+                    val enable = !row.batteryRestricted
+                    PrivateDialogBuilder(activity).setTitle(restriction)
+                        .setMessage(if (enable)
+                            "Restrict this app's Android background activity. Notifications, sync and background tasks may be delayed. This is not an ASUS performance profile."
+                            else "Restore the app's saved Android policy, or Android default if no previous policy is recorded.")
+                        .setPositiveButton(android.R.string.ok) { _, _ ->
+                            val appContext = requireContext().applicationContext
+                            viewLifecycleOwner.lifecycleScope.launch {
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        RogPowerControls.setAppRestriction(appContext, pkg, enable)
+                                    }
+                                    _binding?.root?.showActionFeedback(result)
+                                } catch (cancelled: CancellationException) { throw cancelled }
+                                catch (error: Exception) {
+                                    _binding?.root?.showActionFeedback(error.message ?: "Battery restriction could not be verified")
+                                } finally {
+                                    if (_binding != null) updateCurrentList(refreshMetadata = false, origin = "app_power")
+                                }
+                            }
+                        }.setNegativeButton(android.R.string.cancel, null).show()
+                }
+            }.setNegativeButton(android.R.string.cancel, null).show()
     }
 
     private fun disableFirewall(pkg: String) {
