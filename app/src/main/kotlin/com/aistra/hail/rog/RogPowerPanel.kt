@@ -9,12 +9,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.aistra.hail.utils.ShizukuConnection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun RogPowerPanel(context: Context, powerSaver: Boolean?) {
+internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: LifecycleOwner) {
     val connection by ShizukuConnection.state.collectAsState()
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -23,6 +26,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?) {
         mutableStateOf<Map<String, Map<String, String>>>(emptyMap())
     }
     var tileEvidence by remember(connection.generation, connection.uid) { mutableStateOf("") }
+    var nativeState by remember(connection.generation, connection.uid) { mutableStateOf<RogPowerControls.NativeModeState?>(null) }
     var observedSaver by remember(powerSaver) { mutableStateOf(powerSaver) }
     fun task(block: suspend () -> Unit) {
         if (busy) return
@@ -37,6 +41,14 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?) {
             }
         }
     }
+    LaunchedEffect(owner, connection.generation, connection.uid, connection.ready) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            nativeState = if (!RogPowerControls.nativeProfileAvailable) null else try {
+                RogPowerControls.nativeModeState()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        }
+    }
     fun openModes() {
         val opened = runCatching { context.startActivity(Intent("android.intent.action.POWER_USAGE_SUMMARY")) }.isSuccess ||
             runCatching { context.startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) }.isSuccess
@@ -44,7 +56,28 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?) {
     }
     Text("Power & performance modes", style = MaterialTheme.typography.titleLarge)
     Text("ASUS native modes: X Mode, Dynamic, Ultra Durable, and any additional firmware-specific modes.")
-    Button(onClick = { openModes() }) { Text("Open ASUS system modes") }
+    Text("Current ASUS profile: ${nativeState?.mode?.label ?: "Unknown / unverified"}", style = MaterialTheme.typography.titleMedium)
+    nativeState?.let { Text(it.evidence, style = MaterialTheme.typography.bodySmall) }
+    if (RogPowerControls.nativeProfileAvailable && connection.ready) {
+        OutlinedButton(enabled = !busy, onClick = { task { nativeState = RogPowerControls.nativeModeState() } }) {
+            Text("Refresh native mode")
+        }
+        val mode = nativeState?.mode
+        val turnOn = mode != RogNativeMode.X_MODE
+        Button(enabled = !busy && nativeState?.tileConfigured == true &&
+            RogNativeModeProfile.mayToggle(mode, turnOn), onClick = { task {
+                // Clear old observation before a potentially uncertain request.
+                nativeState = null
+                try { result = RogPowerControls.requestXMode(turnOn) }
+                finally {
+                    nativeState = try { RogPowerControls.nativeModeState() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                }
+            } }) { Text(if (turnOn) "Request X Mode (experimental)" else "Turn X Mode off (experimental)") }
+        Text("Uses the native ASUS tile once; verifies all three mode indicators. Turning off X Mode lets ASUS choose the restored profile. No automatic retries or direct settings writes.")
+    }
+    Button(onClick = { openModes() }) { Text("Open ASUS system modes (Dynamic / Ultra Durable / Advanced)") }
     Text("ASUS mode discovery", style = MaterialTheme.typography.titleMedium)
     Text("Select each mode in ASUS settings, return here, and capture it. No unknown OEM settings are written.")
     listOf("Dynamic", "X Mode", "Ultra Durable", "Advanced / other").forEach { mode ->

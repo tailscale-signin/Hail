@@ -179,7 +179,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, navigate: (Int) -
         if (currents.isNotEmpty()) Text("Average signed battery current: ${currents.average().toInt()} mA")
         OutlinedButton(onClick = { history = emptyList() }) { Text("Clear session history") }
         HorizontalDivider()
-        RogPowerPanel(context, s?.powerSaver)
+        RogPowerPanel(context, s?.powerSaver, owner)
         HorizontalDivider()
         Text("Display & performance", style = MaterialTheme.typography.titleLarge)
         Text("Refresh rate and ASUS-specific profiles are managed by native settings. Android background restrictions are available separately; CPU/GPU writes are not qualified.")

@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import com.aistra.hail.charging.AsusGlobalModeProfile
 import com.aistra.hail.utils.HPackages
 import com.aistra.hail.utils.ShizukuCommandClient
 import com.aistra.hail.utils.ShizukuConnection
@@ -12,6 +13,24 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+internal enum class RogNativeMode(val id: Int, val game: Int, val label: String) {
+    DYNAMIC(9, 0, "Dynamic"), X_MODE(5, 1, "X Mode"), ULTRA_DURABLE(11, 0, "Ultra Durable")
+}
+
+internal object RogNativeModeProfile {
+    const val TILE = "com.asus.gamecenter/.tile.XModeTileService"
+    private const val FULL_TILE = "com.asus.gamecenter/com.asus.gamecenter.tile.XModeTileService"
+    fun decode(global: Int?, system: Int?, game: Int?): RogNativeMode? =
+        RogNativeMode.entries.firstOrNull { it.id == global && it.id == system && it.game == game }
+    fun configured(tiles: String): Boolean =
+        tiles.split(',').map { it.trim() }.any { it == "custom($TILE)" || it == "custom($FULL_TILE)" }
+    fun mayToggle(mode: RogNativeMode?, enable: Boolean): Boolean =
+        if (enable) mode == RogNativeMode.DYNAMIC || mode == RogNativeMode.ULTRA_DURABLE
+        else mode == RogNativeMode.X_MODE
+    fun confirmed(mode: RogNativeMode?, enable: Boolean): Boolean =
+        mode != null && (mode == RogNativeMode.X_MODE) == enable
+}
 
 /** Android controls are distinct from unqualified ASUS proprietary modes. */
 internal object RogPowerControls {
@@ -114,6 +133,68 @@ internal object RogPowerControls {
         val observed = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode
         check(observed == enabled) { "Android did not confirm Battery Saver; it may be unavailable while charging" }
         "Android Battery Saver " + if (enabled) "on" else "off"
+    }
+
+    data class NativeModeState(val mode: RogNativeMode?, val tileConfigured: Boolean, val chargingMode: String?,
+        val evidence: String)
+    val nativeProfileAvailable get() = available && AsusGlobalModeProfile.supports(Build.FINGERPRINT)
+
+    private suspend fun readNativeMode(): NativeModeState {
+        check(nativeProfileAvailable) { "ASUS mode profile is not qualified for this firmware" }
+        val script = """
+            printf 'global='; settings --user 0 get global asus_sys_mode
+            printf 'system='; settings --user 0 get system asus_power_saver_mode
+            printf 'game='; settings --user 0 get global asus_gamemode
+            printf 'charging='; settings --user 0 get global asus_sys_charging_mode
+            printf 'tiles='; settings --user 0 get secure sysui_qs_tiles
+        """.trimIndent()
+        val values = command("/system/bin/sh", "-c", script).lineSequence().mapNotNull {
+            val pair = it.split('=', limit = 2)
+            if (pair.size == 2) pair[0] to pair[1].trim() else null
+        }.toMap()
+        val mode = RogNativeModeProfile.decode(values["global"]?.toIntOrNull(),
+            values["system"]?.toIntOrNull(), values["game"]?.toIntOrNull())
+        val tile = RogNativeModeProfile.configured(values["tiles"].orEmpty())
+        return NativeModeState(mode, tile, values["charging"]?.takeIf { it == "0" || it == "1" },
+            "System mode=${values["global"] ?: "?"}; power saver mode=${values["system"] ?: "?"}; game mode=${values["game"] ?: "?"}; X Mode tile configured=$tile")
+    }
+
+    suspend fun nativeModeState(): NativeModeState = lock.withLock { readNativeMode() }
+
+    /** One explicit user request, one native tile click, bounded readback; never replay a toggle. */
+    suspend fun requestXMode(enable: Boolean): String = lock.withLock {
+        val session = ShizukuConnection.state.value
+        fun checkSession() {
+            val now = ShizukuConnection.state.value
+            check(nativeProfileAvailable && now.generation == session.generation && now.uid == session.uid) {
+                "Shizuku session changed; check ASUS native mode"
+            }
+        }
+        val before = readNativeMode()
+        checkSession()
+        if (RogNativeModeProfile.confirmed(before.mode, enable))
+            return@withLock "Already in ${before.mode?.label}"
+        check(RogNativeModeProfile.mayToggle(before.mode, enable)) {
+            "Native mode unknown or inconsistent; use ASUS settings instead"
+        }
+        check(before.tileConfigured && before.chargingMode != null) {
+            "Native X Mode tile or charging mode is not readable; use ASUS settings"
+        }
+        // A configured component is evidence, not proof the OEM accepts a shell click.
+        checkSession()
+        command("/system/bin/cmd", "statusbar", "click-tile", RogNativeModeProfile.TILE)
+        repeat(4) {
+            delay(1000L)
+            checkSession()
+            val after = readNativeMode()
+            checkSession()
+            check(after.chargingMode == before.chargingMode) {
+                "Native charging selector changed or became unreadable; inspect ASUS battery settings. No automatic retry."
+            }
+            if (RogNativeModeProfile.confirmed(after.mode, enable))
+                return@withLock "ASUS mode readback: ${after.mode?.label}. Hardware performance not independently verified."
+        }
+        error("ASUS did not confirm the requested X Mode transition. Check native settings; no automatic retry.")
     }
 
     /** Observe the selected app only; never collect the full usage history or unrelated settings. */

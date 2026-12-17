@@ -24,6 +24,25 @@ class RogPowerControlsTest {
         assertNull(RogPowerControls.parseMode("RUN_ANY_IN_BACKGROUND: ignore\nError: permission denied"))
     }
 
+    @Test fun exactModeMappingRejectsPartialOrInconsistentStates() {
+        assertEquals(RogNativeMode.DYNAMIC, RogNativeModeProfile.decode(9, 9, 0))
+        assertEquals(RogNativeMode.X_MODE, RogNativeModeProfile.decode(5, 5, 1))
+        assertEquals(RogNativeMode.ULTRA_DURABLE, RogNativeModeProfile.decode(11, 11, 0))
+        assertNull(RogNativeModeProfile.decode(9, 5, 0))
+        assertNull(RogNativeModeProfile.decode(5, 5, 0))
+        assertNull(RogNativeModeProfile.decode(null, 9, 0))
+        assertNull(RogNativeModeProfile.decode(7, 7, 0))
+        assertTrue(RogNativeModeProfile.configured("saver,custom(com.asus.gamecenter/.tile.XModeTileService)"))
+        assertTrue(RogNativeModeProfile.configured("custom(com.asus.gamecenter/com.asus.gamecenter.tile.XModeTileService)"))
+        assertFalse(RogNativeModeProfile.configured("custom(com.fake/.XModeTileService)"))
+        assertFalse(RogNativeModeProfile.mayToggle(null, true))
+        assertFalse(RogNativeModeProfile.mayToggle(RogNativeMode.X_MODE, true))
+        assertTrue(RogNativeModeProfile.mayToggle(RogNativeMode.DYNAMIC, true))
+        assertTrue(RogNativeModeProfile.mayToggle(RogNativeMode.X_MODE, false))
+        assertFalse(RogNativeModeProfile.confirmed(null, false))
+        assertTrue(RogNativeModeProfile.confirmed(RogNativeMode.ULTRA_DURABLE, false))
+    }
+
     @Test fun packageNamesAreValidated() {
         assertTrue(RogPowerControls.packageName("com.example_app.Power"))
         assertFalse(RogPowerControls.packageName("com.example;id"))
