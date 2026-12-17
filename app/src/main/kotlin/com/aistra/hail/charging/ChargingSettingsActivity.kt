@@ -53,15 +53,21 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         var showInventory by rememberSaveable { mutableStateOf(false) }
         val progress by ChargingRuntime.qualification.collectAsState()
         val delayed by ChargingRuntime.delayedCapture.collectAsState()
+        val modeTest by ChargingRuntime.modeTest.collectAsState()
+        var labelsConfirmed by remember { mutableStateOf(false) }
+        var powerConfirmed by remember { mutableStateOf(false) }
         var systemWide by rememberSaveable { mutableStateOf(true) }
         LaunchedEffect(progress) { if (progress.step > 0) systemWide = progress.systemWide }
         var message by remember { mutableStateOf("") }
         val snapshot by ChargingRuntime.state.collectAsState()
         val connection by ShizukuConnection.state.collectAsState()
         val scope = rememberCoroutineScope()
-        val qualified = grant?.let { it.fingerprint == Build.FINGERPRINT && it.uid == connection.uid } == true &&
+        val matchingGrant = grant?.let { it.fingerprint == Build.FINGERPRINT && it.uid == connection.uid &&
+            (!it.endpoint.experimental || AsusGlobalModeProfile.supports(it.fingerprint)) } == true &&
             connection.ready && AsusChargingBackend.supportedDevice && connection.uid in listOf(0, 2000)
-        LaunchedEffect(snapshot, progress, delayed) { config = store.config(); grant = store.grant() }
+        val qualified = matchingGrant && grant?.validated == true
+        LaunchedEffect(snapshot, progress, delayed, modeTest) { config = store.config(); grant = store.grant() }
+        LaunchedEffect(modeTest, connection.generation, grant) { labelsConfirmed = false; powerConfirmed = false }
         val step = if (connection.ready && progress.identity?.generation == connection.generation &&
             progress.identity?.uid == connection.uid) progress.step else 0
         LaunchedEffect(connection.generation, connection.uid, connection.ready) {
@@ -113,7 +119,9 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                     }
                 }
                 Text("Backend: ${grant?.endpoint?.name ?: "Not qualified"}")
-                Text(if (qualified) "Matching firmware and privilege" else "Qualification required for this firmware and privilege")
+                Text(if (qualified) "Matching firmware and privilege" else if (matchingGrant && grant?.endpoint?.experimental == true)
+                    "ASUS mode selector staged; supervised test and physical confirmation required"
+                    else "Qualification required for this firmware and privilege")
                 val battery = batteryReading
                 Text("Battery: ${battery.percent ?: "?"}% · ${battery.currentMa ?: "?"} mA · ${battery.temperature ?: "?"} °C")
                 Text(if (battery.wired) "Wired power connected" else "No supported wired power")
@@ -165,6 +173,31 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 val savedEvidence = store.qualificationReport()
                 Text(if (progress.evidence == "No qualification captures") savedEvidence else progress.evidence)
                 HorizontalDivider()
+                if (matchingGrant && grant?.endpoint?.experimental == true && !qualified) {
+                    Text("Supervised ASUS mode selector test", style = MaterialTheme.typography.titleMedium)
+                    Text("Native OFF raw=${grant?.endpoint?.raw(0)}; ON raw=${grant?.endpoint?.raw(1)}. The reported current may contradict the captured labels. Verify you selected normal charging, not smart bypass, for OFF. If reversed, restart qualification before testing.")
+                    Text("The test changes only the captured ASUS global selector, samples current three times and restores the original value. Keep the same charger, port, load and Shizuku session. If restoration fails, restore normal charging in ASUS settings.")
+                    OutlinedButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending(),
+                        onClick = { task { message = ChargingRuntime.testGlobalMode(context) } }) {
+                        Text("Test ASUS selector and restore")
+                    }
+                    Text(modeTest.report)
+                    if (modeTest.passed) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("I verified the native normal and bypass labels during the test", Modifier.weight(1f))
+                            Checkbox(checked = labelsConfirmed, onCheckedChange = { labelsConfirmed = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("I measured physical bypass under comparable load; readback alone is not proof", Modifier.weight(1f))
+                            Checkbox(checked = powerConfirmed, onCheckedChange = { powerConfirmed = it })
+                        }
+                        Button(enabled = !busy && labelsConfirmed && powerConfirmed && !store.pending(),
+                            onClick = { task { ChargingRuntime.confirmGlobalMode(context); message = "Experimental ASUS selector authorized" } }) {
+                            Text("Authorize experimental automation")
+                        }
+                    }
+                    HorizontalDivider()
+                }
                 Text("Hardware diagnostics", style = MaterialTheme.typography.titleMedium)
                 OutlinedButton(enabled = !busy && connection.ready && AsusChargingBackend.supportedDevice,
                     onClick = { task { inventory = ChargingRuntime.discover(); showInventory = true } }) {
@@ -198,7 +231,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 if (busy || delayed.running) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("If the ASUS native setting cannot be observed, automatic hardware control stays disabled. Use Battery Care / Game Genie manually. Shizuku with root is supported when separately qualified.")
                 OutlinedButton(onClick = {
-                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${store.qualificationReport()}\nLast operation: $message\nDelayed capture: ${delayed.message}\nHardware inventory:\n$inventory"
+                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${store.qualificationReport()}\nLast operation: $message\nMode test: ${modeTest.report}\nDelayed capture: ${delayed.message}\nHardware inventory:\n$inventory"
                     requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
                     message = "Local diagnostics copied"
                 }) { Text("Copy charging diagnostics") }
