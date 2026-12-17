@@ -67,6 +67,8 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var benchmark by remember { mutableStateOf<AnimeRenderBenchmark.Result?>(null) }
+    var playback by remember { mutableStateOf<AnimePlayback.Report?>(null) }
+    var playbackJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
     val config = AnimeConfig(AnimeEffect.entries.firstOrNull { it.name == effectName } ?: AnimeEffect.REACTOR,
         fps, cycles, brightness, duration, ArtworkMode.entries.firstOrNull { it.name == mode } ?: ArtworkMode.PROCEDURAL, artwork)
@@ -276,6 +278,34 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
         Text("Consecutive duplicate frames: " + String.format(java.util.Locale.US, "%.1f%%", result.duplicatePercent))
         Text("Measures CPU artwork generation, not display or Shizuku transmission speed.")
     }
+    OutlinedButton(enabled = !busy, onClick = {
+        busy = true; playback = null; message = "Testing local playback transport…"
+        playbackJob = scope.launch {
+            try {
+                val power = app.getSystemService(PowerManager::class.java)
+                playback = withContext(Dispatchers.Default) {
+                    AnimePlayback.run(config, AnimePlayback.Loopback(), 5_000,
+                        now = SystemClock::elapsedRealtime, sleep = { delay(it) },
+                        allowed = { owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
+                        thermalSafe = { Build.VERSION.SDK_INT < 29 ||
+                            (power?.currentThermalStatus ?: 0) < PowerManager.THERMAL_STATUS_SEVERE })
+                }
+                message = "Local playback test finished — no LED or Shizuku transmission"
+            } catch (cancelled: CancellationException) {
+                message = "Local playback cancelled"
+                throw cancelled
+            } catch (error: Exception) {
+                message = error.message ?: "Local playback unavailable"
+            } finally { busy = false; playbackJob = null }
+        }
+    }) { Text("Run 5-second playback simulation") }
+    if (playbackJob != null) TextButton(onClick = { playbackJob?.cancel() }) { Text("Stop playback test") }
+    playback?.let { result ->
+        Text("Local transport: ${result.stop.name} · ${result.elapsedMs} ms")
+        Text("Acknowledged: ${result.sent} · duplicates omitted: ${result.duplicates} · missed slots: ${result.skipped}")
+        Text(if (result.restorationConfirmed) "Local buffer cleared" else "Local cleanup not confirmed")
+        Text("Simulation only. No physical driver or privileged transport is active.")
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(enabled = !busy, onClick = {
             projects.edit().putString("saved_project", config.serialize()).apply(); message = "Project saved locally"
@@ -363,5 +393,5 @@ private fun AnimeDiscoveryControls(context: Context) {
     }
     HorizontalDivider()
     AnimeNativeStatePanel(context, enabled = !scanning)
-    Text("Native ASUS playback remains untouched. Persistent privileged rendering requires a verified model-specific driver and restoration protocol.")
+    Text("Native ASUS playback remains untouched. The local transport simulator tests scheduling and acknowledgement only; privileged playback requires a verified model-specific driver and restoration protocol.")
 }

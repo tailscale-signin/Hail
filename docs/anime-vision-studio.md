@@ -33,3 +33,7 @@ The discovery report additionally includes SELinux mode and directory permission
 The read-only inventory now includes vendor device node names and vendor manifest filenames. Native-state comparison captures only bounded numeric rear-display-related settings before, during and after a manual native change. Filtering occurs inside the privileged shell; unrelated settings are not returned to the app. Identity changes invalidate comparison. No correlation enables writes.
 
 The local benchmark measures frame generation throughput, p95 generation time and consecutive duplicate frame percentage, with cancellation and severe thermal protection. It does not benchmark physical LEDs or privileged transport.
+
+## Driver-neutral playback simulation
+
+The local playback transport contract opens a bounded session, schedules monotonic frame slots, drops stale slots, deduplicates adjacent frames, verifies sequence acknowledgements and terminates on delivery failure instead of retrying an uncertain frame. Cleanup is attempted even after cancellation; a separate status records whether cleanup was confirmed. The UI offers a five-second loopback test with counts of acknowledged, duplicate and skipped frames. It stops on backgrounding, cancellation or severe thermal state. Loopback is entirely local; it does not use Shizuku or control physical LEDs. No real transport is registered. A future native driver must supply its own bounded calls, verified ownership/restoration and identity fencing before admission.
