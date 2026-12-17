@@ -199,6 +199,11 @@ class SettingsFragment : MainFragment(), MenuProvider {
                 titleId = R.string.action_biometric,
                 icon = Icons.Outlined.Fingerprint
             )
+            preference(key = "hardware_battery_protection",
+                title = { Text(stringResource(R.string.charging_protection_title)) },
+                summary = { Text(stringResource(R.string.charging_protection_summary)) },
+                icon = { Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null) },
+                onClick = { startActivity(Intent(requireContext(), com.aistra.hail.charging.ChargingSettingsActivity::class.java)) })
             horizontalDivider()
             preferenceCategory(key = "backup", title = { Text(stringResource(R.string.backup_title)) })
             preference(key = "backup_save", title = { Text(stringResource(R.string.backup_save)) },

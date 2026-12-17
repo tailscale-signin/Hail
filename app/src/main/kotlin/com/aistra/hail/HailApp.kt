@@ -53,6 +53,8 @@ class HailApp : Application() {
             override fun onActivityResumed(activity: Activity) {
                 com.aistra.hail.privacy.HailPrivacySettings.applyRecentsPrivacy(activity)
                 ShizukuConnection.refreshAsync()
+                if (activity is com.aistra.hail.ui.main.MainActivity)
+                    com.aistra.hail.charging.ChargingMonitorService.resumeIfNeeded(activity)
                 scheduleMaintenanceAfterDraw(activity)
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
                 // Transparent shortcut activities must not start an unrelated full UID
