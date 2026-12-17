@@ -53,6 +53,8 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         var showInventory by rememberSaveable { mutableStateOf(false) }
         val progress by ChargingRuntime.qualification.collectAsState()
         val delayed by ChargingRuntime.delayedCapture.collectAsState()
+        var systemWide by rememberSaveable { mutableStateOf(true) }
+        LaunchedEffect(progress) { if (progress.step > 0) systemWide = progress.systemWide }
         var message by remember { mutableStateOf("") }
         val snapshot by ChargingRuntime.state.collectAsState()
         val connection by ShizukuConnection.state.collectAsState()
@@ -153,7 +155,12 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 }
                 HorizontalDivider()
                 Text("Hardware qualification", style = MaterialTheme.typography.titleLarge)
-                Text("Keep wired power and 25–85% charge. Open a supported game and use Game Genie → Charging mode. Select normal charging, capture OFF; select bypass, capture ON; restore normal charging, capture OFF. Wait for the native mode to settle between captures. Disable other charging automation first.")
+                Text("Keep wired power and 25–85% charge. Use ASUS Settings → Battery → Charging mode while plugged in. Select normal charging, capture OFF; select bypass, capture ON; restore normal charging, capture OFF. Disable other charging automation first.")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (systemWide) "System-wide qualification" else "Game Genie comparison only", Modifier.weight(1f))
+                    Switch(checked = systemWide, enabled = !busy && !delayed.running && step == 0 && !config.enabled && !store.pending(), onCheckedChange = { systemWide = it })
+                }
+                Text(if (systemWide) "Only system-wide captures may authorize global automation. Use the native bypass mode, not smart or scheduled charging." else "Game Genie can behave differently from system settings. This route collects evidence only and does not authorize global automation.")
                 Text("Qualification: ${step + 1} / 3. Captures survive tab changes in this process; a changed Shizuku session or process restart requires a new capture sequence.")
                 val savedEvidence = store.qualificationReport()
                 Text(if (progress.evidence == "No qualification captures") savedEvidence else progress.evidence)
@@ -169,20 +176,21 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 if (showInventory) Text(inventory, style = MaterialTheme.typography.bodySmall)
                 Text("Power supply/port telemetry is a capability hint, not a verified USB power path. Use an external meter for physical verification.")
                 OutlinedButton(onClick = {
-                    val intent = Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
-                    try { context.startActivity(intent) } catch (_: Exception) { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
-                }) { Text("Open Android battery settings") }
+                    val intent = Intent("android.intent.action.POWER_USAGE_SUMMARY")
+                    try { context.startActivity(intent) } catch (_: android.content.ActivityNotFoundException) { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                    catch (_: SecurityException) { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                }) { Text("Open battery settings → Charging mode") }
                 val steps = listOf("Capture normal charging (OFF)", "Capture ASUS bypass (ON)", "Capture restored charging (OFF)")
                 Button(enabled = !busy && !delayed.running && !config.enabled && !store.pending() && connection.ready && AsusChargingBackend.supportedDevice,
-                    onClick = { task { message = ChargingRuntime.capture(context, step) } }) {
+                    onClick = { task { message = ChargingRuntime.capture(context, step, systemWide = systemWide) } }) {
                     Text(steps[step])
                 }
                 OutlinedButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending() &&
                     connection.ready && AsusChargingBackend.supportedDevice,
-                    onClick = { ChargingRuntime.scheduleCapture(context, step) }) {
-                    Text("Capture in game after 20 seconds")
+                    onClick = { ChargingRuntime.scheduleCapture(context, step, systemWide) }) {
+                    Text(if (systemWide) "Capture in system settings after 20 seconds" else "Capture in game after 20 seconds")
                 }
-                Text("Use delayed capture if Game Genie resets bypass when you return to Hail. Switch to the game, set the indicated native mode and remain there until the capture completes. Keep the display on; Android may suspend or kill a background process.")
+                Text("If native bypass resets when you return to Hail, use delayed capture. Switch to the selected native control, set the indicated mode and remain there until capture completes. Keep the display on; Android may suspend or kill a background process.")
                 if (delayed.message.isNotEmpty()) Text(delayed.message)
                 if (delayed.running) TextButton(onClick = { ChargingRuntime.cancelCapture() }) { Text("Cancel delayed capture") }
                 TextButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending(), onClick = { task { ChargingRuntime.resetQualification(context); message = "Qualification restarted" } }) { Text("Restart qualification") }
