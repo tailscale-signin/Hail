@@ -126,8 +126,11 @@ internal object ChargingRuntime {
     }
     fun cancelCapture() { captureJob?.cancel() }
 
-    suspend fun resetQualification() = withContext(Dispatchers.IO) {
+    suspend fun resetQualification(context: Context) = withContext(Dispatchers.IO) {
         lock.withLock {
+            val store = ChargingStore(context)
+            store.beginQualification()
+            store.saveQualificationReport("Qualification reset; new captures required")
             first = null; second = null; qualificationIdentity = null
             firstModes = emptyMap(); secondModes = emptyMap()
             firstEvidence = ""; secondEvidence = ""
@@ -155,7 +158,15 @@ internal object ChargingRuntime {
     }
 
     suspend fun configure(context: Context, config: ChargingConfig) = withContext(Dispatchers.IO) {
-        lock.withLock { ChargingStore(context).save(config) }
+        lock.withLock {
+            val store = ChargingStore(context)
+            if (config.enabled) {
+                val id = requireNotNull(AsusChargingBackend.identity()) { "Authorized Shizuku required" }
+                val grant = requireNotNull(store.grant()) { "Complete hardware qualification first" }
+                check(store.matches(grant, id)) { "Firmware or privilege changed; qualify again" }
+            }
+            store.save(config)
+        }
     }
 
     suspend fun capture(context: Context, step: Int, expected: AsusChargingBackend.Identity? = null): String = withContext(Dispatchers.IO) {
@@ -171,6 +182,14 @@ internal object ChargingRuntime {
             check(step == 0 || (qualificationIdentity == id && qualificationMutable.value.step == step)) {
                 "Qualification stage changed; restart or use the current stage"
             }
+            if (step == 0) {
+                store.beginQualification()
+                first = null; second = null; qualificationIdentity = null
+                firstModes = emptyMap(); secondModes = emptyMap()
+                firstEvidence = ""; secondEvidence = ""
+                qualificationMutable.value = QualificationProgress()
+                store.saveQualificationReport("New qualification started; previous authorization revoked")
+            }
             val observation = AsusChargingBackend.observe(id)
             var scanNote = ""
             val modes = try { AsusChargingBackend.differential(id) }
@@ -180,13 +199,14 @@ internal object ChargingRuntime {
                 emptyMap()
             }
             check(AsusChargingBackend.identity() == id) { "Shizuku session changed during capture" }
-            val captureNote = "\nRead-only mode attributes: ${modes.size}; battery: $battery" + scanNote
+            val captureNote = "\nRead-only mode attributes: ${modes.size}; battery: $battery; elapsedMs=${SystemClock.elapsedRealtime()}" + scanNote
             when (step) {
                 0 -> {
                     first = observation; second = null; qualificationIdentity = id
                     firstModes = modes; secondModes = emptyMap()
                     firstEvidence = "OFF: " + observation.summary() + captureNote
                     secondEvidence = ""
+                    store.saveQualificationReport(firstEvidence)
                     qualificationMutable.value = QualificationProgress(1, id, firstEvidence)
                     "Normal charging captured; enable native Game Genie bypass, then capture ON"
                 }
@@ -194,6 +214,7 @@ internal object ChargingRuntime {
                     check(first != null && qualificationIdentity == id) { "Capture normal charging again" }
                     second = observation; secondModes = modes
                     secondEvidence = "ON: " + observation.summary() + captureNote
+                    store.saveQualificationReport(firstEvidence + "\n" + secondEvidence)
                     qualificationMutable.value = QualificationProgress(2, id, firstEvidence + "\n" + secondEvidence)
                     "Native bypass captured; turn it OFF, then capture restored state"
                 }
@@ -204,6 +225,7 @@ internal object ChargingRuntime {
                     val evidence = firstEvidence + "\n" + secondEvidence + "\nRESTORED: " + observation.summary() + captureNote +
                         "\nReversible native mode changes (read-only, not write authorization):\n" +
                         changes.take(60).joinToString("\n").ifEmpty { "None observed; access or timing may be limiting" }
+                    store.saveQualificationReport(evidence)
                     qualificationMutable.value = QualificationProgress(2, id, evidence)
                     val endpoint = endpoints.firstOrNull() ?: error(
                         "No readable/write-eligible allowlisted candidate followed OFF/ON/OFF; review capture evidence")
@@ -211,8 +233,9 @@ internal object ChargingRuntime {
                     first = null; second = null; qualificationIdentity = null
                     firstModes = emptyMap(); secondModes = emptyMap()
                     firstEvidence = ""; secondEvidence = ""
-                    qualificationMutable.value = QualificationProgress(evidence = evidence +
-                        "\nSelected: " + endpoint.name)
+                    val completed = evidence + "\nSelected: " + endpoint.name
+                    store.saveQualificationReport(completed)
+                    qualificationMutable.value = QualificationProgress(evidence = completed)
                     "Candidate qualified: ${endpoint.name}. Automated writes require readback; electrical bypass is not proven."
                 }
                 else -> error("Unknown capture step")
@@ -242,8 +265,12 @@ internal object ChargingRuntime {
                 val grant = store.grant()
                 val identity = AsusChargingBackend.identity()
                 if (grant == null || identity == null || !store.matches(grant, identity)) {
+                    recentCurrent.clear()
+                    if (store.pending()) uncertainWrite = true
                     publish(if (store.pending()) "Restoration pending — reconnect qualified Shizuku or turn off native bypass manually"
-                        else "Waiting for device qualification / authorized Shizuku", battery, store)
+                        else if (grant == null) "No qualified backend; complete hardware qualification"
+                        else if (identity == null) "Authorized ASUS Shizuku session unavailable"
+                        else "Firmware or privilege changed; qualification required", battery, store)
                     return@withLock
                 }
                 // Don't launch a privileged helper for unplugged idle monitoring.
@@ -313,11 +340,11 @@ internal object ChargingRuntime {
                 if (store.pending()) {
                     uncertainWrite = true
                     // An ambiguous mutation requires restoration and explicit re-enable.
-                    runCatching { store.save(store.config().copy(enabled = false, boost = false)) }
+                    runCatching { store.save(store.config().copy(enabled = false, boost = false, startWithinRange = false)) }
                 }
-                publish(if (store.pending()) "Charging control uncertain — restoration pending"
-                    else "Charging control unavailable; no bypass claimed: " +
-                        (error.message ?: error.javaClass.simpleName).take(240), battery, store)
+                val detail = (error.message ?: error.javaClass.simpleName).take(240)
+                publish(if (store.pending()) "Charging control uncertain — restoration pending: $detail"
+                    else "Charging control unavailable; no bypass claimed: $detail", battery, store)
             }
         }
     }
