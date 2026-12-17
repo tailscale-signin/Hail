@@ -4,7 +4,7 @@ import android.content.Context
 import android.os.Build
 
 internal data class ChargingConfig(val enabled: Boolean, val range: ChargingRange,
-    val mode: ChargingMode, val boost: Boolean, val boot: Boolean)
+    val mode: ChargingMode, val boost: Boolean, val boot: Boolean, val startWithinRange: Boolean = false)
 internal data class ChargingGrant(val endpoint: ChargingEndpoint, val fingerprint: String, val uid: Int)
 internal class ChargingStore(context: Context) {
     private val prefs = context.getSharedPreferences("hardware_battery_protection", Context.MODE_PRIVATE)
@@ -13,12 +13,12 @@ internal class ChargingStore(context: Context) {
         val upper = prefs.getInt("upper", 60).coerceIn(lower + 5, 100)
         return ChargingConfig(prefs.getBoolean("enabled", false), ChargingRange(lower, upper),
             if (prefs.getBoolean("always", false)) ChargingMode.ALWAYS else ChargingMode.RANGE,
-            prefs.getBoolean("boost", false), prefs.getBoolean("boot", true))
+            prefs.getBoolean("boost", false), prefs.getBoolean("boot", true), prefs.getBoolean("startWithinRange", false))
     }
     fun save(value: ChargingConfig) = check(prefs.edit().putBoolean("enabled", value.enabled)
         .putInt("lower", value.range.lower).putInt("upper", value.range.upper)
         .putBoolean("always", value.mode == ChargingMode.ALWAYS).putBoolean("boost", value.boost)
-        .putBoolean("boot", value.boot).commit()) { "Could not persist charging policy" }
+        .putBoolean("boot", value.boot).putBoolean("startWithinRange", value.startWithinRange).commit()) { "Could not persist charging policy" }
     fun grant(): ChargingGrant? {
         val endpoint = prefs.getString("endpoint", null)?.let { name ->
             ChargingEndpoint.entries.firstOrNull { it.name == name }
