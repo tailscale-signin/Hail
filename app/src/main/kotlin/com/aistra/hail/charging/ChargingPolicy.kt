@@ -19,7 +19,25 @@ internal object ChargingPolicy {
 }
 
 internal enum class ChargingEndpoint { ASUS_SYSFS, PASS_THROUGH }
-internal data class ChargingObservation(val sysfs: Int?, val writable: Boolean, val setting: Int?) {
+internal data class ChargingObservation(val sysfs: Int?, val writable: Boolean, val setting: Int?,
+    val exists: Boolean = sysfs != null, val readable: Boolean = sysfs != null,
+    val rawNode: String? = sysfs?.toString(), val rawSetting: String? = setting?.toString()) {
+    fun summary(): String {
+        val nodeState = when {
+            !exists && !readable -> "absent or hidden by permissions"
+            !readable -> "read denied"
+            sysfs == null -> "unsupported value"
+            !writable -> "read-only"
+            else -> "read/write candidate"
+        }
+        val settingState = when {
+            setting != null -> "binary candidate; write permission not yet proven"
+            rawSetting == "null" -> "absent"
+            else -> "unavailable or unsupported value"
+        }
+        return "ASUS sysfs: $nodeState; raw=${rawNode ?: "unknown"}; writable=$writable\n" +
+            "system pass_through: $settingState; raw=${rawSetting ?: "unknown"}"
+    }
     fun value(endpoint: ChargingEndpoint) = when (endpoint) {
         ChargingEndpoint.ASUS_SYSFS -> sysfs
         ChargingEndpoint.PASS_THROUGH -> setting
