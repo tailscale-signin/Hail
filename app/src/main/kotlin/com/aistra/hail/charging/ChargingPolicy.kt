@@ -55,3 +55,14 @@ internal object ChargingQualification {
                     normal.writable && bypass.writable && restored.writable)
         }
 }
+
+/** Read-only observations: rank reversible changes, never use them as write authorization. */
+internal object ChargingDifferential {
+    fun reversibleChanges(off: Map<String, String>, on: Map<String, String>, restored: Map<String, String>): List<String> =
+        off.keys.sorted().mapNotNull { key ->
+            val a = off[key] ?: return@mapNotNull null
+            val b = on[key] ?: return@mapNotNull null
+            val c = restored[key] ?: return@mapNotNull null
+            if (a != b && a == c) "$key: $a -> $b -> $c" else null
+        }
+}
