@@ -178,7 +178,11 @@ internal object ChargingRuntime {
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // Never replay an uncertain enable. Recovery first on the next authorized observation.
-                if (store.pending()) uncertainWrite = true
+                if (store.pending()) {
+                    uncertainWrite = true
+                    // An ambiguous mutation requires restoration and explicit re-enable.
+                    runCatching { store.save(store.config().copy(enabled = false, boost = false)) }
+                }
                 publish(if (store.pending()) "Charging control uncertain — restoration pending"
                     else "Charging control unavailable; no bypass claimed", battery, store)
             }

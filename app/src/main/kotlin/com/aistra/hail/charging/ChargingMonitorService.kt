@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -27,13 +28,26 @@ class ChargingMonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var receiverRegistered = false
+    // Battery broadcasts include voltage/current noise. Wake only on policy-relevant changes.
+    private var lastBatteryKey: List<Int>? = null
     private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { wake.trySend(Unit) }
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
+                val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                val key = listOf(intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1),
+                    intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1),
+                    intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+                    if (temp in 0..450) 1 else 0)
+                if (lastBatteryKey == key) return
+                lastBatteryKey = key
+            }
+            wake.trySend(Unit)
+        }
     }
     override fun onCreate() {
         super.onCreate()
         running = true
-        val manager = getSystemService(NotificationManager::class.java)
+        val manager = requireNotNull(getSystemService(NotificationManager::class.java))
         if (Build.VERSION.SDK_INT >= 26)
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "Battery protection", NotificationManager.IMPORTANCE_LOW))
         startForeground(NOTIFICATION, notification("Starting hardware charging monitor"))
@@ -52,7 +66,7 @@ class ChargingMonitorService : Service() {
                     stopSelf()
                     break
                 }
-                manager.notify(NOTIFICATION, notification(ChargingRuntime.state.value.message))
+                runCatching { manager.notify(NOTIFICATION, notification(ChargingRuntime.state.value.message)) }
                 // Observe immediately on plug/unplug/level changes, and periodically for manual overrides.
                 withTimeoutOrNull(if (ChargingRuntime.state.value.battery?.wired == true || store.pending()) 60_000L else 300_000L) {
                     wake.receive()

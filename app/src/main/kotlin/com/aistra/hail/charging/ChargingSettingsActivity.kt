@@ -65,7 +65,7 @@ class ChargingSettingsActivity : ComponentActivity() {
         suspend fun save(enabled: Boolean, boost: Boolean = config.boost) {
             ChargingRuntime.configure(this@ChargingSettingsActivity,
                 ChargingConfig(enabled, ChargingRange(lower, upper), if (always) ChargingMode.ALWAYS else ChargingMode.RANGE, boost, boot))
-            if (enabled || store.pending()) {
+            if (enabled || store.pending() || config.enabled) {
                 if (!ChargingMonitorService.start(this@ChargingSettingsActivity)) {
                     ChargingRuntime.configure(this@ChargingSettingsActivity, store.config().copy(enabled = false))
                     message = "Android refused monitor startup. Open Hail again to recover pending changes."
@@ -73,7 +73,7 @@ class ChargingSettingsActivity : ComponentActivity() {
             } else message = "Automation disabled"
         }
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton(onClick = { finish() }) { Text("Back to Hail") }
                 Text("Battery protection", style = MaterialTheme.typography.headlineMedium)
@@ -140,7 +140,7 @@ class ChargingSettingsActivity : ComponentActivity() {
                 Text("If the ASUS native setting cannot be observed, automatic hardware control stays disabled. Use Battery Care / Game Genie manually. Shizuku with root is supported when separately qualified.")
                 OutlinedButton(onClick = {
                     val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}"
-                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
+                    requireNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
                     message = "Local diagnostics copied"
                 }) { Text("Copy charging diagnostics") }
             }
