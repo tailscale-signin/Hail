@@ -86,7 +86,7 @@ object TrackerDetailsDialog {
             userId == android.os.Process.myUid() / 100000) {
             column.addView(trackerButton(context, context.getString(R.string.hail_hybrid_app)) {
                 dialog.dismiss()
-                com.aistra.hail.firewall.ui.HybridFirewallActivity.open(context)
+                com.aistra.hail.firewall.ui.HybridFirewallActivity.open(context, packageName)
             })
         }
         fun render(result: ScanResult?) {

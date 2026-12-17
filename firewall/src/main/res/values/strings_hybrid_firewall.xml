@@ -19,5 +19,6 @@
     <string name="hail_hybrid_switch">Network switching tested</string>
     <string name="hail_hybrid_foreground">Foreground and background tested</string>
     <string name="hail_hybrid_ownership">Rule ownership</string>
+    <string name="hail_hybrid_selected_app">Selected app: %1$s. Find this app in Mobile Manager to inspect its native rules.</string>
     <string name="hail_hybrid_app">ASUS network controls</string>
 </resources>

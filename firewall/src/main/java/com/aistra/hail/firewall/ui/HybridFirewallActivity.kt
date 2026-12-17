@@ -104,6 +104,9 @@ class HybridFirewallActivity : BaseActivity() {
             appendLine("Link addresses IPv4 / IPv6: ${network.ipv4} / ${network.ipv6}")
             append("VPN slot: Hail does not create a VPN")
         }
+        intent.getStringExtra(EXTRA_PACKAGE)?.let { packageName ->
+            text(getString(R.string.hail_hybrid_selected_app, packageName))
+        }
         text(getString(R.string.hail_hybrid_help))
         button(R.string.hail_hybrid_open, capability.installed) {
             if (!AsusFirewallBackend.open(this)) Toast.makeText(this,
@@ -135,8 +138,10 @@ class HybridFirewallActivity : BaseActivity() {
     }
 
     companion object {
-        fun open(context: Context) {
-            context.startActivity(android.content.Intent(context, HybridFirewallActivity::class.java))
+        private const val EXTRA_PACKAGE = "selected_package"
+        fun open(context: Context, packageName: String? = null) {
+            context.startActivity(android.content.Intent(context, HybridFirewallActivity::class.java)
+                .putExtra(EXTRA_PACKAGE, packageName))
         }
     }
 }
