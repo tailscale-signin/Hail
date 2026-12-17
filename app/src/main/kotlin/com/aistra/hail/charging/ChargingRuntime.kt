@@ -55,6 +55,8 @@ internal object ChargingRuntime {
     private var second: ChargingObservation? = null
     private var firstModes: Map<String, String> = emptyMap()
     private var secondModes: Map<String, String> = emptyMap()
+    private var firstEvidence = ""
+    private var secondEvidence = ""
     private var qualificationIdentity: AsusChargingBackend.Identity? = null
     private var lastMessage = ""
     private val recentCurrent = ArrayDeque<Pair<Long, Int>>()
@@ -106,9 +108,11 @@ internal object ChargingRuntime {
         }
         val app = context.applicationContext
         delayedMutable.value = DelayedCapture(true, "Capture in 20 seconds: switch to the game now")
+        val deadline = SystemClock.elapsedRealtime() + 20_000
         captureJob = captureScope.launch {
             try {
                 delay(20_000)
+                check(SystemClock.elapsedRealtime() <= deadline + 10_000) { "Capture timing missed while app was suspended; retry" }
                 delayedMutable.value = DelayedCapture(true, "Capturing native charging state")
                 val result = capture(app, step, expected)
                 delayedMutable.value = DelayedCapture(message = result)
@@ -126,6 +130,7 @@ internal object ChargingRuntime {
         lock.withLock {
             first = null; second = null; qualificationIdentity = null
             firstModes = emptyMap(); secondModes = emptyMap()
+            firstEvidence = ""; secondEvidence = ""
             qualificationMutable.value = QualificationProgress()
         }
     }
@@ -180,22 +185,23 @@ internal object ChargingRuntime {
                 0 -> {
                     first = observation; second = null; qualificationIdentity = id
                     firstModes = modes; secondModes = emptyMap()
-                    qualificationMutable.value = QualificationProgress(1, id, "OFF: " + observation.summary() + captureNote)
+                    firstEvidence = "OFF: " + observation.summary() + captureNote
+                    secondEvidence = ""
+                    qualificationMutable.value = QualificationProgress(1, id, firstEvidence)
                     "Normal charging captured; enable native Game Genie bypass, then capture ON"
                 }
                 1 -> {
                     check(first != null && qualificationIdentity == id) { "Capture normal charging again" }
                     second = observation; secondModes = modes
-                    qualificationMutable.value = QualificationProgress(2, id,
-                        qualificationMutable.value.evidence + "\nON: " + observation.summary() + captureNote)
+                    secondEvidence = "ON: " + observation.summary() + captureNote
+                    qualificationMutable.value = QualificationProgress(2, id, firstEvidence + "\n" + secondEvidence)
                     "Native bypass captured; turn it OFF, then capture restored state"
                 }
                 2 -> {
                     check(qualificationIdentity == id) { "Connection changed; start again" }
                     val endpoints = ChargingQualification.candidates(requireNotNull(first), requireNotNull(second), observation)
                     val changes = ChargingDifferential.reversibleChanges(firstModes, secondModes, modes)
-                    val evidence = "OFF: " + requireNotNull(first).summary() +
-                        "\nON: " + requireNotNull(second).summary() + "\nRESTORED: " + observation.summary() + captureNote +
+                    val evidence = firstEvidence + "\n" + secondEvidence + "\nRESTORED: " + observation.summary() + captureNote +
                         "\nReversible native mode changes (read-only, not write authorization):\n" +
                         changes.take(60).joinToString("\n").ifEmpty { "None observed; access or timing may be limiting" }
                     qualificationMutable.value = QualificationProgress(2, id, evidence)
@@ -204,6 +210,7 @@ internal object ChargingRuntime {
                     store.qualify(ChargingGrant(endpoint, id.fingerprint, id.uid))
                     first = null; second = null; qualificationIdentity = null
                     firstModes = emptyMap(); secondModes = emptyMap()
+                    firstEvidence = ""; secondEvidence = ""
                     qualificationMutable.value = QualificationProgress(evidence = evidence +
                         "\nSelected: " + endpoint.name)
                     "Candidate qualified: ${endpoint.name}. Automated writes require readback; electrical bypass is not proven."
