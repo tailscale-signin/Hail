@@ -20,6 +20,7 @@ internal object RogPowerControls {
     private var cached = emptySet<String>()
     private var sampledAt = -1L
     private var sampledGeneration = -1L
+    private var sampledUid: Int? = null
     val available get() = RogDevice.isAsus && Build.VERSION.SDK_INT >= 28 &&
         HPackages.myUserId == 0 && ShizukuConnection.state.value.let { it.ready && it.uid in listOf(0, 2000) }
 
@@ -34,6 +35,7 @@ internal object RogPowerControls {
 
     internal fun parseMode(output: String): String? {
         if (output.trim() == "No operations.") return "default"
+        if (output.lineSequence().any { it.contains("error", true) || it.contains("exception", true) || it.contains("permission denied", true) }) return null
         val modes = output.lineSequence().mapNotNull {
             Regex("^\\s*(?:Uid mode: )?RUN_ANY_IN_BACKGROUND: (allow|ignore|deny|default|foreground)(?:;.*)?$")
                 .matchEntire(it)?.groupValues?.get(1)
@@ -58,9 +60,10 @@ internal object RogPowerControls {
     /** Single bounded query, not one privileged process per visible app. Unknown never means enabled. */
     suspend fun restrictedApps(force: Boolean = false): Set<String> = lock.withLock {
         if (!available) { cached = emptySet(); sampledAt = -1; return@withLock emptySet() }
-        val generation = ShizukuConnection.state.value.generation
+        val session = ShizukuConnection.state.value
+        val generation = session.generation
         val now = SystemClock.elapsedRealtime()
-        if (!force && generation == sampledGeneration && sampledAt >= 0 && now - sampledAt < 15_000)
+        if (!force && generation == sampledGeneration && session.uid == sampledUid && sampledAt >= 0 && now - sampledAt < 15_000)
             return@withLock cached
         cached = try {
             parseRestricted(command("/system/bin/cmd", "appops", "query-op", "--user", "0", OP, "ignore"))
@@ -68,6 +71,7 @@ internal object RogPowerControls {
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { emptySet() }
         sampledGeneration = generation
+        sampledUid = session.uid
         sampledAt = now
         cached
     }
@@ -112,12 +116,38 @@ internal object RogPowerControls {
         "Android Battery Saver " + if (enabled) "on" else "off"
     }
 
+    /** Observe the selected app only; never collect the full usage history or unrelated settings. */
+    suspend fun appPowerEvidence(pkg: String): String = lock.withLock {
+        check(packageName(pkg)) { "Invalid package" }
+        suspend fun read(vararg args: String): String = try { command(*args).take(800) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { "Unavailable: " + (error.message ?: "unknown") }
+        val background = read("/system/bin/cmd", "appops", "get", "--user", "0", pkg, OP)
+        val runBackground = read("/system/bin/cmd", "appops", "get", "--user", "0", pkg, "RUN_IN_BACKGROUND")
+        val bucket = read("/system/bin/am", "get-standby-bucket", "--user", "0", pkg)
+        "App: $pkg\nFirmware: ${Build.FINGERPRINT}\nRUN_ANY_IN_BACKGROUND: $background\nRUN_IN_BACKGROUND: $runBackground\nStandby bucket: $bucket\nAndroid evidence only; ASUS proprietary app policy is not inferred."
+    }
+
+    /** Read-only inventory of native quick settings mode tiles, not authorization to click them. */
+    suspend fun nativeTileEvidence(): String = lock.withLock {
+        val script = """
+            printf 'Configured mode-related Quick Settings tiles:\n'
+            settings --user 0 get secure sysui_qs_tiles 2>/dev/null | tr ',' '\n' |
+                grep -Ei 'asus|rog|xmode|x_mode|durable|performance|battery|power|saver' | head -n 30
+            printf '\nASUS / mode-related tile services:\n'
+            cmd package query-services --user 0 --brief -a android.service.quicksettings.action.QS_TILE 2>/dev/null |
+                grep -Ei 'asus|rog|xmode|x_mode|durable|performance|battery|power|saver' | head -n 40
+            true
+        """.trimIndent()
+        command("/system/bin/sh", "-c", script)
+    }
+
     /** Only small numeric/boolean settings with relevant OEM names. No mode writes. */
     suspend fun nativeModeSnapshot(): Map<String, String> = lock.withLock {
         val script = """
             for ns in system secure global; do
                 settings --user 0 list "${'$'}ns" 2>/dev/null |
-                    grep -Ei '^(asus|rog|xmode|x_mode|power_master|powermaster)[^=]*(power|mode|battery|performance|durable|saver)[^=]*=' |
+                    grep -Ei '^((asus|rog|power_master|powermaster)[^=]*(power|mode|battery|performance|durable|saver)[^=]*|x_?mode[^=]*|system_?mode[^=]*|performance_?mode[^=]*)=' |
                     head -n 50 |
                     while IFS= read -r line; do printf '%s:%s\n' "${'$'}ns" "${'$'}line"; done
             done
