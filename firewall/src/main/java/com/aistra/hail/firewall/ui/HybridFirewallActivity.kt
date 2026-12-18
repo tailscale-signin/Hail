@@ -129,6 +129,9 @@ class HybridFirewallActivity : BaseActivity() {
         } finally { content = parent }
     }
 
+    private fun render() {
+        val previousScroll = scroll.scrollY
+        content.removeAllViews()
         val capability = AsusFirewallBackend.scan(this)
         val network = AsusFirewallBackend.network(this)
         val nativeUi = capability.screens.isNotEmpty() || capability.launcher != null
