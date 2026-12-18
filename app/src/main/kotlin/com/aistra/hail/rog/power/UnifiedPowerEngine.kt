@@ -22,6 +22,9 @@ internal object UnifiedPowerEngine {
     data class Result(val messages: List<String>, val pending: Int)
     private const val ABSENT = "<absent>"
     fun nativeQualified(context: Context): Boolean = AsusModeController.qualified(context)
+    fun nativeAutomatic(context: Context): Boolean = AsusModeController.automaticAllowed(context)
+
+    suspend fun enableNative(context: Context): String = lock.withLock { AsusModeController.enableAutomatic(context) }
 
     suspend fun qualifyNative(context: Context, verifyNative: suspend () -> Boolean): String =
         lock.withLock { AsusModeController.test(context, verifyNative) }
@@ -103,19 +106,25 @@ internal object UnifiedPowerEngine {
     }
 
     /**
-     * A changed target is released before acquiring a new lease. ASUS mode requires a
-     * supervised test on the captured firmware. Charging and firewall settings are untouched.
+     * A changed target is released before acquiring a new lease. ASUS selectors are
+     * restricted to the captured firmware. Charging and firewall settings are untouched.
      */
     suspend fun reconcile(context: Context, active: Boolean, screenOn: Boolean, display: DisplaySaving,
-                          acquire: Boolean, generation: Long): Result = lock.withLock {
+                          acquire: Boolean, generation: Long, stillActive: () -> Boolean = { true }): Result = lock.withLock {
         val journal = PowerOwnershipJournal(context)
-        val native = AsusModeController.reconcile(context, active, acquire, generation)
-        val messages = native.messages.toMutableList()
-        if (!active || !acquire || native.xOverride) {
+        val messages = mutableListOf<String>()
+        suspend fun stop(): Result {
+            // Restore Android/display settings before waiting for the OEM selector.
             release(context, journal, messages)
-            return@withLock Result(messages, journal.read().size)
+            messages += AsusModeController.reconcile(context, false, acquire, generation).messages
+            return Result(messages, journal.read().size)
         }
+        if (!active || !acquire || !stillActive()) return@withLock stop()
         if (!RogPowerControls.available) return@withLock Result(listOf("Shizuku unavailable"), journal.read().size)
+        if (AsusModeController.yieldToXMode()) {
+            messages += "ASUS X Mode or unknown selector state takes priority"
+            return@withLock stop()
+        }
         val supported = if (screenOn) rates(context) else emptyList()
         val desired = linkedMapOf("android_saver" to "1")
         if (supported.isNotEmpty()) {
@@ -135,6 +144,7 @@ internal object UnifiedPowerEngine {
         val session = ShizukuConnection.state.value
         val uid = session.uid ?: return@withLock Result(listOf("Shizuku identity unavailable"), journal.read().size)
         for ((key, target) in desired) {
+            if (!stillActive()) return@withLock stop()
             try {
                 if (suppressed[key] == generation) { messages += "$key: external change preserved"; continue }
                 val existing = journal.read().firstOrNull { it.key == key }
@@ -152,9 +162,18 @@ internal object UnifiedPowerEngine {
                 }
                 if (before == target) { messages += "$key: already set externally"; continue }
                 check(ShizukuConnection.state.value.generation == session.generation) { "Shizuku session changed" }
+                if (!stillActive()) return@withLock stop()
                 val lease = PowerLease(key, before, target, Build.FINGERPRINT, uid, generation)
+                val nativeBaseline = if (key == "android_saver" && target == "1")
+                    AsusModeController.beforeAndroidSaver(context) else null
+                if (!stillActive()) return@withLock stop()
                 journal.save(journal.read() + lease)
                 write(context, key, target)
+                if (key == "android_saver" && target == "1") {
+                    try { AsusModeController.afterAndroidSaver(context, nativeBaseline) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) { messages += "ASUS selector readback unavailable: ${error.message}" }
+                }
                 check(read(context, key) == target) { "Requested state not confirmed" }
                 messages += "$key: setting read back"
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -162,6 +181,10 @@ internal object UnifiedPowerEngine {
                 messages += "$key: ${error.message ?: "unavailable"}"
             }
         }
+        if (!stillActive()) return@withLock stop()
+        val native = AsusModeController.reconcile(context, true, acquire, generation, stillActive)
+        messages += native.messages
+        if (native.xOverride || !stillActive()) return@withLock stop()
         if (screenOn) {
             val actual = runCatching {
                 context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.mode?.refreshRate
@@ -173,3 +196,4 @@ internal object UnifiedPowerEngine {
 
     fun hasPending(context: Context) = PowerOwnershipJournal(context).read().isNotEmpty()
 }
+

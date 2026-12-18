@@ -39,13 +39,19 @@ internal object BatterySaverRuntime {
     private val lock = Mutex()
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val focusWake = Channel<Unit>(Channel.CONFLATED)
-    private data class Task(val key: String?)
-    private val tasks = Channel<Task>(Channel.CONFLATED)
+    private val focus = PowerFocusTracker()
+    private val tasks = Channel<Unit>(Channel.CONFLATED)
+
+    private fun offerTask(key: String?) {
+        focus.update(key)
+        tasks.trySend(Unit)
+    }
     private val mutable = MutableStateFlow(Snapshot())
     val state = mutable.asStateFlow()
     private var initialized = false
     private var foreground: String? = null
     private var generation = 0L
+    private var processedFocusEpoch = 0L
     private var observing = false
     private var lastObserverRetry = 0L
     val supported: Boolean get() = RogDevice.isAsus && Build.VERSION.SDK_INT >= 30
@@ -60,7 +66,7 @@ internal object BatterySaverRuntime {
         val screenEvents = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
-                    Intent.ACTION_SCREEN_OFF -> tasks.trySend(Task(null))
+                    Intent.ACTION_SCREEN_OFF -> offerTask(null)
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                         wake.trySend(Unit)
                         focusWake.trySend(Unit)
@@ -86,7 +92,7 @@ internal object BatterySaverRuntime {
         scope.launch {
             for (task in tasks) {
                 lock.withLock {
-                    onTask(app, task.key)
+                    onTask(app, focus.snapshot().key)
                 }
             }
         }
@@ -94,19 +100,17 @@ internal object BatterySaverRuntime {
             while (isActive) {
                 // A task callback can be missed after startup, process recreation or a
                 // subscription failure. Independently confirm focus while apps are managed.
-                val epoch = lock.withLock { generation }
+                val epoch = focus.snapshot().revision
                 val watch = runCatching { BatterySaverStore(app).apps().any { it.enabled } }.getOrDefault(false)
                 val interactive = app.getSystemService(PowerManager::class.java)?.isInteractive == true
                 if (!watch || !interactive || !RogPowerControls.available) {
-                    if (watch && !RogPowerControls.available) lock.withLock { onTask(app, null) }
+                    if (watch && !RogPowerControls.available) offerTask(null)
                     focusWake.receive()
                     continue
                 }
                 val key = ForegroundTaskProbe.queryShizuku(app)
-                lock.withLock {
-                    // Do not let a slow probe overwrite a newer task event.
-                    if (generation == epoch) onTask(app, key)
-                }
+                // Do not let a slow probe overwrite a newer task event.
+                if (focus.updateIfCurrent(epoch, key)) tasks.trySend(Unit)
                 delay(5_000)
             }
         }
@@ -133,7 +137,9 @@ internal object BatterySaverRuntime {
         val interactive = context.getSystemService(PowerManager::class.java)?.isInteractive == true
         val pkg = key?.takeIf { interactive }?.takeUnless { AppKey.isSecondary(it) }?.let(AppKey::packageOf)
             ?.takeIf { it.isNotEmpty() && RogPowerControls.packageName(it) }
-        if (pkg != foreground) {
+        val focusEpoch = focus.snapshot().epoch
+        if (pkg != foreground || focusEpoch != processedFocusEpoch) {
+            processedFocusEpoch = focusEpoch
             val store = BatterySaverStore(context)
             val managed = store.apps().filter { it.enabled }.map { it.pkg }.toSet()
             foreground?.takeIf { it in managed }?.let { AsusModeTrace.record(context, "Left managed app $it") }
@@ -168,8 +174,8 @@ internal object BatterySaverRuntime {
             return
         }
         observing = wanted
-        ForegroundPrivacyEvents.setPowerConsumer(context, if (wanted) { key -> tasks.trySend(Task(key)); Unit } else null)
-        if (!wanted) { foreground = null; generation++ }
+        ForegroundPrivacyEvents.setPowerConsumer(context, if (wanted) { key -> offerTask(key) } else null)
+        if (!wanted) { focus.update(null); foreground = null; generation++ }
     }
 
     @Suppress("DEPRECATION")
@@ -309,8 +315,19 @@ internal object BatterySaverRuntime {
         val selected = updated.firstOrNull { it.enabled && it.pkg == foreground }
         val exempt = selected?.let { BatteryExemptionPolicy.active(it.exemptUntil, now, true) } == true
         val active = PowerOwnership.foregroundTarget(store.global, selected != null, exempt, foreground != null)
+        val expected = selected?.pkg
+        val focusEpoch = focus.snapshot().epoch
+        val always = store.global && !(selected != null && exempt)
+        // Focus callbacks update independently of the reconciliation lock. A slow ASUS
+        // transition must stop as soon as the selected app leaves the foreground.
+        val stillActive = {
+            always || (expected != null && !exempt &&
+                context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+                focus.snapshot().let { it.epoch == focusEpoch &&
+                    it.key?.takeUnless { key -> AppKey.isSecondary(key) }?.let(AppKey::packageOf) == expected })
+        }
         val result = UnifiedPowerEngine.reconcile(context, active, screenOn, store.display,
-            acquire = RogPowerControls.available, generation = generation)
+            acquire = RogPowerControls.available, generation = generation, stillActive = stillActive)
         messages += result.messages
         try {
             BatteryRecoveryWork.sync(context, UnifiedPowerEngine.nativeQualified(context) || wanted || updated.isNotEmpty() || result.pending > 0, expiry, now)
@@ -371,3 +388,4 @@ class BatterySaverActionReceiver : BroadcastReceiver() {
         }
     }
 }
+

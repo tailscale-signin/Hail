@@ -30,4 +30,12 @@ class HybridFirewallPolicyTest {
         assertEquals(1, AsusFirewallBackend.screenPriority("vendor.DataUsageActivity"))
         assertEquals(3, AsusFirewallBackend.screenPriority("vendor.MainActivity"))
     }
+    @Test fun firewallPermissionUsesActualServiceDeclaration() {
+        assertEquals("com.asus.permission.MANAGE_FIREWALL",
+            AsusFirewallBackend.firewallPermission(listOf(null, "com.asus.permission.MANAGE_FIREWALL")))
+        assertEquals("com.asus.mobilemanager.permission.MANAGE_MGR_FIREWALL",
+            AsusFirewallBackend.firewallPermission(listOf("com.asus.mobilemanager.permission.MANAGE_MGR_FIREWALL")))
+        assertEquals(AsusFirewallBackend.PERMISSION, AsusFirewallBackend.firewallPermission(listOf("unrelated")))
+    }
 }
+

@@ -15,7 +15,12 @@ import android.os.Build
  */
 object AsusFirewallBackend {
     const val PACKAGE = "com.asus.mobilemanager"
-    const val PERMISSION = "com.asus.mobilemanager.permission.MANAGE_MGR_FIREWALL"
+    const val PERMISSION = "com.asus.permission.MANAGE_FIREWALL"
+    private val knownPermissions = setOf(PERMISSION, "com.asus.mobilemanager.permission.MANAGE_MGR_FIREWALL")
+
+    /** OEM builds may expose different names. Only report known firewall permissions. */
+    fun firewallPermission(servicePermissions: List<String?>): String =
+        servicePermissions.filterNotNull().firstOrNull { it in knownPermissions } ?: PERMISSION
 
     val isAsus: Boolean get() = Build.MANUFACTURER.trim().equals("asus", ignoreCase = true)
 
@@ -27,7 +32,8 @@ object AsusFirewallBackend {
         val permissionGranted: Boolean,
         val screens: List<Screen>,
         val launcher: Intent?,
-        val interfaces: List<String> = emptyList()
+        val interfaces: List<String> = emptyList(),
+        val permissionName: String = PERMISSION
     ) {
         // No vendor protocol has been qualified for any firmware yet.
         val nativeWritesVerified: Boolean get() = false
@@ -53,21 +59,25 @@ object AsusFirewallBackend {
         if (!isAsus) return Capability(false, null, null, false, emptyList(), null)
         val pm = context.packageManager
         fun granted(permission: String) = pm.checkPermission(permission, context.packageName) == PackageManager.PERMISSION_GRANTED
+        val info = try {
+            pm.getPackageInfo(PACKAGE, PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or
+                PackageManager.GET_PROVIDERS)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+        val permission = firewallPermission(info?.services.orEmpty()
+            .filter { it.name.contains("firewall", ignoreCase = true) }.map { it.permission })
         val protection = try {
-            val info = pm.getPermissionInfo(PERMISSION, 0)
-            when (info.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) {
+            val permissionInfo = pm.getPermissionInfo(permission, 0)
+            when (permissionInfo.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) {
                 PermissionInfo.PROTECTION_NORMAL -> "normal"
                 PermissionInfo.PROTECTION_DANGEROUS -> "dangerous"
                 PermissionInfo.PROTECTION_SIGNATURE -> "signature"
                 else -> "other"
             }
         } catch (_: PackageManager.NameNotFoundException) { null }
-        val info = try {
-            pm.getPackageInfo(PACKAGE, PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or
-                PackageManager.GET_PROVIDERS)
-        } catch (_: PackageManager.NameNotFoundException) {
-            return Capability(false, null, protection, granted(PERMISSION), emptyList(), null)
-        }
+        if (info == null) return Capability(false, null, protection, granted(permission), emptyList(), null,
+            permissionName = permission)
         val screens = info.activities.orEmpty().filter { activity ->
             accessible(activity.exported, activity.enabled, activity.applicationInfo.enabled,
                 activity.permission, ::granted) && screenPriority(activity.name) < 3
@@ -84,7 +94,7 @@ object AsusFirewallBackend {
             }
         }.filter { it.contains("firewall", true) || it.contains("network", true) ||
             it.contains("data", true) || it.contains("traffic", true) }.take(40)
-        return Capability(true, info.versionName, protection, granted(PERMISSION), screens, launcher, interfaces)
+        return Capability(true, info.versionName, protection, granted(permission), screens, launcher, interfaces, permission)
     }
 
     /** Recheck the component when opening, since an OEM update may have replaced it. */
@@ -96,6 +106,22 @@ object AsusFirewallBackend {
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         } catch (_: RuntimeException) { false }
+    }
+
+    /** Open the selected app's system network page where supported, with App info as fallback. */
+    fun openAppNetwork(context: Context, packageName: String): Boolean {
+        if (!packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) return false
+        val uri = android.net.Uri.fromParts("package", packageName, null)
+        val intents = listOf(
+            Intent("android.settings.APP_DATA_USAGE_SETTINGS").setData(uri),
+            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(uri)
+        )
+        return intents.any {
+            try {
+                context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: RuntimeException) { false }
+        }
     }
 
     data class NetworkObservation(val transports: Set<String>, val ipv4: Boolean, val ipv6: Boolean)
@@ -117,3 +143,4 @@ object AsusFirewallBackend {
         } catch (_: SecurityException) { NetworkObservation(emptySet(), false, false) }
     }
 }
+

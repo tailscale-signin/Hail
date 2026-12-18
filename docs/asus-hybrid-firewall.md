@@ -10,6 +10,10 @@ links to this screen for the current Android user.
   whether Hail holds it. Discover exported, enabled candidate firewall and
   data usage activities that Hail is permitted to start. The launcher is the
   fallback when no candidate is accessible.
+- Report the firewall permission declared by the installed service, including
+  `com.asus.permission.MANAGE_FIREWALL` on AI2501 firmware.
+- From the selected app's ASUS firewall screen, open Android's app network
+  settings where available, with App info as a fallback.
 - Open Mobile Manager for manual Wi-Fi and cellular configuration where the
   firmware exposes those controls. Candidate activity names are hints and
   their availability does not establish a writable API.
@@ -45,3 +49,4 @@ independent of Hail's UID chain. It must preserve external rules and reject
 unknown ownership. Shizuku shell UID 2000, root access, a permission name, or
 an exported activity alone cannot establish these properties. No proprietary
 Binder calls or arbitrary firewall chain writes are issued by this feature.
+

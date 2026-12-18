@@ -81,6 +81,13 @@ class HybridFirewallActivity : BaseActivity() {
         })
     }
 
+    private fun textButton(label: String, action: () -> Unit) {
+        content.addView(MaterialButton(this).apply {
+            text = label
+            setOnClickListener { action() }
+        })
+    }
+
     private fun render() {
         content.removeAllViews()
         val capability = AsusFirewallBackend.scan(this)
@@ -94,6 +101,7 @@ class HybridFirewallActivity : BaseActivity() {
             appendLine("Android API: ${Build.VERSION.SDK_INT}")
             appendLine("Mobile Manager installed: ${capability.installed}")
             appendLine("Mobile Manager version: ${capability.version ?: "unknown"}")
+            appendLine("Firewall permission: ${capability.permissionName}")
             appendLine("Firewall permission protection: ${capability.permissionProtection ?: "unknown"}")
             appendLine("Permission granted to Hail: ${capability.permissionGranted}")
             appendLine("Accessible candidate screens: ${capability.screens.size}")
@@ -108,6 +116,10 @@ class HybridFirewallActivity : BaseActivity() {
         }
         intent.getStringExtra(EXTRA_PACKAGE)?.let { packageName ->
             text(getString(R.string.hail_hybrid_selected_app, packageName))
+            textButton("Open selected app network settings") {
+                if (!AsusFirewallBackend.openAppNetwork(this, packageName))
+                    Toast.makeText(this, R.string.hail_hybrid_unavailable, Toast.LENGTH_LONG).show()
+            }
         }
         text(getString(R.string.hail_hybrid_help))
         button(R.string.hail_hybrid_open, capability.installed) {
@@ -147,3 +159,4 @@ class HybridFirewallActivity : BaseActivity() {
         }
     }
 }
+

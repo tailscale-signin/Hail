@@ -30,10 +30,22 @@ internal object AsusModeController {
             it.getString("fingerprint", null) == Build.FINGERPRINT && it.getString("version", null) == VERSION
         }
 
+    // The captured AI2501 firmware has known paired selectors. Automatic use is
+    // reversible and remains separate from physical profile verification.
+    fun automaticAllowed(context: Context): Boolean = RogPowerControls.nativeProfileAvailable &&
+        !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("disabled", false)
+
+    fun enableAutomatic(context: Context): String {
+        check(RogPowerControls.nativeProfileAvailable) { "Unsupported firmware or Shizuku" }
+        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("disabled").commit())
+        failedActivationGeneration = null
+        return "Automatic ASUS selector control enabled"
+    }
+
     private fun qualify(context: Context, enabled: Boolean) {
         val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        if (enabled) edit.putString("fingerprint", Build.FINGERPRINT).putString("version", VERSION)
-        else edit.clear()
+        if (enabled) edit.putString("fingerprint", Build.FINGERPRINT).putString("version", VERSION).remove("disabled")
+        else edit.remove("fingerprint").remove("version")
         check(edit.commit()) { "Could not save ASUS qualification" }
     }
 
@@ -49,12 +61,14 @@ internal object AsusModeController {
         return AsusSelectorPolicy.Selectors(values["global"]?.toIntOrNull(), values["system"]?.toIntOrNull(), values["game"]?.toIntOrNull())
     }
 
-    private suspend fun confirm(context: Context, mode: RogNativeMode) {
+    private suspend fun confirm(context: Context, mode: RogNativeMode, stillActive: () -> Boolean = { true }) {
         var last: AsusSelectorPolicy.Selectors? = null
         val confirmed = withTimeoutOrNull(12_000L) {
             var matches = 0
             while (matches < 2) {
+                check(stillActive()) { "Foreground policy ended" }
                 delay(750)
+                check(stillActive()) { "Foreground policy ended" }
                 val current = read()
                 if (current != last) AsusModeTrace.record(context, "Readback $current")
                 last = current
@@ -105,7 +119,7 @@ internal object AsusModeController {
     }
 
     /** Journal both values before the first write. Partial transitions can be recovered. */
-    private suspend fun transition(context: Context, from: RogNativeMode, to: RogNativeMode) {
+    private suspend fun transition(context: Context, from: RogNativeMode, to: RogNativeMode, stillActive: () -> Boolean = { true }) {
         check(from in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) &&
             to in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) && from != to)
         check(read().mode == from) { "ASUS mode changed before transition" }
@@ -118,7 +132,9 @@ internal object AsusModeController {
             PowerLease(it, from.id.toString(), to.id.toString(), Build.FINGERPRINT, uid, session.generation)
         })
         for (key in keys) {
+            check(stillActive()) { "Foreground policy ended" }
             val current = read()
+            check(stillActive()) { "Foreground policy ended" }
             check(current.permits(from.id, to.id)) { "ASUS mode changed; preserving external control" }
             check(ShizukuConnection.state.value.let { it.uid == uid && it.generation == session.generation })
             val value = if (key == GLOBAL) current.global else current.system
@@ -127,7 +143,7 @@ internal object AsusModeController {
                 write(key, to.id)
             }
         }
-        confirm(context, to)
+        confirm(context, to, stillActive)
         AsusModeTrace.record(context, "Selectors confirmed: ${to.label}")
     }
 
@@ -245,6 +261,7 @@ internal object AsusModeController {
 
     suspend fun disable(context: Context): String {
         qualify(context, false)
+        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("disabled", true).commit())
         AsusModeTrace.record(context, "Automatic ASUS profile disabled")
         val messages = mutableListOf<String>()
         restore(context, messages, force = true)
@@ -253,7 +270,38 @@ internal object AsusModeController {
 
     data class Decision(val messages: List<String>, val xOverride: Boolean = false)
 
-    suspend fun reconcile(context: Context, active: Boolean, acquire: Boolean, generation: Long): Decision {
+    /** Android Battery Saver may itself change the ASUS selectors. */
+    suspend fun beforeAndroidSaver(context: Context): Long? {
+        if (!automaticAllowed(context) || PowerOwnershipJournal(context).read().any { it.key in keys }) return null
+        return try {
+            if (read().mode == RogNativeMode.DYNAMIC) ShizukuConnection.state.value.generation else null
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
+
+    /** Record only a confirmed paired change immediately following our Android request. */
+    suspend fun afterAndroidSaver(context: Context, session: Long?) {
+        if (session == null || !automaticAllowed(context) || ShizukuConnection.state.value.generation != session) return
+        if (read().mode != RogNativeMode.ULTRA_DURABLE) return
+        val uid = ShizukuConnection.state.value.uid ?: return
+        val journal = PowerOwnershipJournal(context)
+        if (journal.read().any { it.key in keys }) return
+        journal.save(journal.read() + keys.map {
+            PowerLease(it, "9", "11", Build.FINGERPRINT, uid, session)
+        })
+        AsusModeTrace.record(context, "Recorded ASUS selectors changed by Android Battery Saver")
+    }
+
+    /** Read-only preflight so manually selected X Mode retains priority. */
+    suspend fun yieldToXMode(): Boolean {
+        if (!RogPowerControls.nativeProfileAvailable) return false
+        return try { read().xModePossible }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { true }
+    }
+
+    suspend fun reconcile(context: Context, active: Boolean, acquire: Boolean, generation: Long,
+                          stillActive: () -> Boolean = { true }): Decision {
         val messages = mutableListOf<String>()
         val journal = PowerOwnershipJournal(context)
         // Upgrade a single-selector lease created by the previous adapter.
@@ -284,16 +332,17 @@ internal object AsusModeController {
                 restore(context, messages)
                 if (journal.read().any { it.key in keys }) return Decision(messages)
             }
-            if (!qualified(context)) return Decision(messages + "ASUS paired selector test required")
+            if (!automaticAllowed(context)) return Decision(messages + "Automatic ASUS selector control disabled")
             val mode = read().mode
             if (AsusSelectorPolicy.shouldAcquire(active, mode, failedActivationGeneration == generation)) {
                 try {
-                    transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE)
+                    check(stillActive()) { "Foreground policy ended" }
+                    transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, stillActive)
                     messages += "ASUS Ultra Durable selectors confirmed"
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {
-                    failedActivationGeneration = generation
-                    messages += "ASUS transition failed: ${error.message}"
+                    if (stillActive()) failedActivationGeneration = generation
+                    messages += "ASUS transition stopped: ${error.message}"
                     AsusModeTrace.record(context, messages.last())
                     restore(context, messages)
                 }
@@ -312,4 +361,5 @@ internal object AsusModeController {
         return Decision(messages)
     }
 }
+
 
