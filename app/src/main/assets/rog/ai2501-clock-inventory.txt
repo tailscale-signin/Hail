@@ -1,0 +1,29 @@
+Firmware: asus/WWAI2501/ASUSAI2501:16/BQ2A.250525.001/36.0810.1810.96:user/release-keys
+Privilege: 2000
+CPU policy0 (kHz)
+affected_cpus=0 1 2 3 4 5
+cpuinfo_min_freq=384000
+cpuinfo_max_freq=3532800
+scaling_cur_freq=2400000
+scaling_min_freq=556800
+scaling_max_freq=2400000
+scaling_available_frequencies=384000 556800 748800 960000 1152000 1363200 1555200 1785600 1996800 2227200 2400000 2745600 2918400 3072000 3321600 3532800
+scaling_available_governors=walt conservative powersave performance schedutil
+scaling_governor=walt
+max-frequency file: restricted or absent
+
+CPU policy6 (kHz)
+affected_cpus=6 7
+cpuinfo_min_freq=1017600
+cpuinfo_max_freq=4320000
+scaling_cur_freq=1017600
+scaling_min_freq=1017600
+scaling_max_freq=2841600
+scaling_available_frequencies=1017600 1209600 1401600 1689600 1958400 2246400 2438400 2649600 2841600 3072000 3283200 3513600 3801600 4089600 4204800 4320000
+scaling_available_governors=walt conservative powersave performance schedutil
+scaling_governor=walt
+max-frequency file: restricted or absent
+
+GPU (Hz)
+max-frequency file: restricted or absent
+Inventory only. No frequency, voltage, thermal or governor writes performed.
