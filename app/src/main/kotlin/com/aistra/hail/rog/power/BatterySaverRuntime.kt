@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.aistra.hail.R
 import com.aistra.hail.firewall.privacy.ForegroundPrivacyEvents
+import com.aistra.hail.firewall.firewall.ForegroundTaskProbe
 import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.rog.RogDevice
 import com.aistra.hail.rog.RogPowerControls
@@ -33,6 +34,7 @@ internal object BatterySaverRuntime {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val focusWake = Channel<Unit>(Channel.CONFLATED)
     private data class Task(val key: String?)
     private val tasks = Channel<Task>(Channel.CONFLATED)
     private val mutable = MutableStateFlow(Snapshot())
@@ -55,7 +57,10 @@ internal object BatterySaverRuntime {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> tasks.trySend(Task(null))
-                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> wake.trySend(Unit)
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        wake.trySend(Unit)
+                        focusWake.trySend(Unit)
+                    }
                 }
             }
         }
@@ -67,25 +72,35 @@ internal object BatterySaverRuntime {
         scope.launch {
             for (task in tasks) {
                 lock.withLock {
-                    val interactive = app.getSystemService(PowerManager::class.java)?.isInteractive == true
-                    val pkg = task.key?.takeIf { interactive }?.takeUnless { AppKey.isSecondary(it) }?.let(AppKey::packageOf)
-                        ?.takeIf { it.isNotEmpty() && RogPowerControls.packageName(it) }
-                    if (pkg != foreground) {
-                        val store = BatterySaverStore(app)
-                        val now = System.currentTimeMillis()
-                        store.save(store.apps().map {
-                            if (it.exemptUntil > 0 && (it.pkg == foreground || it.pkg == pkg))
-                                it.copy(exemptUntil = BatteryExemptionPolicy.deadline(now)) else it
-                        })
-                        foreground = pkg
-                        generation++
-                    }
-                    safelyReconcile(app)
+                    onTask(app, task.key)
                 }
             }
         }
         scope.launch {
-            ShizukuConnection.state.collect { wake.trySend(Unit) }
+            while (isActive) {
+                // A task callback can be missed after startup, process recreation or a
+                // subscription failure. Independently confirm focus while apps are managed.
+                val epoch = lock.withLock { generation }
+                val watch = runCatching { BatterySaverStore(app).apps().any { it.enabled } }.getOrDefault(false)
+                val interactive = app.getSystemService(PowerManager::class.java)?.isInteractive == true
+                if (!watch || !interactive || !RogPowerControls.available) {
+                    if (watch && !RogPowerControls.available) lock.withLock { onTask(app, null) }
+                    focusWake.receive()
+                    continue
+                }
+                val key = ForegroundTaskProbe.queryShizuku(app)
+                lock.withLock {
+                    // Do not let a slow probe overwrite a newer task event.
+                    if (generation == epoch) onTask(app, key)
+                }
+                delay(5_000)
+            }
+        }
+        scope.launch {
+            ShizukuConnection.state.collect {
+                wake.trySend(Unit)
+                focusWake.trySend(Unit)
+            }
         }
         scope.launch {
             while (isActive) {
@@ -97,6 +112,26 @@ internal object BatterySaverRuntime {
             }
         }
     }
+
+    /** Called under lock. Missing focus releases foreground-owned settings. */
+    private suspend fun onTask(context: Context, key: String?) {
+        val interactive = context.getSystemService(PowerManager::class.java)?.isInteractive == true
+        val pkg = key?.takeIf { interactive }?.takeUnless { AppKey.isSecondary(it) }?.let(AppKey::packageOf)
+            ?.takeIf { it.isNotEmpty() && RogPowerControls.packageName(it) }
+        if (pkg != foreground) {
+            val store = BatterySaverStore(context)
+            val now = System.currentTimeMillis()
+            store.save(store.apps().map {
+                if (it.exemptUntil > 0 && (it.pkg == foreground || it.pkg == pkg))
+                    it.copy(exemptUntil = BatteryExemptionPolicy.deadline(now)) else it
+            })
+            foreground = pkg
+            generation++
+            safelyReconcile(context)
+        }
+    }
+
+    fun refresh() { wake.trySend(Unit) }
 
     /** Invoked by durable work after a process restart or delayed exemption expiry. */
     suspend fun recover(context: Context) = withContext(Dispatchers.IO) {
@@ -160,6 +195,7 @@ internal object BatterySaverRuntime {
             } else if (!enabled && old >= 0) apps[old] = apps[old].copy(enabled = false, exemptUntil = 0)
             store.save(apps)
             generation++
+            focusWake.trySend(Unit)
             reconcile(context.applicationContext)
         }
     }

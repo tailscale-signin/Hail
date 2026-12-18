@@ -31,17 +31,31 @@ Select an eligible third-party app from its Home long-press battery menu.
 The ASUS console also provides a global switch and Extreme or Adaptive display
 settings. Selected apps retain their Android background restriction. While a
 selected app is focused, Hail requests Android Battery Saver and supported
-refresh-rate settings. Global mode requests them independently of focus.
+refresh-rate settings. After the supervised selector test below, Hail also
+requests ASUS Ultra Durable from Dynamic. Leaving the app restores Dynamic.
+Global mode requests saving independently of focus.
 An app notification can pause Hail's requests for that app. Reopening it
 extends the exemption, and leaving it starts the 30-minute inactivity period.
-Notification permission and the existing firewall task observer are required
-for the notification and foreground automation respectively.
+Notification permission is required for the notification.
+
+The ASUS test is available on the captured AI2501 firmware with authorized
+owner-user Shizuku. Select Dynamic in ASUS settings, then run **Test automatic
+ASUS Ultra Durable** in the ASUS ROG panel. The test requests Ultra Durable
+through the global selector, checks all three reported mode indicators and
+restores Dynamic. Automation is enabled only after consistent readback in both
+directions. Hardware power behavior still needs verification on the phone.
+X Mode and unknown profiles are preserved.
+
+Foreground callbacks are supplemented by a bounded Shizuku focus check every
+five seconds while managed apps are enabled and the screen is interactive.
+Missing focus evidence releases foreground-owned settings. The check operates
+independently of the firewall working mode. Shizuku reconnection or recovery
+work can restore journaled settings after an interruption.
 
 The display request uses rates advertised for the current display resolution.
 Android may override the requested settings. These settings do not measure
-LTPO panel rate or application rendering FPS. ASUS Ultra Durable is observed
-and can be selected in native settings. No qualified programmatic actuator
-for that profile is known for the target firmware.
+LTPO panel rate or application rendering FPS. ASUS selector readback alone
+does not establish actual hardware power limits.
 
 The system settings journal records the original values before mutation.
 Restoration compares the current value with the requested value and preserves

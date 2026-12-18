@@ -15,6 +15,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.aistra.hail.utils.ShizukuConnection
 import com.aistra.hail.rog.power.BatterySaverRuntime
 import com.aistra.hail.rog.power.DisplaySaving
+import com.aistra.hail.rog.power.UnifiedPowerEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -31,6 +32,10 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     var tileEvidence by remember(connection.generation, connection.uid) { mutableStateOf("") }
     var nativeState by remember(connection.generation, connection.uid) { mutableStateOf<RogPowerControls.NativeModeState?>(null) }
     var observedSaver by remember(powerSaver) { mutableStateOf(powerSaver) }
+    var confirmQualification by remember { mutableStateOf(false) }
+    var nativeQualified by remember(connection.generation, connection.uid) {
+        mutableStateOf(UnifiedPowerEngine.nativeQualified(context))
+    }
     fun task(block: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -86,7 +91,39 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }
         }) { Text("App battery notification settings") }
     }
-    Text("ASUS Ultra Durable requires a qualified native actuator. Current firmware supports observation and native settings navigation.")
+    Text(if (nativeQualified) "Automatic ASUS Ultra Durable enabled for this firmware."
+        else "Automatic ASUS Ultra Durable requires a reversible selector test on the supported firmware.")
+    if (RogPowerControls.nativeProfileAvailable) {
+        if (nativeQualified) {
+            OutlinedButton(enabled = !busy, onClick = { task {
+                try { result = UnifiedPowerEngine.disableNative(context) }
+                finally {
+                    nativeQualified = UnifiedPowerEngine.nativeQualified(context)
+                    BatterySaverRuntime.refresh()
+                }
+            } }) { Text("Disable automatic ASUS profile") }
+        } else {
+            OutlinedButton(enabled = !busy, onClick = { confirmQualification = true }) {
+                Text("Test automatic ASUS Ultra Durable")
+            }
+        }
+    }
+    if (confirmQualification) {
+        AlertDialog(onDismissRequest = { confirmQualification = false },
+            title = { Text("Test ASUS selector?") },
+            text = { Text("Select Dynamic in ASUS settings first. This test briefly requests Ultra Durable through the ASUS setting, checks the reported mode indicators and restores Dynamic. Hardware behavior still needs device verification.") },
+            confirmButton = { TextButton(onClick = {
+                confirmQualification = false
+                task {
+                    try { result = UnifiedPowerEngine.qualifyNative(context) }
+                    finally {
+                        nativeQualified = UnifiedPowerEngine.nativeQualified(context)
+                        BatterySaverRuntime.refresh()
+                    }
+                }
+            }) { Text("Run test") } },
+            dismissButton = { TextButton(onClick = { confirmQualification = false }) { Text("Cancel") } })
+    }
     HorizontalDivider()
     Text("Power & performance modes", style = MaterialTheme.typography.titleLarge)
     listOf(RogNativeMode.ULTRA_DURABLE, RogNativeMode.DYNAMIC, RogNativeMode.X_MODE).forEach { mode ->

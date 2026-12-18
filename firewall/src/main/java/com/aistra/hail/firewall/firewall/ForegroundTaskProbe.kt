@@ -38,25 +38,33 @@ object ForegroundTaskProbe {
 
     suspend fun query(context: Context): String? = (observe(context) as? Observation.Focused)?.key
 
+    private suspend fun shizukuTask(context: Context): String? = when (val sample = shizukuProbe.sample {
+        if (!Shizuku.pingBinder()) null else {
+            val helper = ShizukuUserServiceManager.obtain(context)
+            val binding = helper?.let { ShizukuUserServiceManager.bindingEpoch(it) }
+            val reply = helper?.foregroundTask
+            reply.takeIf { helper != null && FirewallObservationFence.sameEpoch(binding,
+                ShizukuUserServiceManager.bindingEpoch(helper)) }
+        }
+    }) {
+        is DiagnosticSample.Value -> sample.value
+        DiagnosticSample.Busy, DiagnosticSample.TimedOut -> null
+    }
+
+    /** Power management can use an authorized Shizuku session independently of firewall mode. */
+    suspend fun queryShizuku(context: Context): String? = withContext(Dispatchers.IO) {
+        try { (classify(shizukuTask(context.applicationContext)) as? Observation.Focused)?.key }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
+
     internal suspend fun observe(context: Context): Observation = withContext(Dispatchers.IO) {
         if (!isAvailable && SystemClock.elapsedRealtime() < retryAt) return@withContext Observation.Unavailable
         val prefs = context.getSharedPreferences(MainActivity.PREF_NAME, Context.MODE_PRIVATE)
         val backend = WorkingMode.fromName(prefs.getString(MainActivity.KEY_WORKING_MODE, null))
         val raw = try {
             when (backend) {
-                WorkingMode.SHIZUKU -> when (val sample = shizukuProbe.sample {
-                    if (!Shizuku.pingBinder()) null else {
-                        val helper = ShizukuUserServiceManager.obtain(context)
-                        val binding = helper?.let { ShizukuUserServiceManager.bindingEpoch(it) }
-                        val reply = helper?.foregroundTask
-                        // A late reply from a retired or republished helper is not current evidence.
-                        reply.takeIf { helper != null && FirewallObservationFence.sameEpoch(binding,
-                            ShizukuUserServiceManager.bindingEpoch(helper)) }
-                    }
-                }) {
-                    is DiagnosticSample.Value -> sample.value
-                    DiagnosticSample.Busy, DiagnosticSample.TimedOut -> null
-                }
+                WorkingMode.SHIZUKU -> shizukuTask(context)
                 WorkingMode.LADB -> PersistentDaemonManager(context).executeCommand(COMMAND)
                 WorkingMode.ROOT -> RootUidFirewallSession.execute(
                     PerUidFirewall.extractHelperDex(context).absolutePath,
