@@ -47,11 +47,53 @@ internal object AsusModeController {
         return AsusSelectorPolicy.Selectors(values["global"]?.toIntOrNull(), values["system"]?.toIntOrNull(), values["game"]?.toIntOrNull())
     }
 
-    private suspend fun confirm(mode: RogNativeMode) {
-        repeat(2) {
-            delay(750)
-            check(read().mode == mode) { "ASUS did not confirm ${mode.label} across both selectors" }
-        }
+    private suspend fun confirm(context: Context, mode: RogNativeMode) {
+        var last: AsusSelectorPolicy.Selectors? = null
+        val confirmed = withTimeoutOrNull(12_000L) {
+            var matches = 0
+            while (matches < 2) {
+                delay(750)
+                val current = read()
+                if (current != last) AsusModeTrace.record(context, "Readback $current")
+                last = current
+                check(!current.xModePossible) { "X Mode or unknown game state takes priority: $current" }
+                matches = if (current.mode == mode) matches + 1 else 0
+            }
+            true
+        } == true
+        check(confirmed) { "ASUS did not confirm ${mode.label}; last readback: $last" }
+    }
+
+    suspend fun diagnosticReport(context: Context): String {
+        val session = ShizukuConnection.state.value
+        val live = try { read().toString() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { "Unavailable: ${error.message}" }
+        val services = try {
+            RogPowerControls.command("/system/bin/sh", "-c", """
+                /system/bin/service list 2>/dev/null |
+                    grep -Ei 'asus|rog|gamecenter|power.?mode|performance' | head -n 60
+                /system/bin/cmd -l 2>/dev/null |
+                    grep -Ei 'asus|rog|gamecenter|power.?mode|performance' | head -n 60
+                true
+            """.trimIndent()).take(5000).ifBlank { "No matching services visible" }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { "Unavailable: ${error.message}" }
+        val runtime = BatterySaverRuntime.state.value
+        return listOf(
+            "Hail ASUS mode diagnostics",
+            "Firmware: ${Build.FINGERPRINT}",
+            "Shizuku ready=${session.ready} uid=${session.uid} generation=${session.generation}",
+            "Firmware supported=${RogPowerControls.nativeProfileAvailable} qualified=${qualified(context)}",
+            "Live selectors: $live",
+            "Visible ASUS mode-related services:\n$services",
+            "Exported mode activities: ${runCatching { RogPowerControls.nativeModeScreens(context).joinToString { it.component.flattenToShortString() }.ifBlank { "none found" } }.getOrElse { "Unavailable: ${it.message}" }}",
+            "Managed apps: ${runtime.apps.count { it.enabled }}; selected foreground=${runtime.apps.any { it.enabled && it.pkg == runtime.foreground }}",
+            "Global saving=${runtime.global}; pending settings=${runtime.pending}",
+            "Runtime: ${runtime.message}",
+            "Recent Hail events (Unix milliseconds):",
+            AsusModeTrace.read(context)
+        ).joinToString("\n")
     }
 
     private suspend fun write(key: String, id: Int) {
@@ -65,6 +107,7 @@ internal object AsusModeController {
         check(from in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) &&
             to in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) && from != to)
         check(read().mode == from) { "ASUS mode changed before transition" }
+        AsusModeTrace.record(context, "Request ${from.label} -> ${to.label}")
         val session = ShizukuConnection.state.value
         val uid = requireNotNull(session.uid)
         val journal = PowerOwnershipJournal(context)
@@ -77,9 +120,13 @@ internal object AsusModeController {
             check(current.permits(from.id, to.id)) { "ASUS mode changed; preserving external control" }
             check(ShizukuConnection.state.value.let { it.uid == uid && it.generation == session.generation })
             val value = if (key == GLOBAL) current.global else current.system
-            if (value != to.id) write(key, to.id)
+            if (value != to.id) {
+                AsusModeTrace.record(context, "Write $key=${to.id}; before=$current")
+                write(key, to.id)
+            }
         }
-        confirm(to)
+        confirm(context, to)
+        AsusModeTrace.record(context, "Selectors confirmed: ${to.label}")
     }
 
     /**
@@ -102,6 +149,7 @@ internal object AsusModeController {
             if (current.xModePossible) {
                 if (current.mode == RogNativeMode.X_MODE) {
                     journal.save(journal.read().filterNot { it.key in keys })
+                    AsusModeTrace.record(context, "Manual X Mode preserved")
                     messages += "Manual X Mode preserved"
                 } else messages += "ASUS recovery waiting for stable mode"
                 return
@@ -112,18 +160,25 @@ internal object AsusModeController {
             for (key in keys) {
                 val now = read()
                 check(now.permits(original, requested)) { "ASUS mode changed during restoration" }
-                if ((if (key == GLOBAL) now.global else now.system) != original)
+                if ((if (key == GLOBAL) now.global else now.system) != original) {
+                    AsusModeTrace.record(context, "Restore $key=$original; before=$now")
                     write(key, requireNotNull(original))
+                }
             }
             val mode = requireNotNull(RogNativeMode.entries.firstOrNull { it.id == original })
-            confirm(mode)
+            confirm(context, mode)
             journal.save(journal.read().filterNot { it.key in keys })
+            AsusModeTrace.record(context, "Restored ${mode.label}")
             messages += "ASUS restored to ${mode.label}"
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { messages += "ASUS restoration pending: ${error.message}" }
+        catch (error: Exception) {
+            messages += "ASUS restoration pending: ${error.message}"
+            AsusModeTrace.record(context, messages.last())
+        }
     }
 
     suspend fun test(context: Context, verifyNative: suspend () -> Boolean): String {
+        AsusModeTrace.record(context, "Native selector test requested")
         check(RogPowerControls.nativeProfileAvailable) { "Unsupported firmware or Shizuku session" }
         check(PowerOwnershipJournal(context).read().none { it.key in keys }) {
             "Resolve pending ASUS restoration before testing"
@@ -136,7 +191,10 @@ internal object AsusModeController {
             transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE)
             val verified = withTimeoutOrNull(60_000L) { verifyNative() } == true
             check(verified) { "Native profile verification was not confirmed" }
-            confirm(RogNativeMode.ULTRA_DURABLE)
+            confirm(context, RogNativeMode.ULTRA_DURABLE)
+        } catch (error: Exception) {
+            AsusModeTrace.record(context, "Native selector test failed: ${error.message}")
+            throw error
         } finally {
             withContext(NonCancellable) {
                 val messages = mutableListOf<String>()
@@ -146,8 +204,9 @@ internal object AsusModeController {
                 }
             }
         }
-        confirm(RogNativeMode.DYNAMIC)
+        confirm(context, RogNativeMode.DYNAMIC)
         qualify(context, true)
+        AsusModeTrace.record(context, "Native selector test verified")
         return "ASUS selectors restored to Dynamic. Native profile confirmed by you."
     }
 
@@ -199,6 +258,7 @@ internal object AsusModeController {
                 catch (error: Exception) {
                     qualify(context, false)
                     messages += "ASUS transition failed: ${error.message}"
+                    AsusModeTrace.record(context, messages.last())
                     restore(context, messages)
                 }
             } else if (!active && mode == RogNativeMode.ULTRA_DURABLE) {
@@ -211,6 +271,7 @@ internal object AsusModeController {
                 catch (error: Exception) {
                     qualify(context, false)
                     messages += "ASUS baseline transition failed: ${error.message}"
+                    AsusModeTrace.record(context, messages.last())
                     restore(context, messages)
                 }
             } else if (mode == null) messages += "ASUS selectors disagree; no mode change requested"
@@ -222,3 +283,4 @@ internal object AsusModeController {
         return Decision(messages)
     }
 }
+

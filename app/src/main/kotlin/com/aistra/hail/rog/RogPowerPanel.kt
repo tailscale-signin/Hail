@@ -14,6 +14,8 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.aistra.hail.utils.ShizukuConnection
 import com.aistra.hail.rog.power.BatterySaverRuntime
+import com.aistra.hail.rog.power.AsusModeController
+import com.aistra.hail.rog.power.AsusModeTrace
 import com.aistra.hail.rog.power.DisplaySaving
 import com.aistra.hail.rog.power.UnifiedPowerEngine
 import kotlinx.coroutines.CancellationException
@@ -87,6 +89,12 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     }
     Text("Adaptive uses supported display modes. The panel and app rendering rates may differ.", style = MaterialTheme.typography.bodySmall)
     Text(unified.message, style = MaterialTheme.typography.bodySmall)
+    OutlinedButton(enabled = !busy, onClick = { task {
+        val report = AsusModeController.diagnosticReport(context)
+        context.getSystemService(android.content.ClipboardManager::class.java)
+            ?.setPrimaryClip(android.content.ClipData.newPlainText("Hail ASUS mode diagnostics", report))
+        result = "ASUS automation diagnostics copied"
+    } }) { Text("Copy ASUS automation diagnostics") }
     if (android.os.Build.VERSION.SDK_INT >= 33) {
         OutlinedButton(onClick = {
             runCatching { context.startActivity(android.content.Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -125,7 +133,10 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
                             finally { nativeVerification = null }
                         }
                     }
-                    finally {
+                    catch (error: Exception) {
+                        AsusModeTrace.record(context, "Qualification failed: ${error.message}")
+                        throw error
+                    } finally {
                         nativeQualified = UnifiedPowerEngine.nativeQualified(context)
                         BatterySaverRuntime.refresh()
                     }

@@ -135,6 +135,9 @@ internal object BatterySaverRuntime {
             ?.takeIf { it.isNotEmpty() && RogPowerControls.packageName(it) }
         if (pkg != foreground) {
             val store = BatterySaverStore(context)
+            val managed = store.apps().filter { it.enabled }.map { it.pkg }.toSet()
+            foreground?.takeIf { it in managed }?.let { AsusModeTrace.record(context, "Left managed app $it") }
+            pkg?.takeIf { it in managed }?.let { AsusModeTrace.record(context, "Entered managed app $it") }
             val now = System.currentTimeMillis()
             store.save(store.apps().map {
                 if (it.exemptUntil > 0 && (it.pkg == foreground || it.pkg == pkg))
