@@ -26,6 +26,8 @@ internal object UnifiedPowerEngine {
     suspend fun qualifyNative(context: Context, verifyNative: suspend () -> Boolean): String =
         lock.withLock { AsusModeController.test(context, verifyNative) }
 
+    suspend fun restorePriorNative(context: Context): String = lock.withLock { AsusModeController.restorePrior(context) }
+
     suspend fun disableNative(context: Context): String = lock.withLock { AsusModeController.disable(context) }
 
     private val suppressed = mutableMapOf<String, Long>()
@@ -107,7 +109,7 @@ internal object UnifiedPowerEngine {
     suspend fun reconcile(context: Context, active: Boolean, screenOn: Boolean, display: DisplaySaving,
                           acquire: Boolean, generation: Long): Result = lock.withLock {
         val journal = PowerOwnershipJournal(context)
-        val native = AsusModeController.reconcile(context, active, acquire)
+        val native = AsusModeController.reconcile(context, active, acquire, generation)
         val messages = native.messages.toMutableList()
         if (!active || !acquire || native.xOverride) {
             release(context, journal, messages)

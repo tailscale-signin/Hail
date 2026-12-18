@@ -28,4 +28,21 @@ class AsusSelectorPolicyTest {
         }
         assertEquals(RogNativeMode.X_MODE, AsusSelectorPolicy.Selectors(5, 5, 1).mode)
     }
+
+    @Test fun onlyFocusedUnblockedDynamicMayAcquire() {
+        assertTrue(AsusSelectorPolicy.shouldAcquire(true, RogNativeMode.DYNAMIC, false))
+        assertFalse(AsusSelectorPolicy.shouldAcquire(false, RogNativeMode.ULTRA_DURABLE, false))
+        assertFalse(AsusSelectorPolicy.shouldAcquire(true, RogNativeMode.X_MODE, false))
+        assertFalse(AsusSelectorPolicy.shouldAcquire(true, RogNativeMode.DYNAMIC, true))
+        assertFalse(AsusSelectorPolicy.shouldAcquire(true, null, false))
+    }
+
+    @Test fun onlyMatchingPairedLeasesAreOwned() {
+        val keys = setOf("global", "system")
+        val leases = keys.map { PowerLease(it, "9", "11", "firmware", 2000, 1) }
+        assertTrue(AsusSelectorPolicy.ownsUltra(leases, keys, "firmware", 2000))
+        assertFalse(AsusSelectorPolicy.ownsUltra(leases, keys, "other", 2000))
+        assertFalse(AsusSelectorPolicy.ownsUltra(leases, keys, "firmware", null))
+        assertFalse(AsusSelectorPolicy.ownsUltra(leases.take(1), keys, "firmware", 2000))
+    }
 }

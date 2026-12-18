@@ -113,6 +113,16 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
                 }
             } }) { Text("Disable automatic ASUS profile") }
         } else {
+            if (AsusModeController.canRestorePrior(context)) {
+                Text("A previous native test passed before an external baseline change failed. Select Dynamic in ASUS settings to restore that approval.")
+                OutlinedButton(enabled = !busy, onClick = { task {
+                    try { result = UnifiedPowerEngine.restorePriorNative(context) }
+                    finally {
+                        nativeQualified = UnifiedPowerEngine.nativeQualified(context)
+                        BatterySaverRuntime.refresh()
+                    }
+                } }) { Text("Restore previous ASUS verification") }
+            }
             OutlinedButton(enabled = !busy, onClick = { confirmQualification = true }) {
                 Text("Test automatic ASUS Ultra Durable")
             }
