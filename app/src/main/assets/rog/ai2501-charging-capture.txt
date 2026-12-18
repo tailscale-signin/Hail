@@ -1,0 +1,99 @@
+Hail charging
+Model: ASUSAI2501C
+Firmware: asus/WWAI2501/ASUSAI2501:16/BQ2A.250525.001/36.0810.1810.96:user/release-keys
+Backend: null
+Shizuku: READY/2000
+Battery: BatteryReading(percent=65, wired=true, temperature=39.7, currentMa=0, status=2)
+Policy: ChargingConfig(enabled=false, range=ChargingRange(lower=40, upper=60), mode=RANGE, boost=false, boot=true, startWithinRange=false)
+Pending: false
+State: Not running
+Profile: AI2501 Android 16 / 36.0810.1810.96 (unverified)
+Qualified for current identity: false
+Capture evidence: Native source: System Battery Charging Mode
+OFF: ASUS sysfs: listed but inaccessible; raw=unknown; writable=false
+system pass_through: binary candidate; write permission not yet proven; raw=1
+global asus_sys_charging_mode: raw=0 (mode selector; electrical behavior unverified)
+Read-only mode attributes: 5; battery: BatteryReading(percent=65, wired=true, temperature=39.7, currentMa=1598, status=2); elapsedMs=99297841
+ON: ASUS sysfs: listed but inaccessible; raw=unknown; writable=false
+system pass_through: binary candidate; write permission not yet proven; raw=1
+global asus_sys_charging_mode: raw=1 (mode selector; electrical behavior unverified)
+Read-only mode attributes: 5; battery: BatteryReading(percent=65, wired=true, temperature=40.3, currentMa=0, status=2); elapsedMs=99308179
+Last operation: Native bypass captured; turn it OFF, then capture restored state
+Mode test: Not tested
+Delayed capture: 
+Hardware inventory:
+AI2501 Android 16 / 36.0810.1810.96 (unverified)
+Privilege UID: 2000
+ASUS sysfs: listed but inaccessible; raw=unknown; writable=false
+system pass_through: binary candidate; write permission not yet proven; raw=1
+global asus_sys_charging_mode: raw=0 (mode selector; electrical behavior unverified)
+Shell identity: uid=2000(shell) gid=2000(shell) groups=2000(shell),1004(input),1007(log),1011(adb),1015(sdcard_rw),1028(sdcard_r),1078(ext_data_rw),1079(ext_obb_rw),3001(net_bt_admin),3002(net_bt),3003(inet),3006(net_bw_stats),3009(readproc),3011(uhid),3012(readtracefs) context=u:r:shell:s0
+
+Charging-related sysfs names:
+/sys/class/asuslib
+LPD_SBU1_Rext
+LPD_SBU2_Rext
+bypass_stop_charging
+charger_limit_cap
+charger_limit_en
+charger_limit_mode
+charging_suspend_en
+cos_charger_limit
+get_ChgPD_FW_Ver
+get_charging_source_type
+get_usb_type
+once_usb_thermal_btm
+once_usb_thermal_side
+set_LPD_en
+set_hawaii_LPD_mux_en
+smartchg_stop_charging
+usbin_suspend_en
+wlc_nu1628_force_update
+wlc_nu1628_fw_update
+/sys/class/power_supply
+battery
+usb
+/sys/class/typec
+/sys/class/power_supply/battery
+/sys/class/power_supply/ucsi-source-psy-soc:qcom,pmic_glink:qcom,ucsi1
+/sys/class/power_supply/usb
+/sys/class/power_supply/wireless
+
+Power supply telemetry (read-only):
+
+Charging-related Binder services (inventory only):
+1	RepublicOfGamersService: [com.asus.ims.rogproxy.IRogProxy]
+39	android.hardware.health.IHealth/default: []
+47	android.hardware.power.IPower/default: []
+101	asus_freezer: [android.os.IAsusFreezerService]
+102	asus_game_mode: [android.game.IAsusGameModeService]
+111	battery: []
+112	batteryproperties: [android.os.IBatteryPropertiesRegistrar]
+113	batterystats: [com.android.internal.app.IBatteryStats]
+169	healthconnect: [android.health.connect.aidl.IHealthConnectService]
+248	power: [android.os.IPowerManager]
+249	powerstats: [android.os.IPowerStatsService]
+319	vendor.asus.ditdisplay.IDITDisplayInterface/default: []
+320	vendor.asus.hardware.asuskey.IAsuskey/default: []
+321	vendor.asus.hardware.auralight2.IAuralight2/default: []
+322	vendor.asus.hardware.miniled.IMiniled/default: []
+323	vendor.asus.hardware.vibratorctl.IVibratorctl/default: []
+324	vendor.asus.network.rttutil.INetworkRttUtil/default: []
+325	vendor.asus.network.sla.ISlaService/default: []
+328	vendor.ims.asusgeneralaidl.IAsusGeneralAIDLE/default: []
+367	vendor.qti.hardware.power.powermodule.IPowerModule/default: []
+416	vendor.qti.syshealthmon.ISysHealthMon/default: []
+428	wifi_extended_service: [asus.net.wifi.IWifiExtendedManager]
+
+Vendor HAL names (inventory only):
+
+Game Genie package candidates:
+package:com.asus.gamewidget
+package:com.asus.gamecenter
+package:com.asus.gamecenter.service
+package:com.asus.ims.rogafkservice
+package:com.asus.gamewidget.service
+package:com.asus.livewallpaper.rog9.moip
+package:com.asus.game.detector
+package:com.asus.ims.rogproxy
+Inventory only; absent entries can also mean access denied. No hardware power path is proven.
