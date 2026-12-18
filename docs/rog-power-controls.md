@@ -24,3 +24,48 @@ References: https://rog.asus.com/support/faq/1037140/ ; https://rog-forum.asus.c
 
 ## AI2501 observed system profiles
 Device capture on exact WW 36.0810.1810.96: global asus_sys_mode / system asus_power_saver_mode / global asus_gamemode = 9/9/0 (Dynamic), 5/5/1 (X Mode), 11/11/0 (Ultra Durable). All three agree before recognizing a profile. Global asus_sys_charging_mode stayed 0 in these captures; it is separate and is not written by the power panel. The configured custom tile was com.asus.gamecenter/.tile.XModeTileService. The experimental user-initiated X Mode request invokes the native tile once via Android statusbar, checks session and mode readback, and reports uncertain transitions without automatic replay. It does not write any of the observed settings. The native tile was not present in the queried service list, so actual acceptance remains to be tested. X Mode off restores whichever profile ASUS chooses. Dynamic and Ultra Durable direct selection remain native-settings-only; the observed values do not prove a safe writable API. Verify mode labels, charging state, and thermal/performance behavior on the handset.
+
+## Unified Battery Saver
+
+Select an eligible third-party app from its Home long-press battery menu.
+The ASUS console also provides a global switch and Extreme or Adaptive display
+settings. Selected apps retain their Android background restriction. While a
+selected app is focused, Hail requests Android Battery Saver and supported
+refresh-rate settings. Global mode requests them independently of focus.
+An app notification can pause Hail's requests for that app. Reopening it
+extends the exemption, and leaving it starts the 30-minute inactivity period.
+Notification permission and the existing firewall task observer are required
+for the notification and foreground automation respectively.
+
+The display request uses rates advertised for the current display resolution.
+Android may override the requested settings. These settings do not measure
+LTPO panel rate or application rendering FPS. ASUS Ultra Durable is observed
+and can be selected in native settings. No qualified programmatic actuator
+for that profile is known for the target firmware.
+
+The system settings journal records the original values before mutation.
+Restoration compares the current value with the requested value and preserves
+external changes. Unknown values and changed privilege identities retain
+recovery debt. Background restrictions are tracked separately by package,
+UID and installation time. Firewall and charging settings are never changed
+by the battery notification.
+
+### Device verification
+
+Test with Shizuku connected and the shared foreground observer configured.
+Select an app, open it, pause saving from its notification, reopen it, then
+leave it for 30 minutes. Verify the app restriction and system settings before
+and after each step. Repeat with split screen, screen off, reboot, Shizuku
+disconnect and a manual native setting change. The task observer reports the
+focused task only, so nonfocused split-screen apps and picture-in-picture
+cannot be reliably identified by this observer. Verify the actual display
+mode separately. Test Mobile Manager transport rules with Wi-Fi, cellular,
+Tailscale, IPv4 and IPv6 using a nonessential app. Native rule writes and
+Ultra Durable activation remain unqualified until a supported protocol and
+device readback are established.
+
+For charging, record the charger and physical USB-C port for each supervised
+normal/bypass/normal test. Repeat independently on the other port. Current
+telemetry is battery current and does not establish USB power flow. Use an
+external meter under comparable idle and active loads. The runtime releases
+its own request and pauses automation after three sustained discharge samples.

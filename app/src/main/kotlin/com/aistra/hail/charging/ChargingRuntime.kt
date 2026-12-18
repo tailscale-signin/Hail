@@ -97,6 +97,7 @@ internal object ChargingRuntime {
     val modeTest = modeTestMutable.asStateFlow()
     private var testedIdentity: AsusChargingBackend.Identity? = null
     private var testedEndpoint: ChargingEndpoint? = null
+    private var testedPort: String? = null
     data class DelayedCapture(val running: Boolean = false, val message: String = "")
     private val delayedMutable = MutableStateFlow(DelayedCapture())
     val delayedCapture = delayedMutable.asStateFlow()
@@ -287,8 +288,9 @@ internal object ChargingRuntime {
     }
 
     /** A user-initiated, bounded test, never started by policy or discovery. */
-    suspend fun testGlobalMode(context: Context): String = withContext(Dispatchers.IO) {
+    suspend fun testGlobalMode(context: Context, port: String): String = withContext(Dispatchers.IO) {
         lock.withLock {
+            require(port in setOf("Side USB-C", "Bottom USB-C"))
             val store = ChargingStore(context)
             val grant = requireNotNull(store.grant()) { "Capture all three native states first" }
             val id = requireNotNull(AsusChargingBackend.identity()) { "Authorized Shizuku required" }
@@ -303,9 +305,9 @@ internal object ChargingRuntime {
             check(AsusChargingBackend.observe(id).value(grant.endpoint) == 0) {
                 "Restore the captured native normal charging mode before testing"
             }
-            testedIdentity = null; testedEndpoint = null
+            testedIdentity = null; testedEndpoint = null; testedPort = null
             modeTestMutable.value = ModeTest("Testing native selector; restoration required before automation")
-            val evidence = mutableListOf<String>()
+            val evidence = mutableListOf("User-declared port: $port; physical port detection unavailable")
             val baseline = mutableListOf<Int?>()
             val bypass = mutableListOf<Int?>()
             // Observe stable normal charging before acquiring durable write ownership.
@@ -380,7 +382,7 @@ internal object ChargingRuntime {
                         evidence += "Restoration pending: ${error.message ?: "unknown"}"
                     }
                     val passed = accepted && restored
-                    if (passed) { testedIdentity = id; testedEndpoint = grant.endpoint }
+                    if (passed) { testedIdentity = id; testedEndpoint = grant.endpoint; testedPort = port }
                     val report = (evidence + listOfNotNull(failure) + listOf(
                         "Settings readback is not electrical bypass proof. Verify ASUS native labels and physical power path before authorizing automation."
                     )).joinToString("\n")
@@ -398,17 +400,17 @@ internal object ChargingRuntime {
     }
 
     /** Explicit user confirmation of native UI and physical measurements, not inferred from settings readback. */
-    suspend fun confirmGlobalMode(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun confirmGlobalMode(context: Context, port: String) = withContext(Dispatchers.IO) {
         lock.withLock {
             val store = ChargingStore(context)
             val grant = requireNotNull(store.grant()) { "No staged ASUS selector" }
             val id = requireNotNull(AsusChargingBackend.identity()) { "Authorized Shizuku required" }
             check(grant.endpoint.experimental && !grant.validated && store.matches(grant, id) &&
                 !store.pending() && !store.config().enabled && modeTestMutable.value.passed &&
-                testedIdentity == id && testedEndpoint == grant.endpoint) { "Repeat the supervised test first" }
+                testedIdentity == id && testedEndpoint == grant.endpoint && testedPort == port) { "Repeat the supervised test for this port first" }
             check(AsusChargingBackend.observe(id).value(grant.endpoint) == 0) { "Restore the captured normal mode first" }
             store.qualify(grant.copy(validated = true))
-            store.saveQualificationReport(store.qualificationReport() + "\nUser confirmed native labels and physical bypass evidence; not independently certified.")
+            store.saveQualificationReport(store.qualificationReport() + "\nUser confirmed native labels and physical bypass evidence for $port; port detection unavailable, not independently certified.")
             modeTestMutable.value = ModeTest("User-confirmed experimental selector authorized; physical bypass is not independently certified")
         }
     }
@@ -503,6 +505,17 @@ internal object ChargingRuntime {
                     }
                     ChargingAction.HOLD -> {
                         val evidence = currentEvidence(battery, store.pending() && ownedInProcess)
+                        if (store.pending() && ChargingCurrentQualification.sustainedDischarge(recentCurrent.map { it.second })) {
+                            // The charger may be unable to sustain the load. Release our request and
+                            // require an explicit restart, preventing repeated bypass cycling.
+                            store.save(config.copy(enabled = false, boost = false, startWithinRange = false))
+                            uncertainWrite = true
+                            AsusChargingBackend.set(grant.endpoint, 1, 0, identity)
+                            store.pending(false); uncertainWrite = false; ownedInProcess = false
+                            lastWrite = SystemClock.elapsedRealtime()
+                            publish("Sustained battery discharge; Hail request released and automation paused", battery, store)
+                            return@withLock
+                        }
                         publish(if (store.pending()) "Native request read back; $evidence (power path unverified)"
                             else if (!battery.healthy) "Temperature unavailable/outside policy; ASUS controls charging"
                             else "Normal ASUS charging policy", battery, store)

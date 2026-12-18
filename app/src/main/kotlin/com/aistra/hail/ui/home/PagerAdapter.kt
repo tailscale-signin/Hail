@@ -20,7 +20,8 @@ data class HomeRow(val info: AppInfo, val application: ApplicationInfo?, val lab
                    val state: AppInfo.State, val pinned: Boolean, val whitelisted: Boolean,
                    val selected: Boolean, val grayscale: Boolean, val fontSize: Float,
                    val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false, val iconVersion: Long = 0,
-                   val firewallPending: Boolean = false, val batteryRestricted: Boolean = false)
+                   val firewallPending: Boolean = false, val batteryRestricted: Boolean = false,
+                   val batteryManaged: Boolean = false, val batteryPaused: Boolean = false)
 
 class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
     data class Changes(val appearance: Boolean, val label: Boolean, val firewall: Boolean, val battery: Boolean = false)
@@ -54,13 +55,15 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
                         selected = newItem.selected, whitelisted = newItem.whitelisted,
                         grayscale = newItem.grayscale, firewallBlocked = newItem.firewallBlocked,
                         firewallPending = newItem.firewallPending, batteryRestricted = newItem.batteryRestricted,
+                        batteryManaged = newItem.batteryManaged, batteryPaused = newItem.batteryPaused,
                         pinned = newItem.pinned, risk = newItem.risk) != newItem) return null
                 val appearance = oldItem.state != newItem.state || oldItem.grayscale != newItem.grayscale
                 return Changes(appearance, appearance || oldItem.selected != newItem.selected ||
                     oldItem.whitelisted != newItem.whitelisted,
                     oldItem.firewallBlocked != newItem.firewallBlocked ||
                         oldItem.firewallPending != newItem.firewallPending || oldItem.state != newItem.state,
-                    oldItem.batteryRestricted != newItem.batteryRestricted || oldItem.state != newItem.state)
+                    oldItem.batteryRestricted != newItem.batteryRestricted || oldItem.batteryManaged != newItem.batteryManaged ||
+                        oldItem.batteryPaused != newItem.batteryPaused || oldItem.state != newItem.state)
             }
         }
 
@@ -135,7 +138,15 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
             }
             root.isSelected = row.selected
         }
-        if (changes.battery) appBatteryBadge.isVisible = row.batteryRestricted && !row.state.unavailable
+        if (changes.battery) {
+            appBatteryBadge.isVisible = (row.batteryRestricted || row.batteryManaged) && !row.state.unavailable
+            appBatteryBadge.alpha = if (row.batteryPaused) 0.45f else 1f
+            appBatteryBadge.contentDescription = when {
+                row.batteryPaused -> "Hail Battery Saver paused"
+                row.batteryManaged -> "Managed by Hail Battery Saver"
+                else -> "Android background restriction"
+            }
+        }
         if (changes.firewall) {
             appFirewallBadge.isVisible = row.firewallPending || (row.firewallBlocked && !row.state.unavailable)
             appFirewallBadge.setImageResource(if (row.firewallPending) com.aistra.hail.R.drawable.ic_firewall_pending

@@ -26,7 +26,8 @@ object AsusFirewallBackend {
         val permissionProtection: String?,
         val permissionGranted: Boolean,
         val screens: List<Screen>,
-        val launcher: Intent?
+        val launcher: Intent?,
+        val interfaces: List<String> = emptyList()
     ) {
         // No vendor protocol has been qualified for any firmware yet.
         val nativeWritesVerified: Boolean get() = false
@@ -62,7 +63,8 @@ object AsusFirewallBackend {
             }
         } catch (_: PackageManager.NameNotFoundException) { null }
         val info = try {
-            pm.getPackageInfo(PACKAGE, PackageManager.GET_ACTIVITIES)
+            pm.getPackageInfo(PACKAGE, PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or
+                PackageManager.GET_PROVIDERS)
         } catch (_: PackageManager.NameNotFoundException) {
             return Capability(false, null, protection, granted(PERMISSION), emptyList(), null)
         }
@@ -72,7 +74,17 @@ object AsusFirewallBackend {
         }.sortedWith(compareBy({ screenPriority(it.name) }, { it.name }))
             .map { Screen(ComponentName(PACKAGE, it.name), it.permission) }
         val launcher = pm.getLaunchIntentForPackage(PACKAGE)
-        return Capability(true, info.versionName, protection, granted(PERMISSION), screens, launcher)
+        // Export and permission metadata are discovery evidence only. Never call an unknown Binder.
+        val interfaces = buildList {
+            info.services.orEmpty().filter { it.exported && it.enabled }.forEach {
+                add("service ${it.name} permission=${it.permission ?: "none"}")
+            }
+            info.providers.orEmpty().filter { it.exported && it.enabled }.forEach {
+                add("provider ${it.authority} read=${it.readPermission ?: "none"} write=${it.writePermission ?: "none"}")
+            }
+        }.filter { it.contains("firewall", true) || it.contains("network", true) ||
+            it.contains("data", true) || it.contains("traffic", true) }.take(40)
+        return Capability(true, info.versionName, protection, granted(PERMISSION), screens, launcher, interfaces)
     }
 
     /** Recheck the component when opening, since an OEM update may have replaced it. */

@@ -56,6 +56,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         val modeTest by ChargingRuntime.modeTest.collectAsState()
         var labelsConfirmed by remember { mutableStateOf(false) }
         var powerConfirmed by remember { mutableStateOf(false) }
+        var testPort by rememberSaveable { mutableStateOf("Side USB-C") }
         var systemWide by rememberSaveable { mutableStateOf(true) }
         LaunchedEffect(progress) { if (progress.step > 0) systemWide = progress.systemWide }
         var message by remember { mutableStateOf("") }
@@ -67,7 +68,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
             connection.ready && AsusChargingBackend.supportedDevice && connection.uid in listOf(0, 2000)
         val qualified = matchingGrant && grant?.validated == true
         LaunchedEffect(snapshot, progress, delayed, modeTest) { config = store.config(); grant = store.grant() }
-        LaunchedEffect(modeTest, connection.generation, grant) { labelsConfirmed = false; powerConfirmed = false }
+        LaunchedEffect(modeTest, connection.generation, grant, testPort) { labelsConfirmed = false; powerConfirmed = false }
         val step = if (connection.ready && progress.identity?.generation == connection.generation &&
             progress.identity?.uid == connection.uid) progress.step else 0
         LaunchedEffect(connection.generation, connection.uid, connection.ready) {
@@ -177,8 +178,15 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                     Text("Supervised ASUS mode selector test", style = MaterialTheme.typography.titleMedium)
                     Text("Native OFF raw=${grant?.endpoint?.raw(0)}; ON raw=${grant?.endpoint?.raw(1)}. The reported current may contradict the captured labels. Verify you selected normal charging, not smart bypass, for OFF. If reversed, restart qualification before testing.")
                     Text("The test first requires three normal charging readings of at least 100 mA, then changes only the captured ASUS global selector and samples current three times. All bypass readings must be within ±50 mA to unlock manual confirmation. The original selector is restored even if the test fails. This is a conservative telemetry gate, not electrical proof. Keep the same charger, port, load and Shizuku session. If restoration fails, restore normal charging in ASUS settings.")
+                    Text("Record the physical USB-C port used for this test. Android may not expose the port identity.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Side USB-C", "Bottom USB-C").forEach { port ->
+                            FilterChip(selected = testPort == port, enabled = !busy,
+                                onClick = { testPort = port }, label = { Text(port) })
+                        }
+                    }
                     OutlinedButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending(),
-                        onClick = { task { message = ChargingRuntime.testGlobalMode(context) } }) {
+                        onClick = { task { message = ChargingRuntime.testGlobalMode(context, testPort) } }) {
                         Text("Test ASUS selector and restore")
                     }
                     Text(modeTest.report)
@@ -192,7 +200,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                             Checkbox(checked = powerConfirmed, onCheckedChange = { powerConfirmed = it })
                         }
                         Button(enabled = !busy && labelsConfirmed && powerConfirmed && !store.pending(),
-                            onClick = { task { ChargingRuntime.confirmGlobalMode(context); message = "Experimental ASUS selector authorized" } }) {
+                            onClick = { task { ChargingRuntime.confirmGlobalMode(context, testPort); message = "Experimental ASUS selector authorized" } }) {
                             Text("Authorize experimental automation")
                         }
                     }

@@ -181,6 +181,7 @@
             </intent-filter>
         </receiver>
 
+        <receiver android:name=".rog.power.BatterySaverActionReceiver" android:exported="false"/>
         <activity android:name=".charging.ChargingSettingsActivity" android:exported="false" android:theme="@style/Theme.Hail"/>
         <receiver android:name=".charging.ChargingBootReceiver" android:exported="false">
             <intent-filter>

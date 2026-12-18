@@ -13,6 +13,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.aistra.hail.utils.ShizukuConnection
+import com.aistra.hail.rog.power.BatterySaverRuntime
+import com.aistra.hail.rog.power.DisplaySaving
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -54,6 +56,31 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             runCatching { context.startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) }.isSuccess
         result = if (opened) "Choose System modes in native ASUS settings" else "Open Settings → Battery → System modes manually"
     }
+    val unified by BatterySaverRuntime.state.collectAsState()
+    Text("Hail Battery Saver", style = MaterialTheme.typography.titleLarge)
+    Text("${unified.apps.count { it.enabled }} managed apps · ${unified.apps.count { it.exemptUntil > 0 }} exemptions · ${unified.pending} saved system settings")
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("Global battery saving")
+        Switch(checked = unified.global, enabled = !busy && RogPowerControls.available,
+            onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, global = enabled) } })
+    }
+    Text("Selected Home apps request system power saving while in the foreground. Android background restrictions remain per app.")
+    Text("Display saving", style = MaterialTheme.typography.titleMedium)
+    DisplaySaving.entries.forEach { profile ->
+        FilterChip(selected = unified.display == profile, enabled = !busy,
+            onClick = { task { BatterySaverRuntime.configure(context, display = profile) } },
+            label = { Text(if (profile == DisplaySaving.EXTREME) "Extreme · lowest supported" else "Adaptive · up to 60 Hz") })
+    }
+    Text("Adaptive uses supported display modes. The panel and app rendering rates may differ.", style = MaterialTheme.typography.bodySmall)
+    Text(unified.message, style = MaterialTheme.typography.bodySmall)
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+        OutlinedButton(onClick = {
+            runCatching { context.startActivity(android.content.Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }
+        }) { Text("App battery notification settings") }
+    }
+    Text("ASUS Ultra Durable requires a qualified native actuator. Current firmware supports observation and native settings navigation.")
+    HorizontalDivider()
     Text("Power & performance modes", style = MaterialTheme.typography.titleLarge)
     listOf(RogNativeMode.ULTRA_DURABLE, RogNativeMode.DYNAMIC, RogNativeMode.X_MODE).forEach { mode ->
         val active = nativeState?.mode == mode

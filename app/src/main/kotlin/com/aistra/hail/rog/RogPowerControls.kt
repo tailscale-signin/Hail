@@ -36,7 +36,7 @@ internal object RogNativeModeProfile {
 internal object RogPowerControls {
     private const val OP = "RUN_ANY_IN_BACKGROUND"
     private val lock = Mutex()
-    private var cached = emptySet<String>()
+    private var cached: Set<String>? = null
     private var sampledAt = -1L
     private var sampledGeneration = -1L
     private var sampledUid: Int? = null
@@ -62,7 +62,7 @@ internal object RogPowerControls {
         return modes.singleOrNull()
     }
 
-    private suspend fun command(vararg args: String): String {
+    internal suspend fun command(vararg args: String): String {
         check(available) { "Authorized ASUS owner-user Shizuku required" }
         val identity = ShizukuConnection.state.value
         val result = ShizukuCommandClient.execute(args.toList(), 5_000)
@@ -77,8 +77,8 @@ internal object RogPowerControls {
     }
 
     /** Single bounded query, not one privileged process per visible app. Unknown never means enabled. */
-    suspend fun restrictedApps(force: Boolean = false): Set<String> = lock.withLock {
-        if (!available) { cached = emptySet(); sampledAt = -1; return@withLock emptySet() }
+    suspend fun restrictedApps(force: Boolean = false): Set<String>? = lock.withLock {
+        if (!available) { cached = null; sampledAt = -1; return@withLock null }
         val session = ShizukuConnection.state.value
         val generation = session.generation
         val now = SystemClock.elapsedRealtime()
@@ -86,9 +86,8 @@ internal object RogPowerControls {
             return@withLock cached
         cached = try {
             parseRestricted(command("/system/bin/cmd", "appops", "query-op", "--user", "0", OP, "ignore"))
-                ?: emptySet()
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { emptySet() }
+        catch (_: Exception) { null }
         sampledGeneration = generation
         sampledUid = session.uid
         sampledAt = now
@@ -101,23 +100,39 @@ internal object RogPowerControls {
             info.flags and ApplicationInfo.FLAG_SYSTEM == 0 &&
             context.packageManager.getPackagesForUid(info.uid)?.toSet() == setOf(info.packageName)
 
+    suspend fun restrictionMode(pkg: String): String? = lock.withLock {
+        check(packageName(pkg))
+        parseMode(command("/system/bin/cmd", "appops", "get", "--user", "0", pkg, OP))
+    }
+
+    @Suppress("DEPRECATION")
+    fun ownsRestriction(context: Context, pkg: String, uid: Int): Boolean = runCatching {
+        val installed = context.packageManager.getPackageInfo(pkg, 0).firstInstallTime
+        context.getSharedPreferences("rog_app_power", Context.MODE_PRIVATE).contains("prior:$uid:$installed:$pkg")
+    }.getOrDefault(false)
+
     @Suppress("DEPRECATION")
     suspend fun setAppRestriction(context: Context, pkg: String, restricted: Boolean): String = lock.withLock {
         check(packageName(pkg))
         val info = context.packageManager.getApplicationInfo(pkg, 0)
         check(eligible(context, info)) { "System, shared-UID or Hail apps must use native settings" }
         val prefs = context.getSharedPreferences("rog_app_power", Context.MODE_PRIVATE)
-        val key = "prior:${info.uid}:$pkg"
+        @Suppress("DEPRECATION")
+        val installed = context.packageManager.getPackageInfo(pkg, 0).firstInstallTime
+        val key = "prior:${info.uid}:$installed:$pkg"
         val before = requireNotNull(parseMode(command("/system/bin/cmd", "appops", "get", "--user", "0", pkg, OP))) {
             "Cannot establish existing Android background restriction"
         }
         if (restricted && before == "ignore") return@withLock "Android background restriction already active"
         if (!restricted && before != "ignore") return@withLock "Android background restriction is not active"
         check(!restricted || before in setOf("allow", "default")) { "Existing policy is not safe to replace; use native settings" }
+        if (!restricted) check(prefs.contains(key)) {
+            "This restriction was set outside Hail; use native battery settings to change it"
+        }
         val target = if (restricted) "ignore" else prefs.getString(key, "default").takeIf { it in setOf("allow", "default") } ?: "default"
         if (restricted) check(prefs.edit().putString(key, before).commit()) { "Cannot save original app policy" }
         sampledAt = -1
-        cached = emptySet()
+        cached = null
         command("/system/bin/cmd", "appops", "set", "--user", "0", pkg, OP, target)
         val after = parseMode(command("/system/bin/cmd", "appops", "get", "--user", "0", pkg, OP))
         check(after == target || target == "default" && after == "allow") {

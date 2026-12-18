@@ -1,0 +1,261 @@
+package com.aistra.hail.rog.power
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.os.Build
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import com.aistra.hail.R
+import com.aistra.hail.firewall.privacy.ForegroundPrivacyEvents
+import com.aistra.hail.firewall.utils.AppKey
+import com.aistra.hail.rog.RogDevice
+import com.aistra.hail.rog.RogPowerControls
+import com.aistra.hail.utils.ShizukuConnection
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** One application-owned coordinator. Task observation shares the firewall service. */
+internal object BatterySaverRuntime {
+    data class Snapshot(val apps: List<ManagedApp> = emptyList(), val global: Boolean = false,
+        val display: DisplaySaving = DisplaySaving.EXTREME, val foreground: String? = null,
+        val message: String = "Battery Saver inactive", val pending: Int = 0, val observerRequested: Boolean = false)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Mutex()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private data class Task(val key: String?)
+    private val tasks = Channel<Task>(Channel.CONFLATED)
+    private val mutable = MutableStateFlow(Snapshot())
+    val state = mutable.asStateFlow()
+    private var initialized = false
+    private var foreground: String? = null
+    private var generation = 0L
+    private var observing = false
+    private var notificationsFor: String? = null
+    private data class Verification(val app: ManagedApp, val paused: Boolean, val session: Long, val at: Long)
+    private val verified = mutableMapOf<String, Verification>()
+
+    @Synchronized fun initialize(context: Context) {
+        if (initialized || !RogDevice.isAsus || Build.VERSION.SDK_INT < 30) return
+        initialized = true
+        val app = context.applicationContext
+        scope.launch {
+            for (task in tasks) {
+                lock.withLock {
+                    val pkg = task.key?.takeUnless { AppKey.isSecondary(it) }?.let(AppKey::packageOf)
+                        ?.takeIf { it.isNotEmpty() && RogPowerControls.packageName(it) }
+                    if (pkg != foreground) {
+                        val store = BatterySaverStore(app)
+                        val now = System.currentTimeMillis()
+                        store.save(store.apps().map {
+                            if (it.exemptUntil > 0 && (it.pkg == foreground || it.pkg == pkg))
+                                it.copy(exemptUntil = BatteryExemptionPolicy.deadline(now)) else it
+                        })
+                        foreground = pkg
+                        generation++
+                    }
+                    safelyReconcile(app)
+                }
+            }
+        }
+        scope.launch {
+            ShizukuConnection.state.collect { wake.trySend(Unit) }
+        }
+        scope.launch {
+            while (isActive) {
+                lock.withLock { safelyReconcile(app) }
+                // No polling while there is no policy or recovery debt.
+                val busy = runCatching { val s = BatterySaverStore(app)
+                    s.global || s.apps().isNotEmpty() || UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
+                if (busy) withTimeoutOrNull(60_000L) { wake.receive() } else wake.receive()
+            }
+        }
+    }
+
+    private fun syncObserver(context: Context, wanted: Boolean) {
+        if (observing == wanted) return
+        observing = wanted
+        ForegroundPrivacyEvents.setPowerConsumer(context, if (wanted) { key -> tasks.trySend(Task(key)); Unit } else null)
+        if (!wanted) { foreground = null; generation++ }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun identity(context: Context, pkg: String): ApplicationInfo? = runCatching {
+        context.packageManager.getApplicationInfo(pkg, 0)
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    fun eligible(context: Context, info: ApplicationInfo): Boolean {
+        val pkg = info.packageName
+        val pm = context.packageManager
+        val launcher = pm.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
+        val ime = android.provider.Settings.Secure.getString(context.contentResolver,
+            android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)?.substringBefore('/')
+        return RogPowerControls.eligible(context, info) && pkg != launcher && pkg != ime &&
+            pkg !in setOf("moe.shizuku.privileged.api", "com.android.emergency", "com.android.server.telecom")
+    }
+
+    private fun matches(context: Context, app: ManagedApp): Boolean {
+        val info = identity(context, app.pkg) ?: return false
+        @Suppress("DEPRECATION")
+        val installed = runCatching { context.packageManager.getPackageInfo(app.pkg, 0).firstInstallTime }.getOrNull()
+        return info.uid == app.uid && installed == app.installed && eligible(context, info)
+    }
+
+    /** User actions are serialized with recovery and persisted before privileged writes. */
+    suspend fun select(context: Context, pkg: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val store = BatterySaverStore(context)
+            val apps = store.apps().toMutableList()
+            val old = apps.indexOfFirst { it.pkg == pkg }
+            if (enabled && old < 0) {
+                val info = requireNotNull(identity(context, pkg))
+                check(eligible(context, info)) { "This app is excluded from automatic power management" }
+                val mode = requireNotNull(RogPowerControls.restrictionMode(pkg)) { "Background policy unavailable" }
+                check(mode in setOf("allow", "default", "ignore")) { "Existing policy cannot be safely changed" }
+                @Suppress("DEPRECATION")
+                val installed = context.packageManager.getPackageInfo(pkg, 0).firstInstallTime
+                apps += ManagedApp(pkg, info.uid, installed, owned = mode != "ignore")
+            } else if (!enabled && old >= 0) apps[old] = apps[old].copy(enabled = false, exemptUntil = 0)
+            store.save(apps)
+            generation++
+            reconcile(context.applicationContext)
+        }
+    }
+
+    suspend fun configure(context: Context, global: Boolean? = null, display: DisplaySaving? = null) =
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                val store = BatterySaverStore(context)
+                if (global != null) store.global = global
+                if (display != null) store.display = display
+                generation++
+                reconcile(context.applicationContext)
+            }
+        }
+
+    suspend fun exempt(context: Context, pkg: String, pause: Boolean) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val store = BatterySaverStore(context)
+            store.save(store.apps().map {
+                if (it.pkg == pkg && it.enabled && matches(context, it))
+                    it.copy(exemptUntil = if (pause) BatteryExemptionPolicy.deadline(System.currentTimeMillis()) else 0)
+                else it
+            })
+            generation++
+            reconcile(context.applicationContext)
+        }
+    }
+
+    private suspend fun safelyReconcile(context: Context) {
+        try { reconcile(context) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) {
+            mutable.value = mutable.value.copy(message = "Power recovery pending: ${error.message ?: "unavailable"}")
+        }
+    }
+
+    private suspend fun reconcile(context: Context) {
+        val store = BatterySaverStore(context)
+        val now = System.currentTimeMillis()
+        val messages = mutableListOf<String>()
+        val updated = mutableListOf<ManagedApp>()
+        for (item in store.apps()) {
+            if (!matches(context, item)) {
+                messages += "${item.pkg}: removed stale app identity"
+                continue
+            }
+            val until = BatteryExemptionPolicy.bounded(item.exemptUntil, now)
+            val paused = BatteryExemptionPolicy.active(until, now, foreground == item.pkg)
+            var next = item.copy(exemptUntil = if (paused) until else 0)
+            val session = ShizukuConnection.state.value.generation
+            val elapsed = android.os.SystemClock.elapsedRealtime()
+            val cached = verified[item.pkg]
+            if (item.owned && !(cached != null && cached.app == item && cached.paused == paused &&
+                    cached.session == session && elapsed - cached.at < 60_000)) {
+                try {
+                    val owns = RogPowerControls.ownsRestriction(context, item.pkg, item.uid)
+                    if (!item.enabled || paused) {
+                        if (owns) RogPowerControls.setAppRestriction(context, item.pkg, false)
+                    } else if (!owns) {
+                        RogPowerControls.setAppRestriction(context, item.pkg, true)
+                        // An existing external restriction is never claimed.
+                        if (!RogPowerControls.ownsRestriction(context, item.pkg, item.uid)) next = next.copy(owned = false)
+                    } else if (RogPowerControls.restrictionMode(item.pkg) != "ignore") {
+                        messages += "${item.pkg}: background policy changed externally"
+                        next = next.copy(owned = false)
+                    }
+                    verified[item.pkg] = Verification(next, paused, session, elapsed)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { messages += "${item.pkg}: background policy pending (${error.message})" }
+            }
+            if (next.enabled || next.owned && RogPowerControls.ownsRestriction(context, next.pkg, next.uid)) updated += next
+        }
+        if (updated != store.apps()) store.save(updated)
+        verified.keys.retainAll(updated.map { it.pkg }.toSet())
+        val wanted = store.global || updated.any { it.enabled }
+        syncObserver(context, wanted)
+        val screenOn = context.getSystemService(PowerManager::class.java)?.isInteractive == true
+        val selected = updated.firstOrNull { it.enabled && it.pkg == foreground }
+        val exempt = selected?.let { BatteryExemptionPolicy.active(it.exemptUntil, now, true) } == true
+        val active = PowerOwnership.foregroundTarget(store.global, selected != null, exempt, foreground != null)
+        val result = UnifiedPowerEngine.reconcile(context, active, screenOn, store.display,
+            acquire = RogPowerControls.available, generation = generation)
+        messages += result.messages
+        if (result.pending > 0 && !RogPowerControls.available) messages += "Reconnect Shizuku to restore saved settings"
+        val notify = selected?.pkg
+        if (notify != null) showNotification(context, notify, exempt)
+        else if (notificationsFor != null) context.getSystemService(NotificationManager::class.java)?.cancel(8043)
+        notificationsFor = notify
+        if (wanted && !ForegroundPrivacyEvents.observerActive) messages += "Foreground observer unavailable; check firewall working mode"
+        if (selected != null && Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            messages += "Notification permission required for the pause action"
+        val status = messages.joinToString("\n").ifEmpty { if (active) "Power policy requested" else "Battery Saver inactive" }
+        mutable.value = Snapshot(updated, store.global, store.display, foreground, status, result.pending, wanted)
+    }
+
+    private fun showNotification(context: Context, pkg: String, exempt: Boolean) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= 26)
+            manager.createNotificationChannel(NotificationChannel("hail_app_power", "App battery management", NotificationManager.IMPORTANCE_LOW))
+        val label = runCatching { context.packageManager.getApplicationLabel(
+            context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+        val intent = Intent(context, BatterySaverActionReceiver::class.java)
+            .setAction(if (exempt) BatterySaverActionReceiver.RESUME else BatterySaverActionReceiver.PAUSE)
+            .setData(android.net.Uri.parse("hail-power:" + android.net.Uri.encode(pkg)))
+            .putExtra("package", pkg)
+        val action = PendingIntent.getBroadcast(context, 8043, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(context, "hail_app_power")
+            .setSmallIcon(R.drawable.ic_round_frozen).setContentTitle(label)
+            .setContentText(if (exempt) "Hail Battery Saver temporarily paused" else "Hail Battery Saver active")
+            .setOngoing(true).setOnlyAlertOnce(true)
+            .addAction(0, if (exempt) "Resume Battery Saver" else "Temporarily disable Battery Saver", action).build()
+        runCatching { manager.notify(8043, notification) }
+    }
+}
+
+class BatterySaverActionReceiver : BroadcastReceiver() {
+    companion object {
+        const val PAUSE = "com.aistra.hail.power.PAUSE"
+        const val RESUME = "com.aistra.hail.power.RESUME"
+    }
+    override fun onReceive(context: Context, intent: Intent) {
+        val pkg = intent.getStringExtra("package") ?: return
+        if (intent.action != PAUSE && intent.action != RESUME) return
+        val pending = goAsync()
+        val app = context.applicationContext
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try { BatterySaverRuntime.exempt(app, pkg, intent.action == PAUSE) }
+            finally { pending.finish() }
+        }
+    }
+}

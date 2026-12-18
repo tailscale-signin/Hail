@@ -108,6 +108,9 @@ internal object ChargingCurrentQualification {
             else -> "Variable battery current; bypass not established"
         }
     }
+    fun sustainedDischarge(samples: List<Int>): Boolean =
+        samples.size >= 3 && samples.takeLast(3).all { it < -NEAR_ZERO_MA }
+
     fun supportsBypass(baseline: List<Int?>, bypass: List<Int?>): Boolean =
         baselineReady(baseline) && bypass.size == 3 &&
             bypass.all { it != null && kotlin.math.abs(it.toLong()) <= NEAR_ZERO_MA }

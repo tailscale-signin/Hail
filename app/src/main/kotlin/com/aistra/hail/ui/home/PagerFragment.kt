@@ -3,6 +3,8 @@ package com.aistra.hail.ui.home
 import android.os.Bundle
 import com.aistra.hail.rog.RogDevice
 import com.aistra.hail.rog.RogPowerControls
+import com.aistra.hail.rog.power.BatterySaverRuntime
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Build
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.utils.ManualFirewallState
@@ -75,6 +77,7 @@ import org.json.JSONArray
 
 class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAdapter.OnItemLongClickListener,
     MenuProvider {
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private var query: String = String()
     private var _binding: FragmentPagerBinding? = null
     private val binding get() = _binding!!
@@ -151,6 +154,11 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             }
         }
         if (RogDevice.isAsus) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    BatterySaverRuntime.state.collect { if (_binding != null) updateCurrentList(refreshMetadata = false, origin = "battery_policy") }
+                }
+            }
             viewLifecycleOwner.lifecycleScope.launch {
                 viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     var previous: Triple<Boolean, Int?, Long>? = null
@@ -303,6 +311,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             val restrictedApps = RogPowerControls.restrictedApps(force = request.origins.any {
                 it == "resume" || it == "pull_refresh" || it == "rog_power_session"
             })
+            val managedApps = BatterySaverRuntime.state.value.apps.filter { it.enabled }.associateBy { it.pkg }
             val rows = withContext(Dispatchers.Default) {
                 ordered.mapNotNull { row ->
                     ensureActive()
@@ -310,7 +319,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     val index = source.entries[pkg]?.search ?: AppSearchIndex(pkg, row.label)
                     if (!index.matches(search)) return@mapNotNull null
                     val target = protection?.target(AppKey.of(HPackages.myUserId, pkg))
-                    row.copy(batteryRestricted = pkg in restrictedApps, firewallBlocked = target?.verified == true,
+                    row.copy(batteryRestricted = restrictedApps?.contains(pkg) == true, batteryManaged = pkg in managedApps,
+                        batteryPaused = (managedApps[pkg]?.exemptUntil ?: 0L) > 0L, firewallBlocked = target?.verified == true,
                         firewallPending = target?.pendingRelease == true || target?.state in
                             setOf(ProtectionState.PENDING, ProtectionState.UNSUPPORTED, ProtectionState.UNVERIFIED),
                         iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))
@@ -530,52 +540,55 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
 
     private fun showAppBatteryControls(row: HomeRow) {
         val pkg = row.info.packageName
-        val canWrite = RogPowerControls.available && row.application?.let { RogPowerControls.eligible(requireContext(), it) } == true
+        val canWrite = RogPowerControls.available && row.application?.let { BatterySaverRuntime.eligible(requireContext(), it) } == true
         val native = "Open native app battery settings"
-        val restriction = if (row.batteryRestricted) "Remove Android battery restriction" else "Add Android battery restriction"
+        val toggle = if (row.batteryManaged) "Remove Hail Battery Saver" else "Enable Hail Battery Saver"
         val evidence = "Copy current app battery diagnostics"
         val options = listOf(native) + (if (RogPowerControls.available) listOf(evidence) else emptyList()) +
-            (if (canWrite) listOf(restriction) else emptyList())
+            (if (canWrite || row.batteryManaged) listOf(toggle) else emptyList())
         PrivateDialogBuilder(activity).setTitle("Battery controls · ${row.label}")
             .setItems(options.toTypedArray()) { _, which ->
-                if (options[which] == native) {
-                    HUI.startActivity(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, HPackages.packageUri(pkg))
-                } else if (options[which] == evidence) {
-                    val appContext = requireContext().applicationContext
-                    viewLifecycleOwner.lifecycleScope.launch {
-                        try {
-                            val report = withContext(Dispatchers.IO) { RogPowerControls.appPowerEvidence(pkg) }
-                            appContext.getSystemService(android.content.ClipboardManager::class.java)
-                                ?.setPrimaryClip(android.content.ClipData.newPlainText("App battery evidence", report))
-                            _binding?.root?.showActionFeedback("App battery evidence copied; compare before and after native ASUS policy changes")
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (error: Exception) { _binding?.root?.showActionFeedback(error.message ?: "App evidence unavailable") }
+                when (options[which]) {
+                    native -> HUI.startActivity(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, HPackages.packageUri(pkg))
+                    evidence -> {
+                        val appContext = requireContext().applicationContext
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            try {
+                                val report = withContext(Dispatchers.IO) { RogPowerControls.appPowerEvidence(pkg) }
+                                appContext.getSystemService(android.content.ClipboardManager::class.java)
+                                    ?.setPrimaryClip(android.content.ClipData.newPlainText("App battery evidence", report))
+                                _binding?.root?.showActionFeedback("App battery diagnostics copied")
+                            } catch (cancelled: CancellationException) { throw cancelled }
+                            catch (error: Exception) { _binding?.root?.showActionFeedback(error.message ?: "Evidence unavailable") }
+                        }
                     }
-                } else {
-                    val enable = !row.batteryRestricted
-                    PrivateDialogBuilder(activity).setTitle(restriction)
-                        .setMessage(if (enable)
-                            "Restrict this app's Android background activity. Notifications, sync and background tasks may be delayed. This is not an ASUS performance profile."
-                            else "Restore the app's saved Android policy, or Android default if no previous policy is recorded.")
-                        .setPositiveButton(android.R.string.ok) { _, _ ->
-                            val appContext = requireContext().applicationContext
-                            viewLifecycleOwner.lifecycleScope.launch {
-                                try {
-                                    val result = withContext(Dispatchers.IO) {
-                                        RogPowerControls.setAppRestriction(appContext, pkg, enable)
-                                    }
-                                    _binding?.root?.showActionFeedback(result)
-                                } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (error: Exception) {
-                                    _binding?.root?.showActionFeedback(error.message ?: "Battery restriction could not be verified")
-                                } finally {
-                                    if (_binding != null) {
-                                        RogPowerControls.restrictedApps(force = true)
-                                        updateCurrentList(refreshMetadata = false, origin = "app_power")
+                    toggle -> {
+                        val enable = !row.batteryManaged
+                        PrivateDialogBuilder(activity).setTitle(toggle)
+                            .setMessage(if (enable)
+                                "Restrict background activity and request device-wide power saving while this app is open. Notifications and sync may be delayed."
+                                else "Restore only restrictions owned by Hail.")
+                            .setPositiveButton(android.R.string.ok) { _, _ ->
+                                if (enable && Build.VERSION.SDK_INT >= 33 &&
+                                    androidx.core.content.ContextCompat.checkSelfPermission(requireContext(), android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                    notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                val appContext = requireContext().applicationContext
+                                viewLifecycleOwner.lifecycleScope.launch {
+                                    try {
+                                        BatterySaverRuntime.select(appContext, pkg, enable)
+                                        _binding?.root?.showActionFeedback("Hail Battery Saver policy saved")
+                                    } catch (cancelled: CancellationException) { throw cancelled }
+                                    catch (error: Exception) { _binding?.root?.showActionFeedback(error.message ?: "Battery policy unavailable") }
+                                    finally {
+                                        if (_binding != null) {
+                                            RogPowerControls.restrictedApps(force = true)
+                                            updateCurrentList(refreshMetadata = false, origin = "app_power")
+                                        }
                                     }
                                 }
-                            }
-                        }.setNegativeButton(android.R.string.cancel, null).show()
+                            }.setNegativeButton(android.R.string.cancel, null).show()
+                    }
                 }
             }.setNegativeButton(android.R.string.cancel, null).show()
     }

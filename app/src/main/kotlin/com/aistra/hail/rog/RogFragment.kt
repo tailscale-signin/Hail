@@ -194,6 +194,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         when (page) {
                             0 -> {
+                                RogUnifiedSummary(context, s?.powerSaver) { page = it }
                                 RogSectionTitle("SYSTEM MONITOR", "Live device telemetry · 10 s sample interval")
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     RogMetric("CPU", s?.cpuPeakMhz?.let { "$it MHz" } ?: "—", "Highest observed core clock", RogCyan, Modifier.weight(1f))
@@ -260,6 +261,37 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
     }
 }
 
+
+@Composable
+private fun RogUnifiedSummary(context: Context, saver: Boolean?, navigate: (Int) -> Unit) {
+    val power by com.aistra.hail.rog.power.BatterySaverRuntime.state.collectAsState()
+    val charging by com.aistra.hail.charging.ChargingRuntime.state.collectAsState()
+    val connection by ShizukuConnection.state.collectAsState()
+    var mode by remember(connection.generation) { mutableStateOf<String?>(null) }
+    LaunchedEffect(connection.generation, connection.ready) {
+        mode = if (RogPowerControls.nativeProfileAvailable) {
+            try { RogPowerControls.nativeModeState().mode?.label }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        } else null
+    }
+    RogSectionTitle("UNIFIED POWER", "Requested policies and observed device states")
+    RogConsoleCard {
+        Text("ASUS profile · ${mode ?: "Unverified"}")
+        Text("Android Battery Saver · ${when (saver) { true -> "On"; false -> "Off"; null -> "Unknown" }}")
+        Text("Display policy · ${power.display.name.lowercase()}")
+        Text("Managed apps · ${power.apps.count { it.enabled }}")
+        Text("Temporary exemptions · ${power.apps.count { it.exemptUntil > 0 }}")
+        Text("Saved system settings · ${power.pending}")
+        Text("Charging · ${charging.message}")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { navigate(1) }) { Text("Battery") }
+            OutlinedButton(onClick = {
+                com.aistra.hail.firewall.ui.HybridFirewallActivity.open(context)
+            }) { Text("Firewall") }
+        }
+    }
+}
 
 @Composable
 private fun RogTelemetryHistory(history: List<RogSample>, clear: () -> Unit) {

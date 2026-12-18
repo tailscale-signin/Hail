@@ -98,7 +98,9 @@ class HybridFirewallActivity : BaseActivity() {
             appendLine("Permission granted to Hail: ${capability.permissionGranted}")
             appendLine("Accessible candidate screens: ${capability.screens.size}")
             capability.screens.forEach { appendLine(it.component.flattenToShortString()) }
-            appendLine("Native writes: unverified")
+            appendLine("Exported candidate services/providers: ${capability.interfaces.size}")
+            capability.interfaces.forEach { appendLine(it) }
+            appendLine("Native writes: unverified; exported interfaces do not authorize mutation")
             appendLine("Wi-Fi / cellular route: $wifiRoute / $mobileRoute")
             appendLine("Active transports: ${network.transports.joinToString().ifEmpty { "unknown" }}")
             appendLine("Link addresses IPv4 / IPv6: ${network.ipv4} / ${network.ipv6}")
