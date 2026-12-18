@@ -1,6 +1,6 @@
 # ASUS ROG power controls
 
-The ASUS ROG tab now includes a Power & performance modes panel. Use native System modes for X Mode, Dynamic, Ultra Durable and firmware-dependent variants. The panel captures read-only, scalar OEM settings for each selected native mode and exports differences. This is an investigation feature: no undocumented OEM mode writes or guessed Binder transaction codes are permitted.
+The ASUS ROG tab now includes a Power & performance modes panel. Use native System modes for X Mode, Dynamic, Ultra Durable and firmware-dependent variants. The panel captures read-only, scalar OEM settings for each selected native mode and exports differences. The paired-selector adapter is experimental and limited to the captured firmware; no Binder transaction codes are guessed.
 
 Android Battery Saver is a separate control. Authorized owner-user Shizuku on ASUS Android 9+ can request Android's documented shell power mode; Hail checks PowerManager.isPowerSaveMode before reporting success. Android may refuse the request while plugged in. No attempt is made to simulate unplugging.
 
@@ -23,7 +23,7 @@ For a selected app, Home → ASUS / app battery controls → Copy current app ba
 References: https://rog.asus.com/support/faq/1037140/ ; https://rog-forum.asus.com/t5/faqs-rog-phones/phone-rog-phone-how-do-i-quickly-apply-and-switch-system-modes/ta-p/1089893 ; https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/statusbar/StatusBarShellCommand.java .
 
 ## AI2501 observed system profiles
-Device capture on exact WW 36.0810.1810.96: global asus_sys_mode / system asus_power_saver_mode / global asus_gamemode = 9/9/0 (Dynamic), 5/5/1 (X Mode), 11/11/0 (Ultra Durable). All three agree before recognizing a profile. Global asus_sys_charging_mode stayed 0 in these captures; it is separate and is not written by the power panel. The configured custom tile was com.asus.gamecenter/.tile.XModeTileService. The experimental user-initiated X Mode request invokes the native tile once via Android statusbar, checks session and mode readback, and reports uncertain transitions without automatic replay. It does not write any of the observed settings. The native tile was not present in the queried service list, so actual acceptance remains to be tested. X Mode off restores whichever profile ASUS chooses. Dynamic and Ultra Durable direct selection remain native-settings-only; the observed values do not prove a safe writable API. Verify mode labels, charging state, and thermal/performance behavior on the handset.
+Device capture on exact WW 36.0810.1810.96: global asus_sys_mode / system asus_power_saver_mode / global asus_gamemode = 9/9/0 (Dynamic), 5/5/1 (X Mode), 11/11/0 (Ultra Durable). All three agree before recognizing a profile. Global asus_sys_charging_mode stayed 0 in these captures; it is separate and is not written by the power panel. The configured custom tile was com.asus.gamecenter/.tile.XModeTileService. The experimental user-initiated X Mode request invokes the native tile once via Android statusbar, checks session and mode readback, and reports uncertain transitions without automatic replay. It does not write any of the observed settings. The native tile was not present in the queried service list, so actual acceptance remains to be tested. X Mode off restores whichever profile ASUS chooses. The observed values do not establish a vendor API. The experimental paired-selector adapter requires a supervised native UI check. Verify mode labels, charging state, and thermal/performance behavior on the handset.
 
 ## Unified Battery Saver
 
@@ -33,6 +33,8 @@ settings. Selected apps retain their Android background restriction. While a
 selected app is focused, Hail requests Android Battery Saver and supported
 refresh-rate settings. After the supervised selector test below, Hail also
 requests ASUS Ultra Durable from Dynamic. Leaving the app restores Dynamic.
+Manual X Mode takes priority over Hail's device-wide saving requests. Hail
+never writes the game-mode flag and waits if the X Mode indicators are ambiguous.
 Global mode requests saving independently of focus.
 An app notification can pause Hail's requests for that app. Reopening it
 extends the exemption, and leaving it starts the 30-minute inactivity period.
@@ -41,9 +43,10 @@ Notification permission is required for the notification.
 The ASUS test is available on the captured AI2501 firmware with authorized
 owner-user Shizuku. Select Dynamic in ASUS settings, then run **Test automatic
 ASUS Ultra Durable** in the ASUS ROG panel. The test requests Ultra Durable
-through the global selector, checks all three reported mode indicators and
-restores Dynamic. Automation is enabled only after consistent readback in both
-directions. Hardware power behavior still needs verification on the phone.
+through both the global and system selectors, checks all three reported mode indicators and
+restores Dynamic. Open ASUS system modes during the test and confirm the native
+label in Hail within 60 seconds. Automation requires both selector readback and
+user confirmation. Hardware power behavior still needs verification on the phone.
 X Mode and unknown profiles are preserved.
 
 Foreground callbacks are supplemented by a bounded Shizuku focus check every
@@ -74,9 +77,7 @@ disconnect and a manual native setting change. The task observer reports the
 focused task only, so nonfocused split-screen apps and picture-in-picture
 cannot be reliably identified by this observer. Verify the actual display
 mode separately. Test Mobile Manager transport rules with Wi-Fi, cellular,
-Tailscale, IPv4 and IPv6 using a nonessential app. Native rule writes and
-Ultra Durable activation remain unqualified until a supported protocol and
-device readback are established.
+Tailscale, IPv4 and IPv6 using a nonessential app. Native firewall rule writes remain unqualified. Ultra Durable requires the supervised selector test above.
 
 For charging, record the charger and physical USB-C port for each supervised
 normal/bypass/normal test. Repeat independently on the other port. Current

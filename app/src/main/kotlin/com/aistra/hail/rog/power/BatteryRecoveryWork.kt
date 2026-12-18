@@ -18,6 +18,14 @@ internal object BatteryRecoveryWork {
     private var scheduled: Boolean? = null
     private var scheduledDeadline: Long? = null
 
+    /** Recover a selector test if the process dies while the user checks ASUS settings. */
+    fun scheduleSelectorTestRecovery(context: Context) {
+        val request = OneTimeWorkRequestBuilder<BatteryRecoveryWorker>()
+            .setInitialDelay(90, TimeUnit.SECONDS).build()
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+            "hail_asus_selector_test_recovery", ExistingWorkPolicy.REPLACE, request)
+    }
+
     /** Persist notification actions before the broadcast finishes. */
     fun enqueueAction(context: Context, pkg: String, pause: Boolean, requestedAt: Long) {
         val request = OneTimeWorkRequestBuilder<BatteryActionWorker>()

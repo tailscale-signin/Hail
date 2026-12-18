@@ -17,6 +17,7 @@ import com.aistra.hail.rog.power.BatterySaverRuntime
 import com.aistra.hail.rog.power.DisplaySaving
 import com.aistra.hail.rog.power.UnifiedPowerEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -33,6 +34,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     var nativeState by remember(connection.generation, connection.uid) { mutableStateOf<RogPowerControls.NativeModeState?>(null) }
     var observedSaver by remember(powerSaver) { mutableStateOf(powerSaver) }
     var confirmQualification by remember { mutableStateOf(false) }
+    var nativeVerification by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var nativeQualified by remember(connection.generation, connection.uid) {
         mutableStateOf(UnifiedPowerEngine.nativeQualified(context))
     }
@@ -91,8 +93,8 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }
         }) { Text("App battery notification settings") }
     }
-    Text(if (nativeQualified) "Automatic ASUS Ultra Durable enabled for this firmware."
-        else "Automatic ASUS Ultra Durable requires a reversible selector test on the supported firmware.")
+    Text(if (nativeQualified) "Automatic ASUS profiles enabled. Dynamic is the baseline; manual X Mode takes priority."
+        else "Automatic ASUS profiles require a reversible test on the supported firmware.")
     if (RogPowerControls.nativeProfileAvailable) {
         if (nativeQualified) {
             OutlinedButton(enabled = !busy, onClick = { task {
@@ -111,11 +113,18 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     if (confirmQualification) {
         AlertDialog(onDismissRequest = { confirmQualification = false },
             title = { Text("Test ASUS selector?") },
-            text = { Text("Select Dynamic in ASUS settings first. This test briefly requests Ultra Durable through the ASUS setting, checks the reported mode indicators and restores Dynamic. Hardware behavior still needs device verification.") },
+            text = { Text("Select Dynamic in ASUS settings first. Hail will request Ultra Durable using both selectors. Check Armoury Crate's native mode during the test, then return to Hail to confirm. Dynamic is restored on completion or timeout.") },
             confirmButton = { TextButton(onClick = {
                 confirmQualification = false
                 task {
-                    try { result = UnifiedPowerEngine.qualifyNative(context) }
+                    try {
+                        result = UnifiedPowerEngine.qualifyNative(context) {
+                            val answer = CompletableDeferred<Boolean>()
+                            nativeVerification = answer
+                            try { answer.await() }
+                            finally { nativeVerification = null }
+                        }
+                    }
                     finally {
                         nativeQualified = UnifiedPowerEngine.nativeQualified(context)
                         BatterySaverRuntime.refresh()
@@ -123,6 +132,18 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
                 }
             }) { Text("Run test") } },
             dismissButton = { TextButton(onClick = { confirmQualification = false }) { Text("Cancel") } })
+    }
+    nativeVerification?.let { answer ->
+        AlertDialog(onDismissRequest = { answer.complete(false) },
+            title = { Text("Verify Ultra Durable in ASUS") },
+            text = {
+                Column {
+                    Text("Open ASUS system modes and check whether Ultra Durable is actually selected. Return here within 60 seconds.")
+                    TextButton(onClick = { openModes() }) { Text("Open ASUS system modes") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { answer.complete(true) }) { Text("Ultra Durable is selected") } },
+            dismissButton = { TextButton(onClick = { answer.complete(false) }) { Text("It did not switch") } })
     }
     HorizontalDivider()
     Text("Power & performance modes", style = MaterialTheme.typography.titleLarge)
@@ -244,5 +265,4 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     if (result.isNotEmpty()) Text(result)
     Spacer(Modifier.height(4.dp))
 }
-
 

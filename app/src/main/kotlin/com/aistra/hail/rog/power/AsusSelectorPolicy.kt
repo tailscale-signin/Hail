@@ -1,9 +1,12 @@
 package com.aistra.hail.rog.power
 
-import com.aistra.hail.rog.RogNativeMode
-
-/** Only the tested Dynamic-to-Ultra transition may be automated. */
+/** X Mode and unreadable game-mode state take priority over automation. */
 internal object AsusSelectorPolicy {
-    fun mayAcquire(selector: String, mode: RogNativeMode?): Boolean =
-        selector == "9" && mode == RogNativeMode.DYNAMIC
+    data class Selectors(val global: Int?, val system: Int?, val game: Int?) {
+        val mode get() = com.aistra.hail.rog.RogNativeModeProfile.decode(global, system, game)
+        val xModePossible get() = game != 0 || global == 5 || system == 5
+        fun permits(from: Int?, to: Int?): Boolean =
+            !xModePossible && global in setOf(from, to) && system in setOf(from, to) &&
+                global != null && system != null
+    }
 }

@@ -7,6 +7,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import android.content.pm.ApplicationInfo
 import android.os.Build
@@ -69,6 +73,16 @@ internal object BatterySaverRuntime {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        if (RogDevice.isAsus) {
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) { wake.trySend(Unit) }
+            }
+            runCatching {
+                app.contentResolver.registerContentObserver(Settings.Global.getUriFor(AsusModeController.GLOBAL), false, observer)
+                app.contentResolver.registerContentObserver(Settings.System.getUriFor(AsusModeController.SYSTEM), false, observer)
+                app.contentResolver.registerContentObserver(Settings.Global.getUriFor("asus_gamemode"), false, observer)
+            }
+        }
         scope.launch {
             for (task in tasks) {
                 lock.withLock {
@@ -106,8 +120,9 @@ internal object BatterySaverRuntime {
             while (isActive) {
                 lock.withLock { safelyReconcile(app) }
                 // No polling while there is no policy or recovery debt.
+                val native = UnifiedPowerEngine.nativeQualified(app)
                 val busy = runCatching { val s = BatterySaverStore(app)
-                    s.global || s.apps().isNotEmpty() || UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
+                    native || s.global || s.apps().isNotEmpty() || UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
                 if (busy) withTimeoutOrNull(60_000L) { wake.receive() } else wake.receive()
             }
         }
@@ -241,7 +256,7 @@ internal object BatterySaverRuntime {
         val initialExpiry = saved.filter { it.enabled && it.pkg != foreground && it.exemptUntil > now }
             .minOfOrNull { it.exemptUntil }
         try {
-            BatteryRecoveryWork.sync(context, store.global || saved.isNotEmpty() || UnifiedPowerEngine.hasPending(context),
+            BatteryRecoveryWork.sync(context, UnifiedPowerEngine.nativeQualified(context) || store.global || saved.isNotEmpty() || UnifiedPowerEngine.hasPending(context),
                 initialExpiry, now)
         } catch (error: Exception) {
             messages += "Recovery scheduling unavailable: ${error.message}"
@@ -295,7 +310,7 @@ internal object BatterySaverRuntime {
             acquire = RogPowerControls.available, generation = generation)
         messages += result.messages
         try {
-            BatteryRecoveryWork.sync(context, wanted || updated.isNotEmpty() || result.pending > 0, expiry, now)
+            BatteryRecoveryWork.sync(context, UnifiedPowerEngine.nativeQualified(context) || wanted || updated.isNotEmpty() || result.pending > 0, expiry, now)
         } catch (error: Exception) {
             messages += "Recovery scheduling unavailable: ${error.message}"
         }
