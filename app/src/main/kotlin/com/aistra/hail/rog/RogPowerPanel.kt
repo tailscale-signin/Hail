@@ -93,6 +93,27 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         Text("Uses the native ASUS tile once; verifies all three mode indicators. Turning off X Mode lets ASUS choose the restored profile. No automatic retries or direct settings writes.")
     }
     Button(onClick = { openModes() }) { Text("Open ASUS system modes (Dynamic / Ultra Durable / Advanced)") }
+    var showReference by remember { mutableStateOf(false) }
+    val reference = remember(context) {
+        runCatching { context.assets.open("rog/ai2501-power-modes.txt").bufferedReader().use { it.readText() } }.getOrNull()
+    }
+    if (reference != null) {
+        Text("AI2501 power-mode reference", style = MaterialTheme.typography.titleMedium)
+        Text("Supplied capture for firmware 36.0810.1810.96. Reference only; current device settings may differ.",
+            style = MaterialTheme.typography.bodySmall)
+        Text("Dynamic: 9 · X Mode: 5 · Ultra Durable: 11", style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = { showReference = !showReference }) {
+            Text(if (showReference) "Hide reference log" else "Show reference log")
+        }
+        if (showReference) {
+            Text(reference, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = {
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText("ASUS power-mode reference", reference))
+                result = "Reference log copied"
+            }) { Text("Copy reference log") }
+        }
+    }
     Text("ASUS mode discovery", style = MaterialTheme.typography.titleMedium)
     Text("Select each mode in ASUS settings, return here, and capture it. No unknown OEM settings are written.")
     listOf("Dynamic", "X Mode", "Ultra Durable", "Advanced / other").forEach { mode ->
@@ -144,4 +165,5 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     if (result.isNotEmpty()) Text(result)
     Spacer(Modifier.height(4.dp))
 }
+
 
