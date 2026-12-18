@@ -185,7 +185,7 @@ internal object AsusModeController {
             if (pending.isNotEmpty()) {
                 val keep = active && pending.all { it.original == "9" && it.requested == "11" } &&
                     current.mode == RogNativeMode.ULTRA_DURABLE
-                if (keep) return listOf("ASUS Ultra Durable selectors confirmed")
+                if (keep) return Decision(listOf("ASUS Ultra Durable selectors confirmed"))
                 restore(context, messages)
                 if (journal.read().any { it.key in keys }) return Decision(messages)
             }
