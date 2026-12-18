@@ -15,6 +15,7 @@ import com.aistra.hail.firewall.firewall.AsusFirewallBackend
 import com.aistra.hail.firewall.firewall.HybridFirewallPolicy
 import com.aistra.hail.firewall.firewall.NetworkScope
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -25,7 +26,10 @@ import androidx.core.view.WindowInsetsCompat
 /** Assisted native configuration and local, firmware-scoped qualification notes. */
 class HybridFirewallActivity : BaseActivity() {
     private lateinit var content: LinearLayout
+    private lateinit var scroll: ScrollView
     private var report = ""
+    private var showDiagnostics = false
+    private var showTests = false
     private val tests = listOf(
         "wifi" to R.string.hail_hybrid_wifi, "mobile" to R.string.hail_hybrid_mobile,
         "vpn" to R.string.hail_hybrid_vpn, "ipv4" to R.string.hail_hybrid_ipv4,
@@ -35,6 +39,8 @@ class HybridFirewallActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        showDiagnostics = savedInstanceState?.getBoolean("diagnostics") ?: false
+        showTests = savedInstanceState?.getBoolean("tests") ?: false
         enableEdgeToEdge()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val toolbar = MaterialToolbar(this).apply {
@@ -43,7 +49,7 @@ class HybridFirewallActivity : BaseActivity() {
             setNavigationOnClickListener { finish() }
         }
         root.addView(toolbar, ViewGroup.LayoutParams(-1, -2))
-        val scroll = ScrollView(this)
+        scroll = ScrollView(this)
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = (16 * resources.displayMetrics.density).toInt()
@@ -57,6 +63,12 @@ class HybridFirewallActivity : BaseActivity() {
             insets
         }
         setContentView(root)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("diagnostics", showDiagnostics)
+        outState.putBoolean("tests", showTests)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
@@ -88,8 +100,35 @@ class HybridFirewallActivity : BaseActivity() {
         })
     }
 
-    private fun render() {
-        content.removeAllViews()
+    private fun section(title: String, description: String, body: () -> Unit) {
+        val parent = content
+        val density = resources.displayMetrics.density
+        val padding = (16 * density).toInt()
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding, padding, padding)
+        }
+        val card = MaterialCardView(this).apply {
+            radius = 14 * density
+            cardElevation = 0f
+            addView(inner)
+        }
+        parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = (12 * density).toInt()
+        })
+        content = inner
+        try {
+            inner.addView(TextView(this).apply {
+                text = title
+                textSize = 20f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                ViewCompat.setAccessibilityHeading(this, true)
+            })
+            text(description)
+            body()
+        } finally { content = parent }
+    }
+
         val capability = AsusFirewallBackend.scan(this)
         val network = AsusFirewallBackend.network(this)
         val nativeUi = capability.screens.isNotEmpty() || capability.launcher != null
@@ -114,41 +153,65 @@ class HybridFirewallActivity : BaseActivity() {
             appendLine("Link addresses IPv4 / IPv6: ${network.ipv4} / ${network.ipv6}")
             append("VPN slot: Hail does not create a VPN")
         }
-        intent.getStringExtra(EXTRA_PACKAGE)?.let { packageName ->
-            text(getString(R.string.hail_hybrid_selected_app, packageName))
-            textButton("Open selected app network settings") {
-                if (!AsusFirewallBackend.openAppNetwork(this, packageName))
-                    Toast.makeText(this, R.string.hail_hybrid_unavailable, Toast.LENGTH_LONG).show()
+        section("Firewall overview", "ASUS Mobile Manager and Hail") {
+            text(if (nativeUi) "ASUS settings available · Manual configuration"
+                else "ASUS settings unavailable on this device")
+            text("Hail keeps its own firewall rules. ASUS rules are managed in Mobile Manager and are not synchronized.")
+            button(R.string.hail_hybrid_open, nativeUi) {
+                if (!AsusFirewallBackend.open(this)) Toast.makeText(this,
+                    R.string.hail_hybrid_unavailable, Toast.LENGTH_LONG).show()
+            }
+            intent.getStringExtra(EXTRA_PACKAGE)?.let { packageName ->
+                text(getString(R.string.hail_hybrid_selected_app, packageName))
+                textButton("Open selected app network settings") {
+                    if (!AsusFirewallBackend.openAppNetwork(this, packageName))
+                        Toast.makeText(this, R.string.hail_hybrid_unavailable, Toast.LENGTH_LONG).show()
+                }
             }
         }
-        text(getString(R.string.hail_hybrid_help))
-        button(R.string.hail_hybrid_open, capability.installed) {
-            if (!AsusFirewallBackend.open(this)) Toast.makeText(this,
-                R.string.hail_hybrid_unavailable, Toast.LENGTH_LONG).show()
+        section("Connection status", "Current device network") {
+            text("Transport · ${network.transports.joinToString().ifEmpty { "Unknown" }}")
+            text("IPv4 · ${if (network.ipv4) "Present" else "Not observed"}")
+            text("IPv6 · ${if (network.ipv6) "Present" else "Not observed"}")
+            text("These values describe the active network. They do not verify app firewall rules.")
         }
-        text(report, selectable = true)
-        button(R.string.hail_hybrid_refresh) { render() }
-        button(R.string.hail_hybrid_copy) {
-            getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Hail firewall diagnostics", report))
-            Toast.makeText(this, R.string.hail_hybrid_copied, Toast.LENGTH_SHORT).show()
+        section("Diagnostics", "Permission and interface discovery") {
+            textButton(if (showDiagnostics) "Hide diagnostics" else "Show diagnostics") {
+                showDiagnostics = !showDiagnostics
+                render()
+            }
+            if (showDiagnostics) {
+                text(report, selectable = true)
+                button(R.string.hail_hybrid_refresh) { render() }
+                button(R.string.hail_hybrid_copy) {
+                    getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Hail firewall diagnostics", report))
+                    Toast.makeText(this, R.string.hail_hybrid_copied, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
-        text(getString(R.string.hail_hybrid_tests))
-        text(getString(R.string.hail_hybrid_test_help))
-        // A firmware or OEM update invalidates all previous manual observations.
-        val prefs = getSharedPreferences("hybrid_firewall_notes", Context.MODE_PRIVATE)
-        val identity = "${Build.FINGERPRINT}|${capability.version ?: "absent"}"
-        if (prefs.getString("identity", null) != identity) {
-            prefs.edit().clear().putString("identity", identity).apply()
+        section(getString(R.string.hail_hybrid_tests), "Optional manual test notes") {
+            textButton(if (showTests) "Hide test notes" else "Show test notes") {
+                showTests = !showTests
+                render()
+            }
+            if (showTests) {
+                text(getString(R.string.hail_hybrid_test_help))
+                val prefs = getSharedPreferences("hybrid_firewall_notes", Context.MODE_PRIVATE)
+                val identity = "${Build.FINGERPRINT}|${capability.version ?: "absent"}"
+                if (prefs.getString("identity", null) != identity) {
+                    prefs.edit().clear().putString("identity", identity).apply()
+                }
+                tests.forEach { (key, label) ->
+                    content.addView(MaterialCheckBox(this).apply {
+                        setText(label)
+                        isChecked = prefs.getBoolean(key, false)
+                        setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply() }
+                    })
+                }
+                text(getString(R.string.hail_hybrid_ownership))
+            }
         }
-        tests.forEach { (key, label) ->
-            content.addView(MaterialCheckBox(this).apply {
-                setText(label)
-                isChecked = prefs.getBoolean(key, false)
-                setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply() }
-            })
-        }
-        text(getString(R.string.hail_hybrid_ownership))
-        text(getString(R.string.hail_hybrid_help))
+        scroll.post { scroll.scrollTo(0, previousScroll) }
     }
 
     companion object {
@@ -159,4 +222,3 @@ class HybridFirewallActivity : BaseActivity() {
         }
     }
 }
-

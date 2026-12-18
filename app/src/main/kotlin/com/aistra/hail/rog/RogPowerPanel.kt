@@ -24,7 +24,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: LifecycleOwner) {
+internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: LifecycleOwner,
+    onNativeModeChanged: (String?) -> Unit) {
     val connection by ShizukuConnection.state.collectAsState()
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -71,75 +72,151 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             }
         }
     }
+    LaunchedEffect(nativeState) { onNativeModeChanged(nativeState?.mode?.label) }
     fun openModes() {
         val opened = RogPowerControls.openNativeModes(context)
         result = if (opened) "Choose System modes in native ASUS settings" else "Open Settings → Battery → System modes manually"
     }
     val unified by BatterySaverRuntime.state.collectAsState()
-    Text("Hail Battery Saver", style = MaterialTheme.typography.titleLarge)
-    Text("${unified.apps.count { it.enabled }} managed apps · ${unified.apps.count { it.exemptUntil > 0 }} exemptions · ${unified.pending} saved system settings")
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("Global battery saving")
-        Switch(checked = unified.global, enabled = !busy && BatterySaverRuntime.supported && RogPowerControls.available,
-            onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, global = enabled) } })
-    }
-    Text("Selected Home apps request system power saving while in the foreground. Android background restrictions remain per app.")
-    Text("Display saving", style = MaterialTheme.typography.titleMedium)
-    DisplaySaving.entries.forEach { profile ->
-        FilterChip(selected = unified.display == profile, enabled = !busy && BatterySaverRuntime.supported,
-            onClick = { task { BatterySaverRuntime.configure(context, display = profile) } },
-            label = { Text(if (profile == DisplaySaving.EXTREME) "Extreme · lowest supported" else "Adaptive · up to 60 Hz") })
-    }
-    Text("Adaptive uses supported display modes. The panel and app rendering rates may differ.", style = MaterialTheme.typography.bodySmall)
-    Text(unified.message, style = MaterialTheme.typography.bodySmall)
-    OutlinedButton(enabled = !busy, onClick = { task {
-        val report = AsusModeController.diagnosticReport(context)
-        context.getSystemService(android.content.ClipboardManager::class.java)
-            ?.setPrimaryClip(android.content.ClipData.newPlainText("Hail ASUS mode diagnostics", report))
-        result = "ASUS automation diagnostics copied"
-    } }) { Text("Copy ASUS automation diagnostics") }
-    if (android.os.Build.VERSION.SDK_INT >= 33) {
-        OutlinedButton(onClick = {
-            runCatching { context.startActivity(android.content.Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }
-        }) { Text("App battery notification settings") }
-    }
-    Text(if (nativeAutomatic) "Automatic ASUS selectors enabled on this firmware. Dynamic is the baseline; manual X Mode takes priority."
-        else "Automatic ASUS selectors are disabled or unavailable on this firmware.")
-    if (RogPowerControls.nativeProfileAvailable) {
-        if (nativeAutomatic) {
-            OutlinedButton(enabled = !busy, onClick = { task {
-                try { result = UnifiedPowerEngine.disableNative(context) }
-                finally {
-                    nativeQualified = UnifiedPowerEngine.nativeQualified(context)
-                    nativeAutomatic = UnifiedPowerEngine.nativeAutomatic(context)
-                    BatterySaverRuntime.refresh()
-                }
-            } }) { Text("Disable automatic ASUS profile") }
-        } else {
-            OutlinedButton(enabled = !busy, onClick = { task {
-                try { result = UnifiedPowerEngine.enableNative(context) }
-                finally {
-                    nativeAutomatic = UnifiedPowerEngine.nativeAutomatic(context)
-                    BatterySaverRuntime.refresh()
-                }
-            } }) { Text("Enable automatic ASUS profile") }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var showStatus by remember { mutableStateOf(false) }
+    val selected = unified.apps.firstOrNull { it.enabled && it.pkg == unified.foreground }
+    val warnings = unified.message.lineSequence().filter { line ->
+        listOf("failed", "unavailable", "pending", "not confirmed", "requires", "could not")
+            .any { line.contains(it, ignoreCase = true) }
+    }.distinct().toList()
+    RogConsoleCard {
+        RogSectionTitle("POWER CONTROL", "Foreground policies and device state")
+        Text("Hail Battery Saver", style = MaterialTheme.typography.headlineSmall)
+        Text(when {
+            unified.global -> "Global policy enabled"
+            selected != null -> "Managed app in foreground"
+            else -> "Waiting for a managed app"
+        }, color = RogCyan, style = MaterialTheme.typography.titleMedium)
+        Text("${unified.apps.count { it.enabled }} managed apps · ${unified.pending} saved settings",
+            style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Global battery saving", style = MaterialTheme.typography.titleMedium)
+                Text("Apply beyond selected apps", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = unified.global, enabled = !busy && BatterySaverRuntime.supported && RogPowerControls.available,
+                onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, global = enabled) } })
         }
-        if (AsusModeController.canRestorePrior(context)) {
-            Text("A previous native test passed before an external baseline change failed. Select Dynamic in ASUS settings to restore that approval.")
+        HorizontalDivider()
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Android Battery Saver", style = MaterialTheme.typography.titleMedium)
+                Text(when (observedSaver) { true -> "Device reports on"; false -> "Device reports off"; null -> "State unknown" },
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = observedSaver == true, enabled = !busy && observedSaver != null && RogPowerControls.available,
+                onCheckedChange = { enabled -> task { result = RogPowerControls.setAndroidSaver(context, enabled) } })
+        }
+        if (warnings.isNotEmpty()) {
+            HorizontalDivider()
+            Text("Power policy needs attention", color = RogAmber, style = MaterialTheme.typography.titleSmall)
+            Text(warnings.first(), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { showStatus = true }) { Text("Show status details below") }
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (result.isNotEmpty()) {
+            Text(result, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { result = "" }) { Text("Dismiss message") }
+        }
+    }
+    RogConsoleCard {
+        RogSectionTitle("DISPLAY", "Requested refresh rate while saving")
+        DisplaySaving.entries.forEach { profile ->
+            FilterChip(selected = unified.display == profile, enabled = !busy && BatterySaverRuntime.supported,
+                onClick = { task { BatterySaverRuntime.configure(context, display = profile) } },
+                label = { Text(if (profile == DisplaySaving.EXTREME) "Lowest supported" else "Adaptive · up to 60 Hz") })
+        }
+        Text("The display mode and app frame rate may differ.", style = MaterialTheme.typography.bodySmall)
+        Text("Long-press an app on Home to manage its battery policy.", style = MaterialTheme.typography.bodySmall)
+    }
+    RogConsoleCard {
+        RogSectionTitle("ASUS SYSTEM MODE", "Dynamic baseline · manual X Mode takes priority")
+        Text(nativeState?.mode?.label ?: "Profile unavailable", style = MaterialTheme.typography.titleLarge,
+            color = if (nativeState?.mode != null) RogGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (nativeAutomatic) "Automatic Ultra Durable requests enabled"
+            else "Automatic ASUS requests disabled or unavailable", style = MaterialTheme.typography.bodySmall)
+        if (RogPowerControls.nativeProfileAvailable) {
             OutlinedButton(enabled = !busy, onClick = { task {
-                try { result = UnifiedPowerEngine.restorePriorNative(context) }
+                try { result = if (nativeAutomatic) UnifiedPowerEngine.disableNative(context)
+                    else UnifiedPowerEngine.enableNative(context) }
                 finally {
-                    nativeQualified = UnifiedPowerEngine.nativeQualified(context)
                     nativeAutomatic = UnifiedPowerEngine.nativeAutomatic(context)
+                    nativeQualified = UnifiedPowerEngine.nativeQualified(context)
                     BatterySaverRuntime.refresh()
                 }
-            } }) { Text("Restore previous ASUS verification") }
+            } }) { Text(if (nativeAutomatic) "Disable automatic ASUS mode" else "Enable automatic ASUS mode") }
         }
-        Text(if (nativeQualified) "Native profile confirmed by you." else
-            "Selector readback is available; physical power savings remain unverified.")
-        OutlinedButton(enabled = !busy, onClick = { confirmQualification = true }) {
-            Text("Test automatic ASUS Ultra Durable")
+        Button(onClick = { openModes() }) { Text("Open ASUS system modes") }
+        if (RogPowerControls.nativeProfileAvailable && connection.ready) {
+            val mode = nativeState?.mode
+            val turnOn = mode != RogNativeMode.X_MODE
+            OutlinedButton(enabled = !busy && nativeState?.tileConfigured == true &&
+                nativeState?.chargingMode != null && RogNativeModeProfile.mayToggle(mode, turnOn),
+                onClick = { task {
+                    nativeState = null
+                    try { result = RogPowerControls.requestXMode(turnOn) }
+                    finally {
+                        nativeState = try { RogPowerControls.nativeModeState() }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { null }
+                    }
+                } }) { Text(if (turnOn) "Request X Mode (experimental)" else "Turn off X Mode (experimental)") }
+        }
+    }
+    RogConsoleCard {
+        RogSectionTitle("STATUS", "Observed state and recovery")
+        TextButton(onClick = { showStatus = !showStatus }) {
+            Text(if (showStatus) "Hide policy status" else "Show policy status")
+        }
+        if (showStatus) {
+            Text(unified.message.ifBlank { "No status details available" }, style = MaterialTheme.typography.bodySmall)
+            nativeState?.let { Text(it.evidence, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+    RogConsoleCard {
+        RogSectionTitle("ADVANCED", "Diagnostics and native profile testing")
+        TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+            Text(if (showDiagnostics) "Hide diagnostics" else "Show diagnostics")
+        }
+        if (showDiagnostics) {
+            OutlinedButton(enabled = !busy, onClick = { task {
+                val report = AsusModeController.diagnosticReport(context)
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText("Hail ASUS mode diagnostics", report))
+                result = "ASUS automation diagnostics copied"
+            } }) { Text("Copy ASUS diagnostics") }
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                OutlinedButton(onClick = {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }
+                }) { Text("Notification settings") }
+            }
+            if (RogPowerControls.nativeProfileAvailable) {
+                if (AsusModeController.canRestorePrior(context)) {
+                    Text("Select Dynamic in ASUS settings before restoring the previous verification.")
+                    OutlinedButton(enabled = !busy, onClick = { task {
+                        try { result = UnifiedPowerEngine.restorePriorNative(context) }
+                        finally {
+                            nativeQualified = UnifiedPowerEngine.nativeQualified(context)
+                            nativeAutomatic = UnifiedPowerEngine.nativeAutomatic(context)
+                            BatterySaverRuntime.refresh()
+                        }
+                    } }) { Text("Restore previous verification") }
+                }
+                Text(if (nativeQualified) "Native profile confirmed by you." else
+                    "Physical power savings remain unverified.")
+                OutlinedButton(enabled = !busy, onClick = { confirmQualification = true }) {
+                    Text("Test Ultra Durable")
+                }
+            }
         }
     }
     if (confirmQualification) {
@@ -181,125 +258,71 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             confirmButton = { TextButton(onClick = { answer.complete(true) }) { Text("Ultra Durable is selected") } },
             dismissButton = { TextButton(onClick = { answer.complete(false) }) { Text("It did not switch") } })
     }
-    HorizontalDivider()
-    Text("Power & performance modes", style = MaterialTheme.typography.titleLarge)
-    listOf(RogNativeMode.ULTRA_DURABLE, RogNativeMode.DYNAMIC, RogNativeMode.X_MODE).forEach { mode ->
-        val active = nativeState?.mode == mode
-        val description = when (mode) {
-            RogNativeMode.ULTRA_DURABLE -> "Battery-focused ASUS profile"
-            RogNativeMode.DYNAMIC -> "Balanced ASUS profile"
-            RogNativeMode.X_MODE -> "Performance-focused ASUS profile"
+    if (showDiagnostics) RogConsoleCard {
+        RogSectionTitle("DEVICE EVIDENCE", "Read-only captures and reference data")
+        var showReference by remember { mutableStateOf(false) }
+        val reference = remember(context) {
+            runCatching { context.assets.open("rog/ai2501-power-modes.txt").bufferedReader().use { it.readText() } }.getOrNull()
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column(Modifier.weight(1f)) {
-                Text(mode.label, color = if (active) RogRed else MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleMedium)
-                Text(description, style = MaterialTheme.typography.bodySmall)
+        if (reference != null) {
+            Text("AI2501 power-mode reference", style = MaterialTheme.typography.titleMedium)
+            Text("Supplied capture for firmware 36.0810.1810.96. Reference only; current device settings may differ.",
+                style = MaterialTheme.typography.bodySmall)
+            Text("Dynamic: 9 · X Mode: 5 · Ultra Durable: 11", style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { showReference = !showReference }) {
+                Text(if (showReference) "Hide reference log" else "Show reference log")
             }
-            if (active) Text("ACTIVE", color = RogGreen, style = MaterialTheme.typography.labelSmall)
+            if (showReference) {
+                Text(reference, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = {
+                    context.getSystemService(android.content.ClipboardManager::class.java)
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("ASUS power-mode reference", reference))
+                    result = "Reference log copied"
+                }) { Text("Copy reference log") }
+            }
         }
-    }
-    Text("Current ASUS profile: ${nativeState?.mode?.label ?: "Unknown / unverified"}", style = MaterialTheme.typography.titleMedium)
-    nativeState?.let { Text(it.evidence, style = MaterialTheme.typography.bodySmall) }
-    if (RogPowerControls.nativeProfileAvailable && connection.ready) {
-        OutlinedButton(enabled = !busy, onClick = { task { nativeState = RogPowerControls.nativeModeState() } }) {
-            Text("Refresh native mode")
+        Text("ASUS mode discovery", style = MaterialTheme.typography.titleMedium)
+        Text("Select each mode in ASUS settings, return here, and capture it. No unknown OEM settings are written.")
+        listOf("Dynamic", "X Mode", "Ultra Durable", "Advanced / other").forEach { mode ->
+            OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
+                onClick = { task {
+                    val snapshot = RogPowerControls.nativeModeSnapshot()
+                    val expected = RogNativeMode.entries.firstOrNull { it.label == mode }
+                    val observed = RogNativeModeProfile.decodeSnapshot(snapshot)
+                    if (RogPowerControls.nativeProfileAvailable && expected != null && expected != observed) {
+                        result = "Capture rejected: expected $mode, observed ${observed?.label ?: "unknown or inconsistent"}. Select the native mode and retry."
+                    } else {
+                        captured = captured + (mode to snapshot)
+                        result = "$mode capture: ${snapshot.size} relevant settings"
+                    }
+                } }) { Text(if (mode in captured) "Recapture $mode" else "Capture $mode") }
         }
-        val mode = nativeState?.mode
-        val turnOn = mode != RogNativeMode.X_MODE
-        Button(enabled = !busy && nativeState?.tileConfigured == true &&
-            nativeState?.chargingMode != null &&
-            RogNativeModeProfile.mayToggle(mode, turnOn), onClick = { task {
-                // Clear old observation before a potentially uncertain request.
-                nativeState = null
-                try { result = RogPowerControls.requestXMode(turnOn) }
-                finally {
-                    nativeState = try { RogPowerControls.nativeModeState() }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { null }
-                }
-            } }) { Text(if (turnOn) "Request X Mode (experimental)" else "Turn X Mode off (experimental)") }
-        Text("Uses the native ASUS tile once; verifies all three mode indicators. Turning off X Mode lets ASUS choose the restored profile. No automatic retries or direct settings writes.")
-    }
-    Button(onClick = { openModes() }) { Text("Open ASUS system modes (Dynamic / Ultra Durable / Advanced)") }
-    var showReference by remember { mutableStateOf(false) }
-    val reference = remember(context) {
-        runCatching { context.assets.open("rog/ai2501-power-modes.txt").bufferedReader().use { it.readText() } }.getOrNull()
-    }
-    if (reference != null) {
-        Text("AI2501 power-mode reference", style = MaterialTheme.typography.titleMedium)
-        Text("Supplied capture for firmware 36.0810.1810.96. Reference only; current device settings may differ.",
-            style = MaterialTheme.typography.bodySmall)
-        Text("Dynamic: 9 · X Mode: 5 · Ultra Durable: 11", style = MaterialTheme.typography.bodyMedium)
-        TextButton(onClick = { showReference = !showReference }) {
-            Text(if (showReference) "Hide reference log" else "Show reference log")
+        if (captured.size >= 2) {
+            val keys = captured.values.flatMap { it.keys }.distinct().sorted().filter { key ->
+                captured.values.mapNotNull { it[key] }.distinct().size > 1
+            }
+            Text("Differential OEM settings: ${keys.size}")
+            keys.take(20).forEach { key ->
+                Text("$key · " + captured.entries.joinToString { (label, values) -> "$label=${values[key] ?: "?"}" },
+                    style = MaterialTheme.typography.bodySmall)
+            }
         }
-        if (showReference) {
-            Text(reference, style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(onClick = {
-                context.getSystemService(android.content.ClipboardManager::class.java)
-                    ?.setPrimaryClip(android.content.ClipData.newPlainText("ASUS power-mode reference", reference))
-                result = "Reference log copied"
-            }) { Text("Copy reference log") }
-        }
-    }
-    Text("ASUS mode discovery", style = MaterialTheme.typography.titleMedium)
-    Text("Select each mode in ASUS settings, return here, and capture it. No unknown OEM settings are written.")
-    listOf("Dynamic", "X Mode", "Ultra Durable", "Advanced / other").forEach { mode ->
         OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
-            onClick = { task {
-                val snapshot = RogPowerControls.nativeModeSnapshot()
-                val expected = RogNativeMode.entries.firstOrNull { it.label == mode }
-                val observed = RogNativeModeProfile.decodeSnapshot(snapshot)
-                if (RogPowerControls.nativeProfileAvailable && expected != null && expected != observed) {
-                    result = "Capture rejected: expected $mode, observed ${observed?.label ?: "unknown or inconsistent"}. Select the native mode and retry."
-                } else {
-                    captured = captured + (mode to snapshot)
-                    result = "$mode capture: ${snapshot.size} relevant settings"
-                }
-            } }) { Text(if (mode in captured) "Recapture $mode" else "Capture $mode") }
-    }
-    if (captured.size >= 2) {
-        val keys = captured.values.flatMap { it.keys }.distinct().sorted().filter { key ->
-            captured.values.mapNotNull { it[key] }.distinct().size > 1
-        }
-        Text("Differential OEM settings: ${keys.size}")
-        keys.take(20).forEach { key ->
-            Text("$key · " + captured.entries.joinToString { (label, values) -> "$label=${values[key] ?: "?"}" },
-                style = MaterialTheme.typography.bodySmall)
+            onClick = { task { tileEvidence = RogPowerControls.nativeTileEvidence() } }) { Text("Discover native power-mode Quick Settings tiles") }
+        if (tileEvidence.isNotEmpty()) Text(tileEvidence, style = MaterialTheme.typography.bodySmall)
+        if (captured.isNotEmpty() || tileEvidence.isNotEmpty()) {
+            TextButton(onClick = {
+                val report = "ASUS power modes · ${android.os.Build.FINGERPRINT}\n" +
+                    captured.entries.joinToString("\n") { (mode, values) ->
+                        "$mode:\n" + values.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}=${it.value}" }
+                    } + "\nNative activity candidates: " + RogPowerControls.nativeModeScreens(context)
+                        .joinToString { it.component.flattenToShortString() } + "\n" + tileEvidence
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText("ASUS power modes", report))
+                result = "Power mode discovery copied"
+            }) { Text("Copy power-mode evidence") }
+            TextButton(onClick = { captured = emptyMap(); tileEvidence = "" }) { Text("Clear captures") }
         }
     }
-    OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
-        onClick = { task { tileEvidence = RogPowerControls.nativeTileEvidence() } }) { Text("Discover native power-mode Quick Settings tiles") }
-    if (tileEvidence.isNotEmpty()) Text(tileEvidence, style = MaterialTheme.typography.bodySmall)
-    if (captured.isNotEmpty() || tileEvidence.isNotEmpty()) {
-        TextButton(onClick = {
-            val report = "ASUS power modes · ${android.os.Build.FINGERPRINT}\n" +
-                captured.entries.joinToString("\n") { (mode, values) ->
-                    "$mode:\n" + values.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}=${it.value}" }
-                } + "\nNative activity candidates: " + RogPowerControls.nativeModeScreens(context)
-                    .joinToString { it.component.flattenToShortString() } + "\n" + tileEvidence
-            context.getSystemService(android.content.ClipboardManager::class.java)
-                ?.setPrimaryClip(android.content.ClipData.newPlainText("ASUS power modes", report))
-            result = "Power mode discovery copied"
-        }) { Text("Copy power-mode evidence") }
-        TextButton(onClick = { captured = emptyMap(); tileEvidence = "" }) { Text("Clear captures") }
-    }
-    HorizontalDivider()
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Column(Modifier.weight(1f)) {
-            Text("Android Battery Saver")
-            Text(when (observedSaver) { true -> "On"; false -> "Off"; null -> "Unknown" },
-                style = MaterialTheme.typography.bodySmall)
-        }
-        Switch(checked = observedSaver == true, enabled = !busy && observedSaver != null && RogPowerControls.available,
-            onCheckedChange = { enabled -> task { result = RogPowerControls.setAndroidSaver(context, enabled) } })
-    }
-    Text("Android Battery Saver is separate from ASUS Ultra Durable. The OS may refuse changes while charging.")
-    Text("Per-app battery controls: long-press an app on Home. A verified Android background restriction adds a battery badge at the lower-right of its icon. Native ASUS settings remain available separately.")
-    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (result.isNotEmpty()) Text(result)
     Spacer(Modifier.height(4.dp))
 }
-
-

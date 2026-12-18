@@ -137,6 +137,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
     val initial = remember { BatteryReading.read(context) }
     val connection by ShizukuConnection.state.collectAsState()
     var page by rememberSaveable { mutableIntStateOf(0) }
+    var nativeMode by remember(connection.generation, connection.uid) { mutableStateOf<String?>(null) }
     val openBattery by activity.rogBatteryDestination.collectAsState()
     LaunchedEffect(openBattery) {
         if (openBattery) { page = 1; activity.rogBatteryDestination.value = false }
@@ -194,7 +195,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         when (page) {
                             0 -> {
-                                RogUnifiedSummary(context, s?.powerSaver) { page = it }
+                                RogUnifiedSummary(context, s?.powerSaver, nativeMode) { page = it }
                                 RogSectionTitle("SYSTEM MONITOR", "Live device telemetry · 10 s sample interval")
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     RogMetric("CPU", s?.cpuPeakMhz?.let { "$it MHz" } ?: "—", "Highest observed core clock", RogCyan, Modifier.weight(1f))
@@ -210,7 +211,9 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                                     RogTelemetryHistory(history) { history = emptyList() }
                                 }
                                 RogSectionTitle("SYSTEM MODES", "Native ASUS profile control")
-                                RogConsoleCard { RogPowerPanel(context, s?.powerSaver, owner) }
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    RogPowerPanel(context, s?.powerSaver, owner) { nativeMode = it }
+                                }
                                 RogSectionTitle("CPU / GPU TUNING", "Device-supported frequency capabilities")
                                 RogConsoleCard { RogClockPanel(context) { native("com.asus.gamecenter", "com.asus.armourycrate") } }
                                 RogConsoleCard {
@@ -263,32 +266,28 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
 
 
 @Composable
-private fun RogUnifiedSummary(context: Context, saver: Boolean?, navigate: (Int) -> Unit) {
+private fun RogUnifiedSummary(context: Context, saver: Boolean?, mode: String?, navigate: (Int) -> Unit) {
     val power by com.aistra.hail.rog.power.BatterySaverRuntime.state.collectAsState()
     val charging by com.aistra.hail.charging.ChargingRuntime.state.collectAsState()
-    val connection by ShizukuConnection.state.collectAsState()
-    var mode by remember(connection.generation) { mutableStateOf<String?>(null) }
-    LaunchedEffect(connection.generation, connection.ready) {
-        mode = if (RogPowerControls.nativeProfileAvailable) {
-            try { RogPowerControls.nativeModeState().mode?.label }
-            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
-        } else null
-    }
-    RogSectionTitle("UNIFIED POWER", "Requested policies and observed device states")
+    RogSectionTitle("UNIFIED POWER", "Live device state and Hail policies")
     RogConsoleCard {
-        Text("ASUS profile · ${mode ?: "Unverified"}")
-        Text("Android Battery Saver · ${when (saver) { true -> "On"; false -> "Off"; null -> "Unknown" }}")
-        Text("Display policy · ${power.display.name.lowercase()}")
-        Text("Managed apps · ${power.apps.count { it.enabled }}")
-        Text("Temporary exemptions · ${power.apps.count { it.exemptUntil > 0 }}")
-        Text("Saved system settings · ${power.pending}")
-        Text("Charging · ${charging.message}")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RogMetric("ASUS PROFILE", mode ?: "Unknown", "Native selector", RogCyan, Modifier.weight(1f))
+            RogMetric("ANDROID SAVER", when (saver) { true -> "On"; false -> "Off"; null -> "Unknown" },
+                "Device state", RogGreen, Modifier.weight(1f))
+        }
+        HorizontalDivider()
+        Text(if (power.global) "Global saving enabled" else "Per-app saving",
+            style = MaterialTheme.typography.titleMedium)
+        Text("${power.apps.count { it.enabled }} managed apps · ${power.display.name.lowercase()} display policy",
+            style = MaterialTheme.typography.bodySmall)
+        Text("Foreground · ${power.foreground ?: "None detected"}", style = MaterialTheme.typography.bodySmall)
+        Text("Charging · ${charging.message}", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { navigate(1) }) { Text("Battery") }
-            OutlinedButton(onClick = {
-                com.aistra.hail.firewall.ui.HybridFirewallActivity.open(context)
-            }) { Text("Firewall") }
+            OutlinedButton(onClick = { navigate(1) }) { Text("Charging") }
+            OutlinedButton(onClick = { com.aistra.hail.firewall.ui.HybridFirewallActivity.open(context) }) {
+                Text("Firewall")
+            }
         }
     }
 }
