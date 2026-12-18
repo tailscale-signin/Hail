@@ -10,8 +10,25 @@ internal object RogClockInventory {
         val governor: String?,
         val availableMhz: List<Long>,
         val governors: List<String>,
-        val writable: Boolean
+        val writable: Boolean,
+        val affectedCpus: List<Int>,
+        val scalingMinKhz: Long?,
+        val scalingMaxKhz: Long?,
+        val availableKhz: List<Long>,
+        val hardwareMinKhz: Long?,
+        val hardwareMaxKhz: Long?,
+        val currentKhz: Long?
     )
+
+    private fun positiveKhz(raw: String?): Long? =
+        raw?.toLongOrNull()?.takeIf { it in 1..10_000_000 }
+
+    /** Preserve sub-MHz values reported by cpufreq without locale-dependent rounding. */
+    fun formatKhz(khz: Long): String {
+        val whole = khz / 1000
+        val fraction = (khz % 1000).toString().padStart(3, '0').trimEnd('0')
+        return if (fraction.isEmpty()) whole.toString() else "$whole.$fraction"
+    }
 
     fun parse(report: String): List<Domain> {
         val result = mutableListOf<Domain>()
@@ -34,7 +51,16 @@ internal object RogClockInventory {
                 frequencies(if (cpu) "scaling_available_frequencies" else "gpu_available_frequencies")
                     .ifEmpty { frequencies("devfreq/available_frequencies") },
                 fields["scaling_available_governors"].orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() },
-                writable)
+                writable,
+                if (cpu) fields["affected_cpus"].orEmpty().split(Regex("\\s+"))
+                    .mapNotNull { it.toIntOrNull() }.filter { it in 0..4095 }.distinct() else emptyList(),
+                if (cpu) positiveKhz(fields["scaling_min_freq"]) else null,
+                if (cpu) positiveKhz(fields["scaling_max_freq"]) else null,
+                if (cpu) fields["scaling_available_frequencies"].orEmpty().split(Regex("\\s+"))
+                    .mapNotNull { positiveKhz(it) }.distinct().sorted() else emptyList(),
+                if (cpu) positiveKhz(fields["cpuinfo_min_freq"]) else null,
+                if (cpu) positiveKhz(fields["cpuinfo_max_freq"]) else null,
+                if (cpu) positiveKhz(fields["scaling_cur_freq"]) else null)
         }
         report.lineSequence().map { it.trim() }.forEach { line ->
             when {
@@ -56,3 +82,4 @@ internal object RogClockInventory {
         return result
     }
 }
+
