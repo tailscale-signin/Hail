@@ -81,6 +81,14 @@ internal fun RogClockPanel(context: Context, openNative: () -> Unit) {
             if (domain.name.startsWith("CPU ")) {
                 fun formatLimit(value: Long?) = value?.let(RogClockInventory::formatKhz) ?: "Unknown"
                 Text("Configured scaling limits: ${formatLimit(domain.scalingMinKhz)}–${formatLimit(domain.scalingMaxKhz)} MHz")
+                RogClockInventory.capPercent(domain)?.let { percent ->
+                    Text("Configured maximum: $percent% of reported hardware ceiling (not utilization)",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (domain.name == "GPU" && domain.currentMhz == null && domain.maxMhz == null && domain.minMhz == null) {
+                Text("GPU clock telemetry unavailable through the current privilege; no frequency inferred.",
+                    color = RogAmber, style = MaterialTheme.typography.bodySmall)
             }
             fun clock(khz: Long?, mhz: Long?) = khz?.let(RogClockInventory::formatKhz) ?: mhz?.toString() ?: "Unknown"
             Text("Reported limits: ${clock(domain.hardwareMinKhz, domain.minMhz)}–${clock(domain.hardwareMaxKhz, domain.maxMhz)} MHz")

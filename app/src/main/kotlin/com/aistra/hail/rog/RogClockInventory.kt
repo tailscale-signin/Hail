@@ -23,6 +23,14 @@ internal object RogClockInventory {
     private fun positiveKhz(raw: String?): Long? =
         raw?.toLongOrNull()?.takeIf { it in 1..10_000_000 }
 
+    /** Configured cap relative to the reported hardware ceiling, not CPU utilization. */
+    fun capPercent(domain: Domain): Int? {
+        val cap = domain.scalingMaxKhz ?: return null
+        val ceiling = domain.hardwareMaxKhz ?: return null
+        if (cap > ceiling || ceiling <= 0) return null
+        return ((cap * 100 + ceiling / 2) / ceiling).toInt()
+    }
+
     /** Preserve sub-MHz values reported by cpufreq without locale-dependent rounding. */
     fun formatKhz(khz: Long): String {
         val whole = khz / 1000

@@ -43,6 +43,18 @@ class RogPowerControlsTest {
         assertTrue(RogNativeModeProfile.confirmed(RogNativeMode.ULTRA_DURABLE, false))
     }
 
+    @Test fun duplicateReadbacksAndMislabeledCapturesAreNotTrusted() {
+        val readback = RogNativeModeProfile.parseReadback("global=9\nsystem=9\ngame=0\nglobal=5\ncharging=0")
+        assertNull(readback["global"])
+        assertNull(RogNativeModeProfile.decode(readback["global"]?.toIntOrNull(),
+            readback["system"]?.toIntOrNull(), readback["game"]?.toIntOrNull()))
+        val snapshot = mapOf("global:asus_sys_mode" to "11",
+            "system:asus_power_saver_mode" to "11", "global:asus_gamemode" to "0")
+        assertEquals(RogNativeMode.ULTRA_DURABLE, RogNativeModeProfile.decodeSnapshot(snapshot))
+        assertNull(RogNativeModeProfile.decodeSnapshot(snapshot - "global:asus_gamemode"))
+        assertNull(RogNativeModeProfile.decodeSnapshot(snapshot + ("system:asus_power_saver_mode" to "9")))
+    }
+
     @Test fun packageNamesAreValidated() {
         assertTrue(RogPowerControls.packageName("com.example_app.Power"))
         assertFalse(RogPowerControls.packageName("com.example;id"))

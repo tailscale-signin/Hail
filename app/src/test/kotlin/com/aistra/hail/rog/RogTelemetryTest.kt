@@ -75,6 +75,10 @@ class RogTelemetryTest {
         assertEquals("556.8", RogClockInventory.formatKhz(domains[0].availableKhz[1]))
         assertEquals(listOf(6, 7), domains[1].affectedCpus)
         assertEquals(2841600L, domains[1].scalingMaxKhz)
+        assertEquals(68, RogClockInventory.capPercent(domains[0]))
+        assertEquals(66, RogClockInventory.capPercent(domains[1]))
+        assertEquals(null, RogClockInventory.capPercent(domains[2]))
+        assertEquals(null, RogClockInventory.capPercent(domains[0].copy(scalingMaxKhz = 4000000L)))
         assertFalse(domains[2].writable)
         assertEquals(null, domains[2].maxMhz)
     }

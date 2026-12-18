@@ -16,6 +16,7 @@ import com.aistra.hail.utils.ShizukuConnection
 import com.aistra.hail.rog.power.BatterySaverRuntime
 import com.aistra.hail.rog.power.DisplaySaving
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -45,10 +46,17 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     }
     LaunchedEffect(owner, connection.generation, connection.uid, connection.ready) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            nativeState = if (!RogPowerControls.nativeProfileAvailable) null else try {
-                RogPowerControls.nativeModeState()
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
+            // Observe external OEM changes only while the panel is resumed.
+            while (true) {
+                if (!busy) {
+                    nativeState = if (!RogPowerControls.nativeProfileAvailable) null else try {
+                        RogPowerControls.nativeModeState()
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
+                    observedSaver = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode
+                }
+                delay(5_000L)
+            }
         }
     }
     fun openModes() {
@@ -106,6 +114,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         val mode = nativeState?.mode
         val turnOn = mode != RogNativeMode.X_MODE
         Button(enabled = !busy && nativeState?.tileConfigured == true &&
+            nativeState?.chargingMode != null &&
             RogNativeModeProfile.mayToggle(mode, turnOn), onClick = { task {
                 // Clear old observation before a potentially uncertain request.
                 nativeState = null
@@ -146,8 +155,14 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
             onClick = { task {
                 val snapshot = RogPowerControls.nativeModeSnapshot()
-                captured = captured + (mode to snapshot)
-                result = "$mode capture: ${snapshot.size} relevant settings"
+                val expected = RogNativeMode.entries.firstOrNull { it.label == mode }
+                val observed = RogNativeModeProfile.decodeSnapshot(snapshot)
+                if (RogPowerControls.nativeProfileAvailable && expected != null && expected != observed) {
+                    result = "Capture rejected: expected $mode, observed ${observed?.label ?: "unknown or inconsistent"}. Select the native mode and retry."
+                } else {
+                    captured = captured + (mode to snapshot)
+                    result = "$mode capture: ${snapshot.size} relevant settings"
+                }
             } }) { Text(if (mode in captured) "Recapture $mode" else "Capture $mode") }
     }
     if (captured.size >= 2) {

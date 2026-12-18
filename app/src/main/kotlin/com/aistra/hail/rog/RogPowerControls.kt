@@ -26,6 +26,21 @@ internal object RogNativeModeProfile {
     private const val FULL_TILE = "com.asus.gamecenter/com.asus.gamecenter.tile.XModeTileService"
     fun decode(global: Int?, system: Int?, game: Int?): RogNativeMode? =
         RogNativeMode.entries.firstOrNull { it.id == global && it.id == system && it.game == game }
+    fun decodeSnapshot(values: Map<String, String>): RogNativeMode? = decode(
+        values["global:asus_sys_mode"]?.toIntOrNull(),
+        values["system:asus_power_saver_mode"]?.toIntOrNull(),
+        values["global:asus_gamemode"]?.toIntOrNull())
+
+    /** Missing, duplicated or failed settings reads cannot confirm a mode. */
+    fun parseReadback(output: String): Map<String, String> {
+        val fields = output.lineSequence().map { it.split('=', limit = 2) }
+            .filter { it.size == 2 && it[0] in setOf("global", "system", "game", "charging", "tiles") }
+            .groupBy { it[0] }
+        return fields.mapNotNull { (key, rows) ->
+            rows.singleOrNull()?.let { key to it[1].trim() }
+        }.toMap()
+    }
+
     fun configured(tiles: String): Boolean =
         tiles.split(',').map { it.trim() }.any { it == "custom($TILE)" || it == "custom($FULL_TILE)" }
     fun mayToggle(mode: RogNativeMode?, enable: Boolean): Boolean =
@@ -164,16 +179,14 @@ internal object RogPowerControls {
     private suspend fun readNativeMode(): NativeModeState {
         check(nativeProfileAvailable) { "ASUS mode profile is not qualified for this firmware" }
         val script = """
+            set -e
             printf 'global='; settings --user 0 get global asus_sys_mode
             printf 'system='; settings --user 0 get system asus_power_saver_mode
             printf 'game='; settings --user 0 get global asus_gamemode
             printf 'charging='; settings --user 0 get global asus_sys_charging_mode
             printf 'tiles='; settings --user 0 get secure sysui_qs_tiles
         """.trimIndent()
-        val values = command("/system/bin/sh", "-c", script).lineSequence().mapNotNull {
-            val pair = it.split('=', limit = 2)
-            if (pair.size == 2) pair[0] to pair[1].trim() else null
-        }.toMap()
+        val values = RogNativeModeProfile.parseReadback(command("/system/bin/sh", "-c", script))
         val mode = RogNativeModeProfile.decode(values["global"]?.toIntOrNull(),
             values["system"]?.toIntOrNull(), values["game"]?.toIntOrNull())
         val tile = RogNativeModeProfile.configured(values["tiles"].orEmpty())
@@ -205,7 +218,8 @@ internal object RogPowerControls {
         // A configured component is evidence, not proof the OEM accepts a shell click.
         checkSession()
         command("/system/bin/cmd", "statusbar", "click-tile", RogNativeModeProfile.TILE)
-        repeat(4) {
+        var previousConfirmed: RogNativeMode? = null
+        repeat(5) {
             delay(1000L)
             checkSession()
             val after = readNativeMode()
@@ -213,8 +227,10 @@ internal object RogPowerControls {
             check(after.chargingMode == before.chargingMode) {
                 "Native charging selector changed or became unreadable; inspect ASUS battery settings. No automatic retry."
             }
-            if (RogNativeModeProfile.confirmed(after.mode, enable))
-                return@withLock "ASUS mode readback: ${after.mode?.label}. Hardware performance not independently verified."
+            val confirmed = after.mode?.takeIf { RogNativeModeProfile.confirmed(it, enable) }
+            if (confirmed != null && previousConfirmed == confirmed)
+                return@withLock "ASUS mode readback: ${confirmed.label} (two consistent samples). Hardware performance not independently verified."
+            previousConfirmed = confirmed
         }
         error("ASUS did not confirm the requested X Mode transition. Check native settings; no automatic retry.")
     }
