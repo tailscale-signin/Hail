@@ -102,6 +102,25 @@ internal fun RogClockPanel(context: Context, openNative: () -> Unit) {
             context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("ROG clock capabilities", report))
         }) { Text("Copy clock diagnostics") }
     }
+    val reference = remember(context) {
+        runCatching { context.assets.open("rog/ai2501-clock-inventory.txt").bufferedReader().use { it.readText() } }.getOrNull()
+    }
+    var showReference by remember { mutableStateOf(false) }
+    if (reference != null) {
+        Text("AI2501 clock inventory reference", style = MaterialTheme.typography.titleMedium)
+        Text("Supplied capture for firmware 36.0810.1810.96. This is not a live reading.",
+            style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { showReference = !showReference }) {
+            Text(if (showReference) "Hide reference inventory" else "Show reference inventory")
+        }
+        if (showReference) {
+            Text(reference, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = {
+                context.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("ROG clock inventory reference", reference))
+            }) { Text("Copy reference inventory") }
+        }
+    }
     Text("Direct overclocking: locked until a documented or qualified firmware interface exists.", color = RogAmber)
     Button(onClick = openNative) { Text("Open ASUS native performance tuning") }
     Text("Use X Mode in System modes for the available OEM performance profile. No thermal protection, voltage or clock limits are bypassed.")
