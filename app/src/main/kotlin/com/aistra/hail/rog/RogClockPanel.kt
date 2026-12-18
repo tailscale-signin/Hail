@@ -56,8 +56,8 @@ internal fun RogClockPanel(context: Context, openNative: () -> Unit) {
     val scope = rememberCoroutineScope()
     var report by remember(connection.generation, connection.uid) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    Text("Stock clock capability scan", style = MaterialTheme.typography.titleMedium)
-    Text("Read CPU policy clusters, stock frequency limits, available frequencies and governors, and GPU devfreq limits. A reported writable file is not proof that changing it is safe.")
+    Text("CPU & GPU inventory", style = MaterialTheme.typography.titleMedium)
+    Text("Read CPU policy clusters, affected CPUs, configured scaling limits, available frequencies and governors, and GPU devfreq limits. A reported writable file is not proof that changing it is safe.")
     OutlinedButton(enabled = !busy && connection.ready && RogPowerControls.available, onClick = {
         busy = true
         scope.launch {
@@ -70,12 +70,25 @@ internal fun RogClockPanel(context: Context, openNative: () -> Unit) {
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (report.isNotEmpty()) {
         val domains = remember(report) { RogClockInventory.parse(report) }
+        report.lineSequence().take(2).filter { it.startsWith("Firmware: ") || it.startsWith("Privilege: ") }
+            .forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
         domains.forEach { domain ->
             HorizontalDivider()
             Text(domain.name, style = MaterialTheme.typography.titleMedium, color = RogCyan)
-            Text("Reported limits: ${domain.minMhz ?: "?"}–${domain.maxMhz ?: "?"} MHz")
-            Text("Current: ${domain.currentMhz ?: "?"} MHz · Governor: ${domain.governor ?: "Unknown"}")
-            Text("Available clocks: " + domain.availableMhz.joinToString(", ").ifBlank { "Unavailable" } + " MHz",
+            if (domain.affectedCpus.isNotEmpty()) {
+                Text("Affected CPUs: " + domain.affectedCpus.joinToString(", "))
+            }
+            if (domain.name.startsWith("CPU ")) {
+                fun formatLimit(value: Long?) = value?.let(RogClockInventory::formatKhz) ?: "Unknown"
+                Text("Configured scaling limits: ${formatLimit(domain.scalingMinKhz)}–${formatLimit(domain.scalingMaxKhz)} MHz")
+            }
+            fun clock(khz: Long?, mhz: Long?) = khz?.let(RogClockInventory::formatKhz) ?: mhz?.toString() ?: "Unknown"
+            Text("Reported limits: ${clock(domain.hardwareMinKhz, domain.minMhz)}–${clock(domain.hardwareMaxKhz, domain.maxMhz)} MHz")
+            Text("Current: ${clock(domain.currentKhz, domain.currentMhz)} MHz · Governor: ${domain.governor ?: "Unknown"}")
+            val clocks = if (domain.availableKhz.isNotEmpty())
+                domain.availableKhz.map(RogClockInventory::formatKhz) else domain.availableMhz.map { it.toString() }
+            Text(if (clocks.isEmpty()) "Available clocks: Unavailable"
+                else "Available clocks: " + clocks.joinToString(", ") + " MHz",
                 style = MaterialTheme.typography.bodySmall)
             if (domain.governors.isNotEmpty()) Text("Governors: " + domain.governors.joinToString(", "))
             Text(if (domain.writable) "Shell reports writable; control unqualified" else "Write access restricted or unknown",
@@ -93,4 +106,5 @@ internal fun RogClockPanel(context: Context, openNative: () -> Unit) {
     Button(onClick = openNative) { Text("Open ASUS native performance tuning") }
     Text("Use X Mode in System modes for the available OEM performance profile. No thermal protection, voltage or clock limits are bypassed.")
 }
+
 
