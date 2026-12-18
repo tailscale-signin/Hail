@@ -1,5 +1,8 @@
 package com.aistra.hail.rog
 
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
@@ -124,7 +127,11 @@ internal object RogPowerControls {
             "Cannot establish existing Android background restriction"
         }
         if (restricted && before == "ignore") return@withLock "Android background restriction already active"
-        if (!restricted && before != "ignore") return@withLock "Android background restriction is not active"
+        if (!restricted && before != "ignore") {
+            // Preserve a policy changed outside Hail and retire our stale ownership record.
+            if (prefs.contains(key)) check(prefs.edit().remove(key).commit())
+            return@withLock "Android background policy already changed; external state preserved"
+        }
         check(!restricted || before in setOf("allow", "default")) { "Existing policy is not safe to replace; use native settings" }
         if (!restricted) check(prefs.contains(key)) {
             "This restriction was set outside Hail; use native battery settings to change it"
@@ -138,7 +145,7 @@ internal object RogPowerControls {
         check(after == target || target == "default" && after == "allow") {
             "Android policy not verified; inspect native app battery settings before retrying"
         }
-        if (!restricted) prefs.edit().remove(key).apply()
+        if (!restricted) check(prefs.edit().remove(key).commit())
         if (restricted) "Android background battery restriction verified" else "Android background restriction removed"
     }
 
@@ -222,6 +229,40 @@ internal object RogPowerControls {
         val runBackground = read("/system/bin/cmd", "appops", "get", "--user", "0", pkg, "RUN_IN_BACKGROUND")
         val bucket = read("/system/bin/am", "get-standby-bucket", "--user", "0", pkg)
         "App: $pkg\nFirmware: ${Build.FINGERPRINT}\nRUN_ANY_IN_BACKGROUND: $background\nRUN_IN_BACKGROUND: $runBackground\nStandby bucket: $bucket\nAndroid evidence only; ASUS proprietary app policy is not inferred."
+    }
+
+    data class NativeModeScreen(val component: ComponentName, val name: String)
+
+    /** Discover only exported, enabled ASUS activities the app is allowed to launch. */
+    @Suppress("DEPRECATION")
+    fun nativeModeScreens(context: Context): List<NativeModeScreen> {
+        if (!RogDevice.isAsus) return emptyList()
+        val pm = context.packageManager
+        val packages = listOf("com.asus.gamecenter", "com.asus.armourycrate", "com.asus.settings")
+        val modeName = Regex("system.?mode|power.?mode|battery.?mode|console", RegexOption.IGNORE_CASE)
+        return packages.flatMap { pkg ->
+            val info = try { pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES) }
+            catch (_: PackageManager.NameNotFoundException) { null }
+            info?.activities.orEmpty().filter { activity ->
+                activity.exported && activity.enabled && activity.applicationInfo.enabled &&
+                    modeName.containsMatchIn(activity.name) &&
+                    (activity.permission == null || pm.checkPermission(activity.permission, context.packageName) == PackageManager.PERMISSION_GRANTED)
+            }.map { NativeModeScreen(ComponentName(pkg, it.name), it.name.substringAfterLast('.')) }
+        }.sortedBy { if (it.name.contains("mode", true)) 0 else 1 }
+    }
+
+    fun openNativeModes(context: Context): Boolean {
+        val screens = nativeModeScreens(context)
+        val intents = screens.map { Intent().setComponent(it.component) } +
+            listOfNotNull(context.packageManager.getLaunchIntentForPackage("com.asus.gamecenter"),
+                context.packageManager.getLaunchIntentForPackage("com.asus.armourycrate"),
+                Intent(android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS))
+        return intents.any { intent ->
+            try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: RuntimeException) { false }
+        }
     }
 
     /** Read-only inventory of native quick settings mode tiles, not authorization to click them. */

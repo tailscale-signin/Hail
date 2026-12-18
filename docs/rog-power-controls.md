@@ -69,3 +69,12 @@ normal/bypass/normal test. Repeat independently on the other port. Current
 telemetry is battery current and does not establish USB power flow. Use an
 external meter under comparable idle and active loads. The runtime releases
 its own request and pauses automation after three sustained discharge samples.
+
+### Recovery scheduling
+
+Hail schedules a periodic recovery check while battery policies or restoration
+records exist. Paused apps also receive a delayed recovery request after leaving
+the foreground. Android may delay WorkManager execution during Doze or under
+background restrictions. Reopening Hail or reconnecting Shizuku also triggers
+reconciliation. Screen-off events release display settings promptly when the
+process is running. Notification actions are persisted before execution.

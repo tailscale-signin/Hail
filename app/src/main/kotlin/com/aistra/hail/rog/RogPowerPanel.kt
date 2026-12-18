@@ -52,8 +52,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         }
     }
     fun openModes() {
-        val opened = runCatching { context.startActivity(Intent("android.intent.action.POWER_USAGE_SUMMARY")) }.isSuccess ||
-            runCatching { context.startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) }.isSuccess
+        val opened = RogPowerControls.openNativeModes(context)
         result = if (opened) "Choose System modes in native ASUS settings" else "Open Settings → Battery → System modes manually"
     }
     val unified by BatterySaverRuntime.state.collectAsState()
@@ -61,13 +60,13 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     Text("${unified.apps.count { it.enabled }} managed apps · ${unified.apps.count { it.exemptUntil > 0 }} exemptions · ${unified.pending} saved system settings")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("Global battery saving")
-        Switch(checked = unified.global, enabled = !busy && RogPowerControls.available,
+        Switch(checked = unified.global, enabled = !busy && BatterySaverRuntime.supported && RogPowerControls.available,
             onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, global = enabled) } })
     }
     Text("Selected Home apps request system power saving while in the foreground. Android background restrictions remain per app.")
     Text("Display saving", style = MaterialTheme.typography.titleMedium)
     DisplaySaving.entries.forEach { profile ->
-        FilterChip(selected = unified.display == profile, enabled = !busy,
+        FilterChip(selected = unified.display == profile, enabled = !busy && BatterySaverRuntime.supported,
             onClick = { task { BatterySaverRuntime.configure(context, display = profile) } },
             label = { Text(if (profile == DisplaySaving.EXTREME) "Extreme · lowest supported" else "Adaptive · up to 60 Hz") })
     }
@@ -169,7 +168,8 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             val report = "ASUS power modes · ${android.os.Build.FINGERPRINT}\n" +
                 captured.entries.joinToString("\n") { (mode, values) ->
                     "$mode:\n" + values.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}=${it.value}" }
-                } + "\n" + tileEvidence
+                } + "\nNative activity candidates: " + RogPowerControls.nativeModeScreens(context)
+                    .joinToString { it.component.flattenToShortString() } + "\n" + tileEvidence
             context.getSystemService(android.content.ClipboardManager::class.java)
                 ?.setPrimaryClip(android.content.ClipData.newPlainText("ASUS power modes", report))
             result = "Power mode discovery copied"
