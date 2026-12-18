@@ -208,6 +208,25 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 }
                 if (showInventory) Text(inventory, style = MaterialTheme.typography.bodySmall)
                 Text("Power supply/port telemetry is a capability hint, not a verified USB power path. Use an external meter for physical verification.")
+                val reference = remember(context) {
+                    runCatching { context.assets.open("rog/ai2501-charging-capture.txt").bufferedReader().use { it.readText() } }.getOrNull()
+                }
+                var showReference by remember { mutableStateOf(false) }
+                if (reference != null) {
+                    Text("AI2501 charging capture reference", style = MaterialTheme.typography.titleMedium)
+                    Text("Supplied firmware .96 capture: global selector changed 0 → 1, pass_through stayed 1, and ASUS sysfs was inaccessible. Restored OFF and supervised testing were not recorded. The current readings alone do not establish bypass.",
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { showReference = !showReference }) {
+                        Text(if (showReference) "Hide charging reference" else "Show charging reference")
+                    }
+                    if (showReference) {
+                        Text(reference, style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = {
+                            requireNotNull(context.getSystemService(ClipboardManager::class.java))
+                                .setPrimaryClip(ClipData.newPlainText("Charging capture reference", reference))
+                        }) { Text("Copy charging reference") }
+                    }
+                }
                 OutlinedButton(onClick = {
                     val intent = Intent("android.intent.action.POWER_USAGE_SUMMARY")
                     try { context.startActivity(intent) } catch (_: android.content.ActivityNotFoundException) { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
@@ -260,3 +279,4 @@ class ChargingTileService : TileService() {
         else @Suppress("DEPRECATION") startActivityAndCollapse(intent)
     }
 }
+
