@@ -62,7 +62,15 @@ internal object UnifiedPowerEngine {
             "android_saver" -> {
                 require(value == "0" || value == "1")
                 RogPowerControls.command("/system/bin/cmd", "power", "set-mode", value)
-                delay(750)
+                // Android can acknowledge the command before the power state settles.
+                // Require two observed samples, with a bounded wait for charging restrictions.
+                var matches = 0
+                repeat(8) {
+                    delay(500)
+                    matches = if (read(context, key) == value) matches + 1 else 0
+                    if (matches >= 2) return
+                }
+                error("Android did not confirm Battery Saver; check charging and native battery settings")
             }
             "min_refresh_rate", "peak_refresh_rate" -> {
                 if (value == ABSENT) RogPowerControls.command("/system/bin/settings", "--user", "0", "delete", "system", key)
@@ -189,7 +197,11 @@ internal object UnifiedPowerEngine {
             val actual = runCatching {
                 context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.mode?.refreshRate
             }.getOrNull()
+            val requested = desired["peak_refresh_rate"]?.toFloatOrNull()
             messages += "Reported display mode: ${actual?.let { "$it Hz" } ?: "unknown"}"
+            if (requested != null && actual != null && actual > requested + 0.5f) {
+                messages += "Display is above the requested limit; Android or ASUS may override it"
+            }
         }
         Result(messages, journal.read().size)
     }
