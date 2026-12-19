@@ -1,6 +1,10 @@
 package com.aistra.hail.ui.home
 
 import android.os.Bundle
+import com.aistra.hail.rog.RogDevice
+import com.aistra.hail.rog.RogPowerControls
+import com.aistra.hail.rog.power.BatterySaverRuntime
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Build
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.utils.ManualFirewallState
@@ -73,6 +77,7 @@ import org.json.JSONArray
 
 class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAdapter.OnItemLongClickListener,
     MenuProvider {
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private var query: String = String()
     private var _binding: FragmentPagerBinding? = null
     private val binding get() = _binding!!
@@ -145,6 +150,25 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 AppMetadataRepository.invalidations.collect {
                     if (activeOperations == 0) updateCurrentList(origin = "metadata_invalidated")
+                }
+            }
+        }
+        if (RogDevice.isAsus) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    BatterySaverRuntime.state.collect { if (_binding != null) updateCurrentList(refreshMetadata = false, origin = "battery_policy") }
+                }
+            }
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    var previous: Triple<Boolean, Int?, Long>? = null
+                    ShizukuConnection.state.collect { connection ->
+                        val identity = Triple(connection.ready, connection.uid, connection.generation)
+                        if (identity != previous) {
+                            previous = identity
+                            if (_binding != null) updateCurrentList(refreshMetadata = false, origin = "rog_power_session")
+                        }
+                    }
                 }
             }
         }
@@ -284,6 +308,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             val protection = if (Build.VERSION.SDK_INT >= 30) ProtectionSnapshots.capture(app) else null
             protection?.let { (parentFragment as? HomeFragment)?.renderProtection(it) }
             (parentFragment as? HomeFragment)?.refreshUndo()
+            val power = BatterySaverRuntime.state.value
+            val managedApps = power.apps.filter { it.enabled }.associateBy { it.pkg }
             val rows = withContext(Dispatchers.Default) {
                 ordered.mapNotNull { row ->
                     ensureActive()
@@ -291,7 +317,9 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     val index = source.entries[pkg]?.search ?: AppSearchIndex(pkg, row.label)
                     if (!index.matches(search)) return@mapNotNull null
                     val target = protection?.target(AppKey.of(HPackages.myUserId, pkg))
-                    row.copy(firewallBlocked = target?.verified == true,
+                    row.copy(batteryManaged = pkg in managedApps,
+                        batteryPaused = (managedApps[pkg]?.exemptUntil ?: 0L) > 0L,
+                        batteryActive = pkg in managedApps && power.foreground == pkg && power.ultraConfirmed, firewallBlocked = target?.verified == true,
                         firewallPending = target?.pendingRelease == true || target?.state in
                             setOf(ProtectionState.PENDING, ProtectionState.UNSUPPORTED, ProtectionState.UNVERIFIED),
                         iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))
@@ -432,21 +460,31 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     R.string.action_unfreeze_remove_home
                 ) || frozen)
             }
+        val batteryAction = getString(if (row.batteryManaged) R.string.rog_app_battery_on else R.string.rog_app_battery_off)
+        val canManageBattery = row.batteryManaged || (RogPowerControls.available &&
+            row.application?.let { BatterySaverRuntime.eligible(requireContext(), it) } == true)
+        val protectedPowerApp = com.aistra.hail.rog.power.AsusPowerProtection.protected(pkg, RogDevice.isAsus)
+        val visibleEntries = if (protectedPowerApp) entries.filter {
+            it != getString(R.string.action_freeze) && it != getString(R.string.action_deferred_task) &&
+                it != getString(R.string.action_unfreeze_remove_home)
+        } else entries
         val extra = listOfNotNull(
             if (showStatus) getString(R.string.package_status_controls) else null,
-            if (row.firewallBlocked || row.firewallPending) getString(R.string.action_disable_firewall) else null
+            if (row.firewallBlocked || row.firewallPending) getString(R.string.action_disable_firewall) else null,
+            if (RogDevice.isAsus && canManageBattery) batteryAction else null
         )
-        val menu = extra + entries
+        val menu = extra + visibleEntries
         PrivateDialogBuilder(activity).setTitle(row.label).setItems(menu.toTypedArray()) { _, index ->
             if (index < extra.size) {
                 if (extra[index] == getString(R.string.action_disable_firewall)) disableFirewall(pkg)
+                else if (extra[index] == batteryAction) toggleAppBatterySaver(row)
                 else showPackageStatus(pkg)
                 return@setItems
             }
-            when (index - extra.size) {
-                0 -> launchApp(pkg)
-                1 -> setListFrozen(!frozen, listOf(info))
-                2 -> {
+            when (visibleEntries[index - extra.size]) {
+                getString(R.string.action_launch) -> launchApp(pkg)
+                action -> setListFrozen(!frozen, listOf(info))
+                getString(R.string.action_deferred_task) -> {
                     val values = resources.getIntArray(R.array.deferred_task_values)
                     val entries = arrayOfNulls<String>(values.size)
                     values.forEachIndexed { i, it ->
@@ -463,21 +501,21 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                         }.setNegativeButton(android.R.string.cancel, null).show()
                 }
 
-                3 -> {
+                getString(if (info.pinned) R.string.action_unpin else R.string.action_pin) -> {
                     info.pinned = !info.pinned
                     HailData.saveApps()
                     updateCurrentList()
                 }
 
-                4 -> {
+                getString(if (info.whitelisted) R.string.action_remove_whitelist else R.string.action_whitelist) -> {
                     info.whitelisted = !info.whitelisted
                     HailData.saveApps()
                     updateCurrentList()
                 }
 
-                5 -> tagDialog(info)
+                getString(R.string.action_tag_set) -> tagDialog(info)
 
-                6 -> tabs?.takeIf { it.tabCount > 1 }?.let {
+                getString(R.string.action_add_pin_shortcut) -> tabs?.takeIf { it.tabCount > 1 }?.let {
                     PrivateDialogBuilder(requireActivity()).setTitle(R.string.action_unfreeze_tag)
                         .setItems(HailData.tags.map { it.first }.toTypedArray()) { _, index ->
                             HShortcuts.addPinShortcut(
@@ -495,9 +533,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     info, pkg, info.name, HailApi.getIntentForPackage(HailApi.ACTION_LAUNCH, pkg)
                 )
 
-                7 -> exportToClipboard(listOf(info))
-                8 -> removeCheckedApp(pkg)
-                9 -> setListFrozen(false, listOf(info), removeAfter = true)
+                getString(R.string.action_export_clipboard) -> exportToClipboard(listOf(info))
+                getString(R.string.action_remove_home) -> removeCheckedApp(pkg)
+                getString(R.string.action_unfreeze_remove_home) -> setListFrozen(false, listOf(info), removeAfter = true)
+                else -> Unit
             }
         }.setNeutralButton(R.string.action_details) { _, _ ->
             HUI.startActivity(
@@ -505,6 +544,26 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             )
         }.setNegativeButton(android.R.string.cancel, null).show()
         return true
+    }
+
+    private fun toggleAppBatterySaver(row: HomeRow) {
+        val pkg = row.info.packageName
+        val enable = !row.batteryManaged
+        if (enable && Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(requireContext(), android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val appContext = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                BatterySaverRuntime.select(appContext, pkg, enable)
+                _binding?.root?.showActionFeedback(if (enable) "Battery Saver enabled for ${row.label}" else "Battery Saver removed for ${row.label}")
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { _binding?.root?.showActionFeedback(error.message ?: "Battery Saver unavailable") }
+            finally {
+                if (_binding != null) updateCurrentList(refreshMetadata = false, origin = "app_power")
+            }
+        }
     }
 
     private fun disableFirewall(pkg: String) {

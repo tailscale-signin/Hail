@@ -41,6 +41,8 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
     // Home mutations use this activity's lifecycle, so admission survives page/view replacement.
     internal val homeActions = HomeActionGate()
     internal var homeActionOwner: Any? = null
+    // Charging notifications and tiles still navigate directly to the Battery section.
+    internal val rogBatteryDestination = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     private val unlock = DeviceUnlock(this)
     private lateinit var binding: ActivityMainBinding
@@ -124,6 +126,7 @@ class MainActivity : AppCompatActivity(), NavController.OnDestinationChangedList
     private fun openPendingRog() {
         if (!pendingRogNavigation || !RogDevice.isAsus || (HailData.biometricLogin && !authenticated)) return
         pendingRogNavigation = false
+        rogBatteryDestination.value = true
         val host = supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
         val controller = host.navController
         if (controller.currentDestination?.id != R.id.nav_asus_rog) {

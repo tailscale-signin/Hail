@@ -29,8 +29,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 23
         targetSdk = 37
-        versionCode = 71
-        versionName = "1.13.34"
+        versionCode = 72
+        versionName = "1.13.35"
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$fullCommitHash\"")
     }
 

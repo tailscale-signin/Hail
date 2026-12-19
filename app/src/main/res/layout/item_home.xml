@@ -25,6 +25,14 @@
                 android:src="@drawable/ic_firewall_badge"
                 android:contentDescription="@string/firewall_badge_description"
                 android:visibility="gone"/>
+        <ImageView
+                android:id="@+id/app_battery_badge"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_gravity="bottom|end"
+                android:src="@drawable/ic_rog_battery_badge"
+                android:contentDescription="@string/rog_battery_badge_description"
+                android:visibility="gone"/>
     </FrameLayout>
 
     <com.google.android.material.textview.MaterialTextView

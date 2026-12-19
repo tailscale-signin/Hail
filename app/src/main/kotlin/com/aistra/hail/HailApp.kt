@@ -105,6 +105,7 @@ class HailApp : Application() {
             com.aistra.hail.firewall.FirewallRuntime.initialize(this)
         }
         PrivacyRuntime.initialize(this)
+        com.aistra.hail.rog.power.BatterySaverRuntime.initialize(this)
         appScope.launch {
             ShizukuConnection.state.collect {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)

@@ -1,0 +1,102 @@
+ASUS power modes · asus/WWAI2501/ASUSAI2501:16/BQ2A.250525.001/36.0810.1810.96:user/release-keys
+Dynamic:
+global:asus_batteryfulllevel=80
+global:asus_eye_protection_mode_activated=0
+global:asus_eye_protection_mode_funct_ctrl_dc_dimming=1
+global:asus_eye_protection_mode_funct_ctrl_extra_dim=1
+global:asus_eye_protection_mode_funct_ctrl_night_light=1
+global:asus_eye_protection_mode_function=7
+global:asus_eye_protection_mode_on=1
+global:asus_eye_protection_mode_schedule_time_end=27000000
+global:asus_eye_protection_mode_schedule_time_start=79200000
+global:asus_eye_protection_mode_schedule_type=1
+global:asus_gamemode=0
+global:asus_low_bat_pwr_saving_mode=11
+global:asus_sc_pre_airplane_mode=-1
+global:asus_scheduled_charging_activate_airplane_mode=0
+global:asus_scheduled_pwr_saving_mode=11
+global:asus_sys_charging_mode=0
+global:asus_sys_mode=9
+global:rog_ui_mode=2
+system:asus_focus_mode=1
+system:asus_mode_incoming_call=1
+system:asus_mode_incoming_vol=0
+system:asus_mode_qs_type=2
+system:asus_power_saver_mode=9
+system:asus_splendid_color_mode=256
+system:asus_splendid_screen_mode_current_res_id=2131820661
+system:asus_status_bar_show_battery_percent=1
+system:asus_sync_vol_mode=1
+X Mode:
+global:asus_batteryfulllevel=80
+global:asus_eye_protection_mode_activated=0
+global:asus_eye_protection_mode_funct_ctrl_dc_dimming=1
+global:asus_eye_protection_mode_funct_ctrl_extra_dim=1
+global:asus_eye_protection_mode_funct_ctrl_night_light=1
+global:asus_eye_protection_mode_function=7
+global:asus_eye_protection_mode_on=1
+global:asus_eye_protection_mode_schedule_time_end=27000000
+global:asus_eye_protection_mode_schedule_time_start=79200000
+global:asus_eye_protection_mode_schedule_type=1
+global:asus_gamemode=1
+global:asus_low_bat_pwr_saving_mode=11
+global:asus_sc_pre_airplane_mode=-1
+global:asus_scheduled_charging_activate_airplane_mode=0
+global:asus_scheduled_pwr_saving_mode=11
+global:asus_sys_charging_mode=0
+global:asus_sys_mode=5
+global:rog_ui_mode=2
+system:asus_focus_mode=1
+system:asus_mode_incoming_call=1
+system:asus_mode_incoming_vol=0
+system:asus_mode_qs_type=2
+system:asus_power_saver_mode=5
+system:asus_splendid_color_mode=256
+system:asus_splendid_screen_mode_current_res_id=2131820661
+system:asus_status_bar_show_battery_percent=1
+system:asus_sync_vol_mode=1
+Ultra Durable:
+global:asus_batteryfulllevel=80
+global:asus_eye_protection_mode_activated=0
+global:asus_eye_protection_mode_funct_ctrl_dc_dimming=1
+global:asus_eye_protection_mode_funct_ctrl_extra_dim=1
+global:asus_eye_protection_mode_funct_ctrl_night_light=1
+global:asus_eye_protection_mode_function=7
+global:asus_eye_protection_mode_on=1
+global:asus_eye_protection_mode_schedule_time_end=27000000
+global:asus_eye_protection_mode_schedule_time_start=79200000
+global:asus_eye_protection_mode_schedule_type=1
+global:asus_gamemode=0
+global:asus_low_bat_pwr_saving_mode=11
+global:asus_sc_pre_airplane_mode=-1
+global:asus_scheduled_charging_activate_airplane_mode=0
+global:asus_scheduled_pwr_saving_mode=11
+global:asus_sys_charging_mode=0
+global:asus_sys_mode=11
+global:rog_ui_mode=2
+system:asus_focus_mode=1
+system:asus_mode_incoming_call=1
+system:asus_mode_incoming_vol=0
+system:asus_mode_qs_type=2
+system:asus_power_saver_mode=11
+system:asus_splendid_color_mode=256
+system:asus_splendid_screen_mode_current_res_id=2131820661
+system:asus_status_bar_show_battery_percent=1
+system:asus_sync_vol_mode=1
+Configured mode-related Quick Settings tiles:
+custom(com.asus.gamecenter/.tile.XModeTileService)
+saver
+custom(com.asus.seconddisplay/.SecondDisplayTileService)
+custom(com.asus.calculator/.quicksettings.EntryTileService)
+asusNoiseCancel
+
+ASUS / mode-related tile services:
+    com.asus.audiowizard/.EntryTileService
+    com.asus.calculator/.quicksettings.EntryTileService
+    com.asus.glidex/.tile.GlideXTileService
+    com.asus.hardwarestub/.qs.FpsTileService
+    com.asus.mobilemanager/.tile.AutoStartTileService
+    com.asus.mobilemanager/.tile.MemoryCleanerTileService
+    com.asus.mobilemanager/.tile.OptimizeTileService
+    com.asus.seconddisplay/.SecondDisplayTileService
+    com.asus.themeapp/.tile.ThemeTileService

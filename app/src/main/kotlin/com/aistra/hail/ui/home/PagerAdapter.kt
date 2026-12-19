@@ -9,6 +9,7 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import androidx.core.view.isVisible
+import com.aistra.hail.rog.power.BatteryBadgePolicy
 import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.AppRisk
 import com.aistra.hail.databinding.ItemHomeBinding
@@ -20,10 +21,11 @@ data class HomeRow(val info: AppInfo, val application: ApplicationInfo?, val lab
                    val state: AppInfo.State, val pinned: Boolean, val whitelisted: Boolean,
                    val selected: Boolean, val grayscale: Boolean, val fontSize: Float,
                    val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false, val iconVersion: Long = 0,
-                   val firewallPending: Boolean = false)
+                   val firewallPending: Boolean = false,
+                   val batteryManaged: Boolean = false, val batteryPaused: Boolean = false, val batteryActive: Boolean = false)
 
 class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
-    data class Changes(val appearance: Boolean, val label: Boolean, val firewall: Boolean)
+    data class Changes(val appearance: Boolean, val label: Boolean, val firewall: Boolean, val battery: Boolean = false)
     private object PendingPayload
     private var pendingPackages: Set<String> = emptySet()
 
@@ -54,12 +56,15 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
                         selected = newItem.selected, whitelisted = newItem.whitelisted,
                         grayscale = newItem.grayscale, firewallBlocked = newItem.firewallBlocked,
                         firewallPending = newItem.firewallPending,
+                        batteryManaged = newItem.batteryManaged, batteryPaused = newItem.batteryPaused, batteryActive = newItem.batteryActive,
                         pinned = newItem.pinned, risk = newItem.risk) != newItem) return null
                 val appearance = oldItem.state != newItem.state || oldItem.grayscale != newItem.grayscale
                 return Changes(appearance, appearance || oldItem.selected != newItem.selected ||
                     oldItem.whitelisted != newItem.whitelisted,
                     oldItem.firewallBlocked != newItem.firewallBlocked ||
-                        oldItem.firewallPending != newItem.firewallPending || oldItem.state != newItem.state)
+                        oldItem.firewallPending != newItem.firewallPending || oldItem.state != newItem.state,
+                    oldItem.batteryManaged != newItem.batteryManaged ||
+                        oldItem.batteryPaused != newItem.batteryPaused || oldItem.state != newItem.state)
             }
         }
 
@@ -97,7 +102,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
             appName.setTextSize(TypedValue.COMPLEX_UNIT_SP, row.fontSize)
             appAvailability.setText(com.aistra.hail.R.string.package_unavailable)
         }
-        bindChanges(holder, row, Changes(appearance = true, label = true, firewall = true))
+        bindChanges(holder, row, Changes(appearance = true, label = true, firewall = true, battery = true))
         bindPending(holder, row)
     }
 
@@ -108,7 +113,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
         val changes = payloads.filterIsInstance<Changes>()
         holder.bound = row
         if (changes.isNotEmpty()) bindChanges(holder, row, Changes(changes.any { it.appearance },
-            changes.any { it.label }, changes.any { it.firewall }))
+            changes.any { it.label }, changes.any { it.firewall }, changes.any { it.battery }))
         bindPending(holder, row)
     }
 
@@ -133,6 +138,12 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
                 append(row.label)
             }
             root.isSelected = row.selected
+        }
+        if (changes.battery) {
+            appBatteryBadge.isVisible = BatteryBadgePolicy.visible(row.batteryManaged, row.batteryPaused, row.state.unavailable)
+            appBatteryBadge.alpha = if (row.batteryActive) 1f else 0.65f
+            appBatteryBadge.contentDescription = if (row.batteryActive) "Ultra Durable selectors confirmed"
+                else "Hail battery policy saved for this app"
         }
         if (changes.firewall) {
             appFirewallBadge.isVisible = row.firewallPending || (row.firewallBlocked && !row.state.unavailable)

@@ -1,0 +1,63 @@
+package com.aistra.hail.rog.power
+
+/** X Mode and unreadable game-mode state take priority over automation. */
+internal object AsusSelectorPolicy {
+    const val MAX_ATTEMPTS = 3
+
+    /** Retry transient failures twice per policy generation; external changes remain respected. */
+    class ActivationRetry {
+        private var generation: Long? = null
+        private var failures = 0
+        private var retryAt = 0L
+        fun blocked(current: Long, now: Long): Boolean =
+            generation == current && (failures >= 2 || now < retryAt)
+        fun failed(current: Long, now: Long, external: Boolean = false) {
+            if (generation != current) failures = 0
+            generation = current
+            failures = if (external) 2 else failures + 1
+            retryAt = now + 30_000L
+        }
+        fun reset() { generation = null; failures = 0; retryAt = 0 }
+    }
+
+    /** A transient match must not count as a completed transition. */
+    class Confirmation(private val required: Int = 3) {
+        init { require(required > 0) }
+        private var consecutive = 0
+        fun sample(matches: Boolean): Boolean {
+            consecutive = if (matches) consecutive + 1 else 0
+            return consecutive >= required
+        }
+    }
+
+    fun shouldAcquire(active: Boolean, mode: com.aistra.hail.rog.RogNativeMode?, blocked: Boolean): Boolean =
+        active && !blocked && mode == com.aistra.hail.rog.RogNativeMode.DYNAMIC
+
+    fun canResume(active: Boolean, owned: Boolean, current: Selectors, failed: Boolean): Boolean =
+        active && owned && !failed && current.permits(9, 11) &&
+            current.mode == null
+
+    fun ownsUltra(leases: List<PowerLease>, keys: Set<String>, fingerprint: String, uid: Int?): Boolean =
+        uid != null && leases.size == keys.size && leases.map { it.key }.toSet() == keys &&
+            leases.all { it.original == "9" && it.requested == "11" && it.fingerprint == fingerprint && it.uid == uid }
+
+    data class Selectors(val global: Int?, val system: Int?, val game: Int?) {
+        val mode get() = com.aistra.hail.rog.RogNativeModeProfile.decode(global, system, game)
+        val xModeSelected get() = game == 1 || global == 5 || system == 5
+        val xModePossible get() = game != 0 || global == 5 || system == 5
+        fun permits(from: Int?, to: Int?): Boolean =
+            !xModePossible && global in setOf(from, to) && system in setOf(from, to) &&
+                global != null && system != null
+    }
+
+    enum class Selector { GLOBAL, SYSTEM }
+
+    /** A partial pair is repairable in either direction; unknown or X Mode is not. */
+    fun writes(current: Selectors, from: Int, to: Int): List<Selector>? {
+        if (from !in setOf(9, 11) || to !in setOf(9, 11) || !current.permits(from, to)) return null
+        return buildList {
+            if (current.global != to) add(Selector.GLOBAL)
+            if (current.system != to) add(Selector.SYSTEM)
+        }
+    }
+}

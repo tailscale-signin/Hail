@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hail_hybrid_title">ASUS hybrid firewall</string>
+    <string name="hail_hybrid_summary">Inspect native controls and test network restrictions</string>
+    <string name="hail_hybrid_open">Open ASUS Mobile Manager</string>
+    <string name="hail_hybrid_unavailable">No accessible Mobile Manager screen was found.</string>
+    <string name="hail_hybrid_refresh">Refresh diagnostics</string>
+    <string name="hail_hybrid_copy">Copy diagnostics</string>
+    <string name="hail_hybrid_copied">Diagnostics copied</string>
+    <string name="hail_hybrid_help">Manage Wi-Fi and mobile restrictions in ASUS Mobile Manager when available. Hail leaves those rules untouched. Native rule read/write access is unverified, so Hail cannot synchronize or enforce them automatically. Hail’s UID rules remain available separately.</string>
+    <string name="hail_hybrid_tests">Manual verification</string>
+    <string name="hail_hybrid_test_help">Use a test app and check connectivity in Mobile Manager after each change. Mark only tests you completed. These notes are stored locally for this firmware and Mobile Manager version and do not enable enforcement.</string>
+    <string name="hail_hybrid_wifi">Wi-Fi restriction tested</string>
+    <string name="hail_hybrid_mobile">Cellular restriction tested</string>
+    <string name="hail_hybrid_vpn">Existing VPN / Tailscale coexistence tested</string>
+    <string name="hail_hybrid_ipv4">IPv4 connectivity tested</string>
+    <string name="hail_hybrid_ipv6">IPv6 connectivity tested</string>
+    <string name="hail_hybrid_reboot">Restrictions checked after reboot</string>
+    <string name="hail_hybrid_switch">Network switching tested</string>
+    <string name="hail_hybrid_foreground">Foreground and background tested</string>
+    <string name="hail_hybrid_ownership">Rule ownership</string>
+    <string name="hail_hybrid_selected_app">Selected app: %1$s. Find this app in Mobile Manager to inspect its native rules.</string>
+    <string name="hail_hybrid_app">ASUS network controls</string>
+</resources>

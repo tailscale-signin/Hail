@@ -1,5 +1,6 @@
 package com.aistra.hail.rog
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -13,6 +14,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -27,6 +32,7 @@ import com.aistra.hail.R
 import com.aistra.hail.charging.BatteryReading
 import com.aistra.hail.charging.ChargingScreen
 import com.aistra.hail.ui.main.MainFragment
+import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.ui.theme.AppTheme
 import com.aistra.hail.utils.ShizukuConnection
 import kotlinx.coroutines.Dispatchers
@@ -44,9 +50,9 @@ class RogFragment : MainFragment() {
                 AppTheme {
                     val context = requireContext()
                     val owner = viewLifecycleOwner
-                    RogScreen(context, owner) { destination ->
+                    RogConsoleTheme { RogScreen(context, owner, requireActivity() as MainActivity) { destination ->
                         findNavController().navigate(destination)
-                    }
+                    } }
                 }
             }
         }
@@ -70,7 +76,10 @@ private data class RogSample(
     val refresh: Float?,
     val supportedRates: List<Float>,
     val voltageMv: Int?,
-    val remainingMah: Int?
+    val remainingMah: Int?,
+    val cpuPeakMhz: Long?,
+    val gpuMhz: Long?,
+    val memoryUsedPercent: Int?
 )
 
 private fun frequency(path: String): Long? = runCatching {
@@ -110,29 +119,46 @@ private fun sample(context: Context, refresh: Float?, rates: List<Float>): RogSa
         ?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }
     val remaining = context.getSystemService(BatteryManager::class.java)
         ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)?.takeIf { it > 0 }?.div(1000)
+    val memory = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(it) }
+    val used = if (memory.totalMem > 0) ((memory.totalMem - memory.availMem).toDouble() / memory.totalMem * 100).toInt().coerceIn(0, 100) else null
     return RogSample(
         BatteryReading.read(context), thermal, power?.isPowerSaveMode,
         if (cores.isEmpty()) "Not readable" else cores.joinToString(" · ") { (core, khz) -> "CPU$core: ${khz / 1000} MHz" },
         gpu?.let { "${it / 1_000_000} MHz" } ?: "Not readable",
-        refresh, rates, voltage, remaining
+        refresh, rates, voltage, remaining, cores.maxOfOrNull { it.second }?.div(1000), gpu?.div(1_000_000), used
     )
 }
 
 @Composable
-private fun RogScreen(context: Context, owner: LifecycleOwner, navigate: (Int) -> Unit) {
+private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainActivity, navigate: (Int) -> Unit) {
     var latest by remember { mutableStateOf<RogSample?>(null) }
-    var history by remember { mutableStateOf(emptyList<BatteryReading>()) }
+    var history by remember { mutableStateOf(emptyList<RogSample>()) }
     var status by remember { mutableStateOf("") }
     val initial = remember { BatteryReading.read(context) }
     val connection by ShizukuConnection.state.collectAsState()
+    var page by rememberSaveable { mutableIntStateOf(0) }
+    var nativeMode by remember(connection.generation, connection.uid) { mutableStateOf<String?>(null) }
+    val openBattery by activity.rogBatteryDestination.collectAsState()
+    LaunchedEffect(openBattery) {
+        if (openBattery) { page = 1; activity.rogBatteryDestination.value = false }
+    }
     LaunchedEffect(owner) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 val rate = displayRefresh(context)
                 val rates = supportedRefreshRates(context)
-                val next = withContext(Dispatchers.IO) { sample(context.applicationContext, rate, rates) }
+                val next = withContext(Dispatchers.IO) {
+                    val local = sample(context.applicationContext, rate, rates)
+                    if (local.cpuPeakMhz != null && local.gpuMhz != null) local else {
+                        val privileged = try { RogTelemetry.read() }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { null }
+                        local.copy(cpuPeakMhz = local.cpuPeakMhz ?: privileged?.cpuMhz,
+                            gpuMhz = local.gpuMhz ?: privileged?.gpuMhz)
+                    }
+                }
                 latest = next
-                history = (history + next.battery).takeLast(30)
+                history = (history + next).takeLast(90)
                 delay(10_000)
             }
         }
@@ -147,56 +173,153 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, navigate: (Int) -
         }
         if (intent != null) open(intent) else status = "No launchable ASUS utility was detected. Use ASUS system settings."
     }
-    ChargingScreen(context, latest?.battery ?: initial) {
-        val s = latest
-        Text("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}")
-        Text("Hardware controls depend on firmware, model and permissions. Unverified controls are never written.")
-        Text("Live hardware diagnostics", style = MaterialTheme.typography.titleLarge)
-        Text("Thermal state: ${s?.thermal ?: "Reading…"}")
-        Text("Power saver: ${s?.powerSaver?.let { if (it) "On" else "Off" } ?: "Unknown"}")
-        Text("Display: ${s?.refresh?.let { String.format(Locale.US, "%.1f Hz", it) } ?: "Unknown"}")
-        if (s?.supportedRates?.isNotEmpty() == true) Text("Supported display modes: " + s.supportedRates.joinToString { String.format(Locale.US, "%.1f Hz", it) })
-        Text("CPU: ${s?.cpu ?: "Reading…"}")
-        Text("GPU: ${s?.gpu ?: "Reading…"}")
-        Text("Shizuku: ${connection.status.name}")
-        val temperatures = history.mapNotNull { it.temperature }
-        val currents = history.mapNotNull { it.currentMa }
-        val battery = s?.battery ?: initial
-        val chargingStatus = when (battery.status) {
-            BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
-            BatteryManager.BATTERY_STATUS_DISCHARGING -> "Discharging"
-            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Not charging"
-            BatteryManager.BATTERY_STATUS_FULL -> "Full"
-            else -> "Unknown"
+    val s = latest
+    val battery = s?.battery ?: initial
+    val labels = listOf("CONSOLE", "BATTERY", "GEAR", "DIAGNOSTICS")
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            RogConsoleHeader(Build.MODEL, connection.ready, connection.status.name)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                labels.forEachIndexed { index, label ->
+                    if (page == index) Button(onClick = { page = index }) { Text(label) }
+                    else TextButton(onClick = { page = index }) { Text(label) }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (page == 1) {
+                Box(Modifier.weight(1f)) { ChargingScreen(context, battery) {} }
+            } else {
+                key(page) {
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        when (page) {
+                            0 -> {
+                                RogUnifiedSummary(context, s?.powerSaver, nativeMode) { page = it }
+                                RogSectionTitle("SYSTEM MONITOR", "Live device telemetry · 10 s sample interval")
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    RogMetric("CPU", s?.cpuPeakMhz?.let { "$it MHz" } ?: "—", "Highest observed core clock", RogCyan, Modifier.weight(1f))
+                                    RogMetric("GPU", s?.gpuMhz?.let { "$it MHz" } ?: "—", "Reported GPU clock", RogRed, Modifier.weight(1f))
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    RogMetric("BATTERY", battery.percent?.let { "$it%" } ?: "—", "${battery.temperature ?: "?"} °C · ${if (battery.wired) "wired" else "unplugged"}", RogGreen, Modifier.weight(1f), battery.percent)
+                                    RogMetric("MEMORY", s?.memoryUsedPercent?.let { "$it%" } ?: "—", "System RAM used", RogCyan, Modifier.weight(1f), s?.memoryUsedPercent)
+                                }
+                                RogMetric("THERMAL MONITOR", s?.thermal ?: "Reading…",
+                                    "Battery temperature: ${battery.temperature ?: "Unknown"} °C · Display: ${s?.refresh?.let { String.format(Locale.US, "%.1f Hz", it) } ?: "Unknown"}", RogAmber)
+                                RogConsoleCard {
+                                    RogTelemetryHistory(history) { history = emptyList() }
+                                }
+                                RogSectionTitle("SYSTEM MODES", "Native ASUS profile control")
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    RogPowerPanel(context, s?.powerSaver, owner) { nativeMode = it }
+                                }
+                                RogSectionTitle("CPU / GPU TUNING", "Device-supported frequency capabilities")
+                                RogConsoleCard { RogClockPanel(context) { native("com.asus.gamecenter", "com.asus.armourycrate") } }
+                                RogConsoleCard {
+                                    Text("Display & app control", style = MaterialTheme.typography.titleMedium)
+                                    OutlinedButton(onClick = { open(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }) { Text("Refresh rate / display settings") }
+                                    OutlinedButton(onClick = { navigate(R.id.nav_apps) }) { Text("Manage apps in Hail") }
+                                    Text("Long-press an app on Home to toggle Battery Saver.")
+                                }
+                            }
+                            2 -> {
+                                RogSectionTitle("GEAR & LIGHTING", "Native ASUS accessories and gaming tools")
+                                RogConsoleCard {
+                                    Button(onClick = { native("com.asus.gamecenter", "com.asus.armourycrate") }) { Text("Open Armoury Crate / scenario profiles") }
+                                    OutlinedButton(onClick = { native("com.asus.gamewidget", "com.asus.gamecenter") }) { Text("Game Genie / gaming settings") }
+                                    OutlinedButton(onClick = { native("com.asus.gamecenter", "com.asus.armourycrate") }) { Text("AirTrigger, RGB & AeroActive Cooler") }
+                                    OutlinedButton(onClick = { native("com.asus.mobilemanager") }) { Text("ASUS Mobile Manager") }
+                                }
+                                RogConsoleCard { com.aistra.hail.rog.anime.AnimeStudio(context, owner) }
+                            }
+                            else -> {
+                                RogSectionTitle("HARDWARE DIAGNOSTICS", "Measured values, not simulated data")
+                                RogConsoleCard {
+                                    Text("CPU cores: ${s?.cpu ?: "Reading…"}")
+                                    Text("GPU: ${s?.gpu ?: "Reading…"}")
+                                    Text("Supported refresh rates: " + (s?.supportedRates?.joinToString { String.format(Locale.US, "%.1f Hz", it) } ?: "Unknown"))
+                                    Text("Battery: ${battery.percent ?: "?"}% · ${battery.currentMa ?: "?"} mA · ${battery.temperature ?: "?"} °C")
+                                    Text("Battery voltage: ${s?.voltageMv ?: "?"} mV; remaining charge: ${s?.remainingMah ?: "?"} mAh")
+                                    Text("Thermal status: ${s?.thermal ?: "Unknown"}")
+                                    Text("Current is battery current, not USB input power.")
+                                    RogTrend("BATTERY CURRENT (mA)", history.map { it.battery.currentMa?.toFloat() }, RogCyan)
+                                    RogTrend("BATTERY TEMPERATURE (°C)", history.map { it.battery.temperature }, RogAmber)
+                                    Text("Session history: ${history.size}/30 samples")
+                                    OutlinedButton(onClick = { history = emptyList() }) { Text("Clear session history") }
+                                }
+                                RogConsoleCard {
+                                    OutlinedButton(onClick = {
+                                        com.aistra.hail.firewall.ui.HybridFirewallActivity.open(context)
+                                    }) { Text("ASUS firewall diagnostics") }
+                                }
+                                RogConsoleCard { RogDiscoveryPanel(context) }
+                            }
+                        }
+                        if (status.isNotEmpty()) Text(status)
+                    }
+                }
+            }
         }
-        Text("Battery status: $chargingStatus · ${battery.percent ?: "?"}%")
-        Text("Battery current: ${battery.currentMa ?: "?"} mA (not charger input power)")
-        Text("Battery voltage: ${s?.voltageMv ?: "?"} mV")
-        Text("Remaining charge: ${s?.remainingMah ?: "?"} mAh (not rated capacity)")
-        Text("Temperature: ${battery.temperature ?: "?"} °C")
-        Text("Session history: ${history.size}/30 samples, every 10 seconds while visible")
-        if (temperatures.isNotEmpty()) Text("Temperature range: ${temperatures.minOrNull()}–${temperatures.maxOrNull()} °C")
-        if (currents.isNotEmpty()) Text("Average signed battery current: ${currents.average().toInt()} mA")
-        OutlinedButton(onClick = { history = emptyList() }) { Text("Clear session history") }
-        HorizontalDivider()
-        Text("Display & performance", style = MaterialTheme.typography.titleLarge)
-        Text("Refresh rate and power profiles are managed by Android or ASUS; direct per-app and CPU/GPU writes are not qualified.")
-        OutlinedButton(onClick = { open(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }) { Text("Refresh rate / display settings") }
-        OutlinedButton(onClick = { open(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) }) { Text("Power saver / battery settings") }
-        OutlinedButton(onClick = { open(Intent(Settings.ACTION_APPLICATION_SETTINGS)) }) { Text("Per-app power / background settings") }
-        OutlinedButton(onClick = { navigate(R.id.nav_apps) }) { Text("Manage or freeze apps in Hail") }
-        HorizontalDivider()
-        Text("Gaming & accessories", style = MaterialTheme.typography.titleLarge)
-        Text("Open installed ASUS utilities for X Mode, Game Genie, AirTrigger, AniMe Vision, RGB and AeroActive Cooler. Direct control is not verified.")
-        OutlinedButton(onClick = { native("com.asus.gamecenter", "com.asus.armourycrate") }) { Text("Open Armoury Crate / X Mode") }
-        OutlinedButton(onClick = { native("com.asus.gamegenie", "com.asus.gamecenter") }) { Text("Open Game Genie / gaming settings") }
-        OutlinedButton(onClick = { native("com.asus.gamecenter", "com.asus.armourycrate") }) { Text("AirTrigger, lighting & cooler settings") }
-        OutlinedButton(onClick = { native("com.asus.mobilemanager") }) { Text("Open ASUS Mobile Manager") }
-        if (status.isNotEmpty()) Text(status)
-        HorizontalDivider()
-        RogDiscoveryPanel(context)
-        HorizontalDivider()
-        com.aistra.hail.rog.anime.AnimeStudio(context, owner)
     }
 }
 
+
+@Composable
+private fun RogUnifiedSummary(context: Context, saver: Boolean?, mode: String?, navigate: (Int) -> Unit) {
+    val power by com.aistra.hail.rog.power.BatterySaverRuntime.state.collectAsState()
+    val charging by com.aistra.hail.charging.ChargingRuntime.state.collectAsState()
+    RogSectionTitle("UNIFIED POWER", "Live device state and Hail policies")
+    RogConsoleCard {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RogMetric("ASUS PROFILE", mode ?: "Unknown", "Native selector", RogCyan, Modifier.weight(1f))
+            RogMetric("ANDROID SAVER", when (saver) { true -> "On"; false -> "Off"; null -> "Unknown" },
+                "Device state", RogGreen, Modifier.weight(1f))
+        }
+        HorizontalDivider()
+        Text(if (power.global) "Global saving enabled" else "Per-app saving",
+            style = MaterialTheme.typography.titleMedium)
+        Text("${power.apps.count { it.enabled }} managed apps · ${power.display.name.lowercase()} display policy",
+            style = MaterialTheme.typography.bodySmall)
+        Text("Foreground · ${power.foreground ?: "None detected"}", style = MaterialTheme.typography.bodySmall)
+        Text("Charging · ${charging.message}", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { navigate(1) }) { Text("Charging") }
+            OutlinedButton(onClick = { com.aistra.hail.firewall.ui.HybridFirewallActivity.open(context) }) {
+                Text("Firewall")
+            }
+        }
+    }
+}
+
+@Composable
+private fun RogTelemetryHistory(history: List<RogSample>, clear: () -> Unit) {
+    var selected by rememberSaveable { mutableIntStateOf(0) }
+    var position by remember { mutableFloatStateOf(1f) }
+    val labels = listOf("CPU", "GPU", "Memory", "Battery")
+    val colors = listOf(RogCyan, RogRed, RogCyan, RogGreen)
+    val units = listOf("MHz", "MHz", "%", "%")
+    val values = history.map { sample ->
+        when (selected) {
+            0 -> sample.cpuPeakMhz?.toFloat()
+            1 -> sample.gpuMhz?.toFloat()
+            2 -> sample.memoryUsedPercent?.toFloat()
+            else -> sample.battery.percent?.toFloat()
+        }
+    }
+    val index = (position * (values.size - 1).coerceAtLeast(0)).toInt().coerceIn(0, (values.size - 1).coerceAtLeast(0))
+    RogSectionTitle("RESOURCE HISTORY", "Up to 15 minutes · 10 s samples")
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        labels.forEachIndexed { i, label ->
+            FilterChip(selected = selected == i, onClick = { selected = i; position = 1f }, label = { Text(label) })
+        }
+    }
+    RogTrend(labels[selected].uppercase(), values, colors[selected], index)
+    if (values.size >= 2) {
+        Slider(value = position, onValueChange = { position = it }, valueRange = 0f..1f)
+        val value = values[index]?.toInt()?.toString() ?: "Unavailable"
+        Text("Sample ${index + 1}/${values.size} · $value ${units[selected]}",
+            style = MaterialTheme.typography.bodySmall)
+    }
+    TextButton(onClick = { position = 1f; clear() }) { Text("Clear history") }
+}
