@@ -17,12 +17,17 @@ internal object AsusSelectorPolicy {
     fun shouldAcquire(active: Boolean, mode: com.aistra.hail.rog.RogNativeMode?, blocked: Boolean): Boolean =
         active && !blocked && mode == com.aistra.hail.rog.RogNativeMode.DYNAMIC
 
+    fun canResume(active: Boolean, owned: Boolean, current: Selectors, failed: Boolean): Boolean =
+        active && owned && !failed && current.permits(9, 11) &&
+            current.mode == null
+
     fun ownsUltra(leases: List<PowerLease>, keys: Set<String>, fingerprint: String, uid: Int?): Boolean =
         uid != null && leases.size == keys.size && leases.map { it.key }.toSet() == keys &&
             leases.all { it.original == "9" && it.requested == "11" && it.fingerprint == fingerprint && it.uid == uid }
 
     data class Selectors(val global: Int?, val system: Int?, val game: Int?) {
         val mode get() = com.aistra.hail.rog.RogNativeModeProfile.decode(global, system, game)
+        val xModeSelected get() = game == 1 || global == 5 || system == 5
         val xModePossible get() = game != 0 || global == 5 || system == 5
         fun permits(from: Int?, to: Int?): Boolean =
             !xModePossible && global in setOf(from, to) && system in setOf(from, to) &&

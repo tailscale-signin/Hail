@@ -308,9 +308,6 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             val protection = if (Build.VERSION.SDK_INT >= 30) ProtectionSnapshots.capture(app) else null
             protection?.let { (parentFragment as? HomeFragment)?.renderProtection(it) }
             (parentFragment as? HomeFragment)?.refreshUndo()
-            val restrictedApps = RogPowerControls.restrictedApps(force = request.origins.any {
-                it == "resume" || it == "pull_refresh" || it == "rog_power_session"
-            })
             val managedApps = BatterySaverRuntime.state.value.apps.filter { it.enabled }.associateBy { it.pkg }
             val rows = withContext(Dispatchers.Default) {
                 ordered.mapNotNull { row ->
@@ -319,7 +316,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     val index = source.entries[pkg]?.search ?: AppSearchIndex(pkg, row.label)
                     if (!index.matches(search)) return@mapNotNull null
                     val target = protection?.target(AppKey.of(HPackages.myUserId, pkg))
-                    row.copy(batteryRestricted = restrictedApps?.contains(pkg) == true, batteryManaged = pkg in managedApps,
+                    row.copy(batteryManaged = pkg in managedApps,
                         batteryPaused = (managedApps[pkg]?.exemptUntil ?: 0L) > 0L, firewallBlocked = target?.verified == true,
                         firewallPending = target?.pendingRelease == true || target?.state in
                             setOf(ProtectionState.PENDING, ProtectionState.UNSUPPORTED, ProtectionState.UNVERIFIED),

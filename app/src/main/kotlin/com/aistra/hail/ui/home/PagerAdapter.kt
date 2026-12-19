@@ -9,6 +9,7 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import androidx.core.view.isVisible
+import com.aistra.hail.rog.power.BatteryBadgePolicy
 import com.aistra.hail.app.AppInfo
 import com.aistra.hail.app.AppRisk
 import com.aistra.hail.databinding.ItemHomeBinding
@@ -20,7 +21,7 @@ data class HomeRow(val info: AppInfo, val application: ApplicationInfo?, val lab
                    val state: AppInfo.State, val pinned: Boolean, val whitelisted: Boolean,
                    val selected: Boolean, val grayscale: Boolean, val fontSize: Float,
                    val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false, val iconVersion: Long = 0,
-                   val firewallPending: Boolean = false, val batteryRestricted: Boolean = false,
+                   val firewallPending: Boolean = false,
                    val batteryManaged: Boolean = false, val batteryPaused: Boolean = false)
 
 class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
@@ -54,7 +55,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
                 if (oldItem.copy(application = newItem.application, state = newItem.state,
                         selected = newItem.selected, whitelisted = newItem.whitelisted,
                         grayscale = newItem.grayscale, firewallBlocked = newItem.firewallBlocked,
-                        firewallPending = newItem.firewallPending, batteryRestricted = newItem.batteryRestricted,
+                        firewallPending = newItem.firewallPending,
                         batteryManaged = newItem.batteryManaged, batteryPaused = newItem.batteryPaused,
                         pinned = newItem.pinned, risk = newItem.risk) != newItem) return null
                 val appearance = oldItem.state != newItem.state || oldItem.grayscale != newItem.grayscale
@@ -62,7 +63,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
                     oldItem.whitelisted != newItem.whitelisted,
                     oldItem.firewallBlocked != newItem.firewallBlocked ||
                         oldItem.firewallPending != newItem.firewallPending || oldItem.state != newItem.state,
-                    oldItem.batteryRestricted != newItem.batteryRestricted || oldItem.batteryManaged != newItem.batteryManaged ||
+                    oldItem.batteryManaged != newItem.batteryManaged ||
                         oldItem.batteryPaused != newItem.batteryPaused || oldItem.state != newItem.state)
             }
         }
@@ -139,13 +140,9 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
             root.isSelected = row.selected
         }
         if (changes.battery) {
-            appBatteryBadge.isVisible = (row.batteryRestricted || row.batteryManaged) && !row.state.unavailable
+            appBatteryBadge.isVisible = BatteryBadgePolicy.visible(row.batteryManaged, row.batteryPaused, row.state.unavailable)
             appBatteryBadge.alpha = if (row.batteryPaused) 0.45f else 1f
-            appBatteryBadge.contentDescription = when {
-                row.batteryPaused -> "Hail Battery Saver paused"
-                row.batteryManaged -> "Managed by Hail Battery Saver"
-                else -> "Android background restriction"
-            }
+            appBatteryBadge.contentDescription = "Hail Battery Saver enabled for this app"
         }
         if (changes.firewall) {
             appFirewallBadge.isVisible = row.firewallPending || (row.firewallBlocked && !row.state.unavailable)

@@ -219,8 +219,13 @@ internal object BatterySaverRuntime {
                 @Suppress("DEPRECATION")
                 val installed = context.packageManager.getPackageInfo(pkg, 0).firstInstallTime
                 apps += ManagedApp(pkg, info.uid, installed, owned = mode != "ignore")
-            } else if (!enabled && old >= 0) apps[old] = apps[old].copy(enabled = false, exemptUntil = 0)
+            } else if (old >= 0) {
+                // A disabled record may still exist while its owned restriction is being restored.
+                apps[old] = apps[old].copy(enabled = enabled, exemptUntil = 0)
+            }
             store.save(apps)
+            // Publish the user's selection before any potentially slow privileged restoration.
+            mutable.value = mutable.value.copy(apps = apps)
             generation++
             focusWake.trySend(Unit)
             reconcile(context.applicationContext)

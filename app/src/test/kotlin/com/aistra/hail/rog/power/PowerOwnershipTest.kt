@@ -23,6 +23,13 @@ class PowerOwnershipTest {
         assertTrue(PowerOwnership.foregroundTarget(true, false, false, false))
     }
 
+    @Test fun badgeRequiresAnEnabledUnpausedPolicy() {
+        assertTrue(BatteryBadgePolicy.visible(true, false, false))
+        assertFalse(BatteryBadgePolicy.visible(false, false, false))
+        assertFalse(BatteryBadgePolicy.visible(true, true, false))
+        assertFalse(BatteryBadgePolicy.visible(true, false, true))
+    }
+
     @Test fun exemptionSurvivesForegroundAndExpiresAfterDeparture() {
         val now = 1_000_000L
         val end = BatteryExemptionPolicy.deadline(now)

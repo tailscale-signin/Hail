@@ -64,6 +64,9 @@ class AsusSelectorPolicyTest {
             assertFalse(state.permits(9, 11))
         }
         assertEquals(RogNativeMode.X_MODE, AsusSelectorPolicy.Selectors(5, 5, 1).mode)
+        assertTrue(AsusSelectorPolicy.Selectors(5, 5, 1).xModeSelected)
+        assertFalse(AsusSelectorPolicy.Selectors(9, 9, null).xModeSelected)
+        assertTrue(AsusSelectorPolicy.Selectors(9, 9, null).xModePossible)
     }
 
     @Test fun onlyFocusedUnblockedDynamicMayAcquire() {
@@ -72,6 +75,17 @@ class AsusSelectorPolicyTest {
         assertFalse(AsusSelectorPolicy.shouldAcquire(true, RogNativeMode.X_MODE, false))
         assertFalse(AsusSelectorPolicy.shouldAcquire(true, RogNativeMode.DYNAMIC, true))
         assertFalse(AsusSelectorPolicy.shouldAcquire(true, null, false))
+    }
+
+    @Test fun resumesOnlyOwnedKnownTransitionsWhileActive() {
+        val partial = AsusSelectorPolicy.Selectors(11, 9, 0)
+        assertTrue(AsusSelectorPolicy.canResume(true, true, partial, false))
+        assertFalse(AsusSelectorPolicy.canResume(true, true, AsusSelectorPolicy.Selectors(9, 9, 0), false))
+        assertFalse(AsusSelectorPolicy.canResume(false, true, partial, false))
+        assertFalse(AsusSelectorPolicy.canResume(true, false, partial, false))
+        assertFalse(AsusSelectorPolicy.canResume(true, true, partial, true))
+        assertFalse(AsusSelectorPolicy.canResume(true, true, AsusSelectorPolicy.Selectors(5, 9, 1), false))
+        assertFalse(AsusSelectorPolicy.canResume(true, true, AsusSelectorPolicy.Selectors(11, 9, null), false))
     }
 
     @Test fun onlyMatchingPairedLeasesAreOwned() {

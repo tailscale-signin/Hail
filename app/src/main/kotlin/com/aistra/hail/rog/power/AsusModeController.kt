@@ -313,10 +313,11 @@ internal object AsusModeController {
         catch (_: Exception) { null }
     }
 
-    /** Record only a confirmed paired change immediately following our Android request. */
+    /** Record a known paired or partial change immediately following our Android request. */
     suspend fun afterAndroidSaver(context: Context, session: Long?) {
         if (session == null || !automaticAllowed(context) || ShizukuConnection.state.value.generation != session) return
-        if (read().mode != RogNativeMode.ULTRA_DURABLE) return
+        val observed = read()
+        if (!observed.permits(9, 11) || observed.mode == RogNativeMode.DYNAMIC) return
         val uid = ShizukuConnection.state.value.uid ?: return
         val journal = PowerOwnershipJournal(context)
         if (journal.read().any { it.key in keys }) return
@@ -329,9 +330,9 @@ internal object AsusModeController {
     /** Read-only preflight so manually selected X Mode retains priority. */
     suspend fun yieldToXMode(): Boolean {
         if (!RogPowerControls.nativeProfileAvailable) return false
-        return try { read().xModePossible }
+        return try { read().xModeSelected }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { true }
+        catch (_: Exception) { false } // Android saving can still work; ASUS writes require a readable pair.
     }
 
     suspend fun reconcile(context: Context, active: Boolean, acquire: Boolean, generation: Long,
@@ -354,15 +355,35 @@ internal object AsusModeController {
             val current = read()
             if (current.xModePossible) {
                 if (pending.isNotEmpty()) restore(context, messages)
-                messages += "ASUS X Mode takes priority"
-                return Decision(messages, xOverride = true)
+                if (current.xModeSelected) {
+                    messages += "ASUS X Mode takes priority"
+                    return Decision(messages, xOverride = true)
+                }
+                messages += "ASUS game selector unavailable; native mode unchanged"
+                return Decision(messages)
             }
             if (pending.isNotEmpty()) {
                 val uid = ShizukuConnection.state.value.uid
                 val owned = AsusSelectorPolicy.ownsUltra(pending, keys, Build.FINGERPRINT, uid)
                 val keep = active && owned && current.mode == RogNativeMode.ULTRA_DURABLE
                 if (keep) return Decision(listOf("ASUS Ultra Durable selectors confirmed"))
-                if (active) failedActivationGeneration = generation
+                // Android Battery Saver or an interrupted write may leave a mixed pair.
+                // Complete an owned transition while the policy remains active.
+                if (AsusSelectorPolicy.canResume(active, owned, current, failedActivationGeneration == generation) && stillActive()) {
+                    try {
+                        converge(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, stillActive)
+                        AsusModeTrace.record(context, "Selectors confirmed: Ultra Durable")
+                        return Decision(messages + "ASUS Ultra Durable selectors confirmed")
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) {
+                        if (stillActive()) failedActivationGeneration = generation
+                        messages += "ASUS transition stopped: ${error.message}"
+                        AsusModeTrace.record(context, messages.last())
+                    }
+                }
+                // A complete Dynamic pair may be an explicit external change.
+                // Retire the lease and leave it alone for this foreground session.
+                if (active && current.mode == RogNativeMode.DYNAMIC) failedActivationGeneration = generation
                 restore(context, messages)
                 if (journal.read().any { it.key in keys }) return Decision(messages)
             }

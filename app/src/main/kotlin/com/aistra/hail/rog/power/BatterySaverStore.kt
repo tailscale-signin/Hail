@@ -39,3 +39,9 @@ internal object BatteryExemptionPolicy {
     /** Reject implausible persisted deadlines after a clock change. */
     fun bounded(until: Long, now: Long) = if (until <= 0) 0L else minOf(until, deadline(now))
 }
+
+/** Home indicates the user's Hail policy, independently of Android app-op restrictions. */
+internal object BatteryBadgePolicy {
+    fun visible(managed: Boolean, paused: Boolean, unavailable: Boolean): Boolean =
+        managed && !paused && !unavailable
+}
