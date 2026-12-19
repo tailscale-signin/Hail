@@ -1,0 +1,46 @@
+name: Verify published Hail release signer
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Full release tag to verify
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify_release:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      # Always execute the verifier from the default branch.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'build-tools;36.0.0'
+      - name: Verify public APK and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          directory=$(mktemp -d)
+          trap 'rm -rf "$directory"' EXIT
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$directory" \
+            --pattern '*.apk' --pattern '*.apk.sha256'
+          shopt -s nullglob
+          apks=("$directory"/*.apk)
+          test "${#apks[@]}" -eq 1
+          apk="$directory/Hail-$RELEASE_TAG.apk"
+          test "${apks[0]}" = "$apk"
+          python3 .github/scripts/verify_release_signer.py "$apk" \
+            --tools "$ANDROID_HOME/build-tools/36.0.0" --version "${RELEASE_TAG#v}" \
+            --checksum "$apk.sha256"
