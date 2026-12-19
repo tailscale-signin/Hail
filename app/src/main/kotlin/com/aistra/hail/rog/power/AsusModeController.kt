@@ -61,11 +61,18 @@ internal object AsusModeController {
         return AsusSelectorPolicy.Selectors(values["global"]?.toIntOrNull(), values["system"]?.toIntOrNull(), values["game"]?.toIntOrNull())
     }
 
-    private suspend fun confirm(context: Context, mode: RogNativeMode, stillActive: () -> Boolean = { true }) {
+    /** Two consecutive samples are required. A changed or unreadable selector is never overwritten. */
+    private suspend fun awaitMode(
+        context: Context,
+        mode: RogNativeMode,
+        stillActive: () -> Boolean = { true },
+        allowed: ((AsusSelectorPolicy.Selectors) -> Boolean)? = null,
+        timeoutMs: Long = 12_000L
+    ): Boolean {
         var last: AsusSelectorPolicy.Selectors? = null
-        val confirmed = withTimeoutOrNull(12_000L) {
-            var matches = 0
-            while (matches < 2) {
+        val confirmed = withTimeoutOrNull(timeoutMs) {
+            val stability = AsusSelectorPolicy.Confirmation()
+            while (true) {
                 check(stillActive()) { "Foreground policy ended" }
                 delay(750)
                 check(stillActive()) { "Foreground policy ended" }
@@ -73,11 +80,17 @@ internal object AsusModeController {
                 if (current != last) AsusModeTrace.record(context, "Readback $current")
                 last = current
                 check(!current.xModePossible) { "X Mode or unknown game state takes priority: $current" }
-                matches = if (current.mode == mode) matches + 1 else 0
+                check(allowed == null || allowed(current)) { "External ASUS settings changed: $current" }
+                if (stability.sample(current.mode == mode)) return@withTimeoutOrNull true
             }
-            true
+            @Suppress("UNREACHABLE_CODE")
+            false
         } == true
-        check(confirmed) { "ASUS did not confirm ${mode.label}; last readback: $last" }
+        return confirmed
+    }
+
+    private suspend fun confirm(context: Context, mode: RogNativeMode, stillActive: () -> Boolean = { true }) {
+        check(awaitMode(context, mode, stillActive)) { "ASUS did not confirm ${mode.label}" }
     }
 
     suspend fun diagnosticReport(context: Context): String {
@@ -131,20 +144,34 @@ internal object AsusModeController {
         journal.save(journal.read() + keys.map {
             PowerLease(it, from.id.toString(), to.id.toString(), Build.FINGERPRINT, uid, session.generation)
         })
-        for (key in keys) {
-            check(stillActive()) { "Foreground policy ended" }
-            val current = read()
-            check(stillActive()) { "Foreground policy ended" }
-            check(current.permits(from.id, to.id)) { "ASUS mode changed; preserving external control" }
-            check(ShizukuConnection.state.value.let { it.uid == uid && it.generation == session.generation })
-            val value = if (key == GLOBAL) current.global else current.system
-            if (value != to.id) {
-                AsusModeTrace.record(context, "Write $key=${to.id}; before=$current")
-                write(key, to.id)
-            }
+        val activeSession = {
+            stillActive() && ShizukuConnection.state.value.let { it.uid == uid && it.generation == session.generation }
         }
-        confirm(context, to, stillActive)
-        AsusModeTrace.record(context, "Selectors confirmed: ${to.label}")
+        // ASUS may reset the pair after a write. Retry only within this request,
+        // while the foreground policy and the original selector values still permit it.
+        for (attempt in 1..AsusSelectorPolicy.MAX_ATTEMPTS) {
+            for (key in keys) {
+                check(activeSession()) { "Foreground policy ended" }
+                val current = read()
+                check(activeSession()) { "Foreground policy ended" }
+                check(current.permits(from.id, to.id)) { "ASUS mode changed; preserving external control" }
+                check(ShizukuConnection.state.value.let { it.uid == uid && it.generation == session.generation }) {
+                    "Shizuku session changed"
+                }
+                val value = if (key == GLOBAL) current.global else current.system
+                if (value != to.id) {
+                    AsusModeTrace.record(context, "Write $key=${to.id}; before=$current")
+                    write(key, to.id)
+                }
+            }
+            if (awaitMode(context, to, activeSession, { it.permits(from.id, to.id) }, 10_000L)) {
+                AsusModeTrace.record(context, "Selectors confirmed: ${to.label}")
+                return
+            }
+            AsusModeTrace.record(context, "ASUS confirmation attempt $attempt did not settle")
+            if (attempt < AsusSelectorPolicy.MAX_ATTEMPTS) delay(500L * attempt)
+        }
+        error("ASUS did not confirm ${to.label} after ${AsusSelectorPolicy.MAX_ATTEMPTS} attempts")
     }
 
     /**
