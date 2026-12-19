@@ -89,7 +89,9 @@ jobs:
           path: app/build/reports/hail/dependency-qualification.json
           if-no-files-found: ignore
       - name: Test and build the candidate once for every device gate
-        run: ./gradlew :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :firewall:assembleDebugAndroidTest :app:assembleRelease
+        env:
+          OFFICIAL_RELEASE: ${{ github.repository == 'tailscale-signin/Hail' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.publish_release == true) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[release]'))) }}
+        run: ./gradlew -PofficialRelease="$OFFICIAL_RELEASE" :firewall:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :firewall:assembleDebugAndroidTest :app:assembleRelease
       - name: Verify merged APK manifests preserve the permission boundary
         run: |
           python3 - <<'PY'
