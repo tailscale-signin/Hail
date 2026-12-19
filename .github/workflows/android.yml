@@ -20,6 +20,9 @@ on:
       - 'fastlane/**'
       - '.github/**'
       - '!.github/workflows/android.yml'
+      - '!.github/workflows/verify-release-signer.yml'
+      - '!.github/scripts/verify_release_signer.py'
+      - '!.github/scripts/test_verify_release_signer.py'
       - '!.github/scripts/test-device-actions.sh'
       - '!.github/scripts/test-firewall-helper-migration.sh'
       - '!.github/scripts/check-firewall-migration-result.py'
@@ -68,6 +71,8 @@ jobs:
         run: |
           python3 scripts/check-privacy-boundary.py
           python3 -m unittest discover -s scripts -p 'test_privacy_boundary.py'
+      - name: Test release signing policy
+        run: python3 -m unittest discover -s .github/scripts -p 'test_verify_release_signer.py'
       - name: Test performance evidence parsing and matched-trial requirements
         run: python3 -m unittest discover -s scripts -p 'test_hail_performance_baseline.py'
       - name: Audit resolved runtime and instrumentation dependency requirements
@@ -607,6 +612,15 @@ jobs:
           PY
           (cd "$release_dir" && sha256sum "$filename" > "$filename.sha256")
           printf 'directory=%s\nversion=%s\n' "$release_dir" "$version" >> "$GITHUB_OUTPUT"
+      - name: Enforce the established release signer
+        env:
+          RELEASE_DIR: ${{ steps.signed.outputs.directory }}
+          RELEASE_VERSION: ${{ steps.signed.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk="$RELEASE_DIR/Hail-v$RELEASE_VERSION.apk"
+          python3 .github/scripts/verify_release_signer.py "$apk" \
+            --tools "$ANDROID_HOME/build-tools/36.0.0" --version "$RELEASE_VERSION" --checksum "$apk.sha256"
       - name: Upload and verify the draft before publishing
         env:
           GH_TOKEN: ${{ github.token }}
