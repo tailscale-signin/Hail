@@ -167,6 +167,7 @@ internal object AsusModeController {
     private suspend fun transition(context: Context, from: RogNativeMode, to: RogNativeMode, stillActive: () -> Boolean = { true }) {
         check(from in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) &&
             to in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) && from != to)
+        if (to == RogNativeMode.ULTRA_DURABLE) AsusPowerProtection.ensureEnabled(context)
         check(read().mode == from) { "ASUS mode changed before transition" }
         AsusModeTrace.record(context, "Request ${from.label} -> ${to.label}")
         val session = ShizukuConnection.state.value
@@ -351,6 +352,7 @@ internal object AsusModeController {
         }
         if (!active && !qualified(context) && journal.read().none { it.key in keys }) return Decision(messages)
         try {
+            if (active && automaticAllowed(context)) AsusPowerProtection.ensureEnabled(context)
             val pending = journal.read().filter { it.key in keys }
             val current = read()
             if (current.xModePossible) {

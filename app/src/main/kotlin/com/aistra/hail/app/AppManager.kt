@@ -207,6 +207,24 @@ object AppManager {
                              installedOnly: Boolean = false,
                              refreshAdmission: (suspend () -> Boolean)? = null,
                              beforeApply: ((batch: Set<String>, newlyChanged: Set<String>) -> Unit)? = null): FreezeResult {
+        // Protect ASUS power controls across manual, bulk, scheduled and API freezes.
+        val protected = if (frozen) packages.filter {
+            com.aistra.hail.rog.power.AsusPowerProtection.protected(it, com.aistra.hail.rog.RogDevice.isAsus)
+        }.toSet() else emptySet()
+        if (protected.isNotEmpty()) {
+            val reason = "ASUS Mobile Manager is required for X Mode and Ultra Durable"
+            protected.forEach { trace?.skipped(it, reason) }
+            val remaining = packages.filterNot { it in protected }
+            val refused = FreezeResult(emptySet(), emptySet(), emptySet(), protected,
+                failureMessage = reason, failureReasons = protected.associateWith { reason })
+            if (remaining.isEmpty()) {
+                trace?.complete("FAILED", "protectedPackages" to protected.size)
+                return refused
+            }
+            val result = changeFrozen(remaining, frozen, includeLabel, mode, source, trace,
+                admissionCheck, installedOnly, refreshAdmission, beforeApply)
+            return RebootSafeFreeze.combine(listOf(result, refused))
+        }
         val undoRequest = if (source == UNDO_SOURCE) undoState.currentRevision() else undoState.newRequest()
         val privacyJournal = beforeApply != null || source.startsWith("privacy")
         val undoEntries = if (frozen && !privacyJournal && source != "auto_freeze" &&

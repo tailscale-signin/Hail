@@ -220,7 +220,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                                     Text("Display & app control", style = MaterialTheme.typography.titleMedium)
                                     OutlinedButton(onClick = { open(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }) { Text("Refresh rate / display settings") }
                                     OutlinedButton(onClick = { navigate(R.id.nav_apps) }) { Text("Manage apps in Hail") }
-                                    Text("Per-app battery controls are available in Home app menus.")
+                                    Text("Long-press an app on Home to toggle Battery Saver.")
                                 }
                             }
                             2 -> {
