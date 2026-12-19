@@ -18,6 +18,7 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -135,8 +136,10 @@ class HybridFirewallActivity : BaseActivity() {
         val capability = AsusFirewallBackend.scan(this)
         val network = AsusFirewallBackend.network(this)
         val nativeUi = capability.screens.isNotEmpty() || capability.launcher != null
-        val wifiRoute = HybridFirewallPolicy.route(NetworkScope.WIFI, nativeUi)
-        val mobileRoute = HybridFirewallPolicy.route(NetworkScope.MOBILE, nativeUi)
+        val preferences = getSharedPreferences("hybrid_firewall_options", Context.MODE_PRIVATE)
+        val useAsus = preferences.getBoolean("asus_shortcuts", false)
+        val wifiRoute = if (useAsus) HybridFirewallPolicy.route(NetworkScope.WIFI, nativeUi).name else "SKIPPED"
+        val mobileRoute = if (useAsus) HybridFirewallPolicy.route(NetworkScope.MOBILE, nativeUi).name else "SKIPPED"
         report = buildString {
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("Firmware: ${Build.FINGERPRINT}")
@@ -156,11 +159,20 @@ class HybridFirewallActivity : BaseActivity() {
             appendLine("Link addresses IPv4 / IPv6: ${network.ipv4} / ${network.ipv6}")
             append("VPN slot: Hail does not create a VPN")
         }
-        section("Firewall overview", "ASUS Mobile Manager and Hail") {
+        section("Firewall overview", "Hail firewall with optional ASUS shortcuts") {
+            text("Hail firewall rules work independently of Mobile Manager. ASUS rules are configured separately.")
+            content.addView(MaterialSwitch(this).apply {
+                text = "Use ASUS settings shortcuts"
+                isChecked = useAsus
+                setOnCheckedChangeListener { _, checked ->
+                    preferences.edit().putBoolean("asus_shortcuts", checked).apply()
+                    render()
+                }
+            })
+            if (!useAsus) text("ASUS integration skipped · Hail firewall remains available")
             text(if (nativeUi) "ASUS settings available · Manual configuration"
                 else "ASUS settings unavailable on this device")
-            text("Hail keeps its own firewall rules. ASUS rules are managed in Mobile Manager and are not synchronized.")
-            button(R.string.hail_hybrid_open, nativeUi) {
+            button(R.string.hail_hybrid_open, useAsus && nativeUi) {
                 if (!AsusFirewallBackend.open(this)) Toast.makeText(this,
                     R.string.hail_hybrid_unavailable, Toast.LENGTH_LONG).show()
             }

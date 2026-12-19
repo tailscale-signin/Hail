@@ -131,6 +131,38 @@ internal object AsusModeController {
         RogPowerControls.command("/system/bin/settings", "--user", "0", "put", namespace, key, id.toString())
     }
 
+    /**
+     * ASUS may rewrite the first selector when the second is changed. Re-read
+     * before each write and retry the pair in either direction. Never replace
+     * X Mode or a value outside the recorded transition.
+     */
+    private suspend fun converge(
+        context: Context, from: RogNativeMode, to: RogNativeMode,
+        stillActive: () -> Boolean = { true }, restoring: Boolean = false
+    ) {
+        val allowed: (AsusSelectorPolicy.Selectors) -> Boolean = { it.permits(from.id, to.id) }
+        for (attempt in 1..AsusSelectorPolicy.MAX_ATTEMPTS) {
+            for (key in keys) {
+                check(stillActive()) { "Foreground policy ended" }
+                val current = read()
+                check(stillActive()) { "Foreground policy ended" }
+                val writes = AsusSelectorPolicy.writes(current, from.id, to.id)
+                    ?: error("ASUS mode changed; preserving external control")
+                val selector = if (key == GLOBAL) AsusSelectorPolicy.Selector.GLOBAL else AsusSelectorPolicy.Selector.SYSTEM
+                if (selector in writes) {
+                    AsusModeTrace.record(context, "${if (restoring) "Restore" else "Write"} $key=${to.id}; before=$current")
+                    write(key, to.id)
+                }
+            }
+            // A Shizuku read can take several seconds on this firmware. Allow
+            // three complete samples before deciding that the pair did not settle.
+            if (awaitMode(context, to, stillActive, allowed, 12_000L)) return
+            AsusModeTrace.record(context, "ASUS ${if (restoring) "restoration" else "transition"} attempt $attempt did not settle")
+            if (attempt < AsusSelectorPolicy.MAX_ATTEMPTS) delay(500L * attempt)
+        }
+        error("ASUS did not confirm ${to.label} after ${AsusSelectorPolicy.MAX_ATTEMPTS} attempts")
+    }
+
     /** Journal both values before the first write. Partial transitions can be recovered. */
     private suspend fun transition(context: Context, from: RogNativeMode, to: RogNativeMode, stillActive: () -> Boolean = { true }) {
         check(from in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) &&
@@ -147,31 +179,8 @@ internal object AsusModeController {
         val activeSession = {
             stillActive() && ShizukuConnection.state.value.let { it.uid == uid && it.generation == session.generation }
         }
-        // ASUS may reset the pair after a write. Retry only within this request,
-        // while the foreground policy and the original selector values still permit it.
-        for (attempt in 1..AsusSelectorPolicy.MAX_ATTEMPTS) {
-            for (key in keys) {
-                check(activeSession()) { "Foreground policy ended" }
-                val current = read()
-                check(activeSession()) { "Foreground policy ended" }
-                check(current.permits(from.id, to.id)) { "ASUS mode changed; preserving external control" }
-                check(ShizukuConnection.state.value.let { it.uid == uid && it.generation == session.generation }) {
-                    "Shizuku session changed"
-                }
-                val value = if (key == GLOBAL) current.global else current.system
-                if (value != to.id) {
-                    AsusModeTrace.record(context, "Write $key=${to.id}; before=$current")
-                    write(key, to.id)
-                }
-            }
-            if (awaitMode(context, to, activeSession, { it.permits(from.id, to.id) }, 10_000L)) {
-                AsusModeTrace.record(context, "Selectors confirmed: ${to.label}")
-                return
-            }
-            AsusModeTrace.record(context, "ASUS confirmation attempt $attempt did not settle")
-            if (attempt < AsusSelectorPolicy.MAX_ATTEMPTS) delay(500L * attempt)
-        }
-        error("ASUS did not confirm ${to.label} after ${AsusSelectorPolicy.MAX_ATTEMPTS} attempts")
+        converge(context, from, to, activeSession)
+        AsusModeTrace.record(context, "Selectors confirmed: ${to.label}")
     }
 
     /**
@@ -188,7 +197,8 @@ internal object AsusModeController {
         }
         try {
             check(RogPowerControls.nativeProfileAvailable) { "Shizuku unavailable" }
-            val uid = ShizukuConnection.state.value.uid
+            val session = ShizukuConnection.state.value
+            val uid = session.uid
             check(leases.all { it.fingerprint == Build.FINGERPRINT && it.uid == uid }) { "Recovery identity changed" }
             val original = leases.first().original.toIntOrNull()
             val requested = leases.first().requested.toIntOrNull()
@@ -206,23 +216,20 @@ internal object AsusModeController {
             check(current.permits(original, requested)) {
                 "External ASUS settings changed"
             }
-            for (key in keys) {
-                val now = read()
-                check(now.permits(original, requested)) { "ASUS mode changed during restoration" }
-                if ((if (key == GLOBAL) now.global else now.system) != original) {
-                    AsusModeTrace.record(context, "Restore $key=$original; before=$now")
-                    write(key, requireNotNull(original))
-                }
-            }
             val mode = requireNotNull(RogNativeMode.entries.firstOrNull { it.id == original })
-            confirm(context, mode)
+            val previous = requireNotNull(RogNativeMode.entries.firstOrNull { it.id == requested })
+            converge(context, previous, mode, {
+                RogPowerControls.nativeProfileAvailable && ShizukuConnection.state.value.let {
+                    it.uid == uid && it.generation == session.generation
+                }
+            }, restoring = true)
             journal.save(journal.read().filterNot { it.key in keys })
             restoreRetryAt = 0L
             AsusModeTrace.record(context, "Restored ${mode.label}")
             messages += "ASUS restored to ${mode.label}"
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
-            restoreRetryAt = android.os.SystemClock.elapsedRealtime() + 60_000L
+            restoreRetryAt = android.os.SystemClock.elapsedRealtime() + 10_000L
             messages += "ASUS restoration pending: ${error.message}"
             AsusModeTrace.record(context, messages.last())
         }

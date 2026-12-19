@@ -28,4 +28,15 @@ internal object AsusSelectorPolicy {
             !xModePossible && global in setOf(from, to) && system in setOf(from, to) &&
                 global != null && system != null
     }
+
+    enum class Selector { GLOBAL, SYSTEM }
+
+    /** A partial pair is repairable in either direction; unknown or X Mode is not. */
+    fun writes(current: Selectors, from: Int, to: Int): List<Selector>? {
+        if (from !in setOf(9, 11) || to !in setOf(9, 11) || !current.permits(from, to)) return null
+        return buildList {
+            if (current.global != to) add(Selector.GLOBAL)
+            if (current.system != to) add(Selector.SYSTEM)
+        }
+    }
 }

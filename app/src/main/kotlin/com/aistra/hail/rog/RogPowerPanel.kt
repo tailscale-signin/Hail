@@ -95,6 +95,15 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         }, color = RogCyan, style = MaterialTheme.typography.titleMedium)
         Text("${unified.apps.count { it.enabled }} managed apps · ${unified.pending} saved settings",
             style = MaterialTheme.typography.bodySmall)
+        Text(if (selected != null) "Foreground policy · ${selected.pkg}"
+            else "Selected apps request Android Battery Saver, the lowest configured display rate and Ultra Durable.",
+            style = MaterialTheme.typography.bodySmall)
+        Text("When the app closes, Hail restores settings it changed. Manual X Mode takes priority.",
+            style = MaterialTheme.typography.bodySmall)
+        if (!RogPowerControls.available) {
+            Text("Connect Shizuku to apply or restore power settings.", color = RogAmber,
+                style = MaterialTheme.typography.bodySmall)
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

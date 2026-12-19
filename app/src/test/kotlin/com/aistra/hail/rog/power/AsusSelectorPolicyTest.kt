@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsusSelectorPolicyTest {
+    @Test fun repairsEitherDirectionAfterAsusResetsOneSelector() {
+        val partial = AsusSelectorPolicy.Selectors(11, 9, 0)
+        assertEquals(listOf(AsusSelectorPolicy.Selector.SYSTEM), AsusSelectorPolicy.writes(partial, 9, 11))
+        assertEquals(listOf(AsusSelectorPolicy.Selector.GLOBAL), AsusSelectorPolicy.writes(partial, 11, 9))
+        assertEquals(emptyList<AsusSelectorPolicy.Selector>(),
+            AsusSelectorPolicy.writes(AsusSelectorPolicy.Selectors(9, 9, 0), 11, 9))
+        assertNull(AsusSelectorPolicy.writes(AsusSelectorPolicy.Selectors(5, 5, 1), 11, 9))
+        assertNull(AsusSelectorPolicy.writes(AsusSelectorPolicy.Selectors(9, 11, null), 11, 9))
+    }
+
     @Test fun transientMatchesMustSettleAgain() {
         val confirmation = AsusSelectorPolicy.Confirmation()
         assertFalse(confirmation.sample(true))

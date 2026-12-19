@@ -127,7 +127,10 @@ internal object BatterySaverRuntime {
                 val native = UnifiedPowerEngine.nativeQualified(app)
                 val busy = runCatching { val s = BatterySaverStore(app)
                     native || s.global || s.apps().isNotEmpty() || UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
-                if (busy) withTimeoutOrNull(60_000L) { wake.receive() } else wake.receive()
+                // A partial OEM transition must be retried promptly even when
+                // ASUS does not emit a settings-change notification.
+                val recovering = runCatching { UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
+                if (busy) withTimeoutOrNull(if (recovering) 10_000L else 60_000L) { wake.receive() } else wake.receive()
             }
         }
     }
