@@ -82,7 +82,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     var showStatus by remember { mutableStateOf(false) }
     val selected = unified.apps.firstOrNull { it.enabled && it.pkg == unified.foreground }
     val warnings = unified.message.lineSequence().filter { line ->
-        listOf("failed", "unavailable", "pending", "not confirmed", "requires", "could not")
+        listOf("failed", "unavailable", "pending", "not confirmed", "requires", "could not", "paused", "disagree", "stopped")
             .any { line.contains(it, ignoreCase = true) }
     }.distinct().toList()
     RogConsoleCard {
@@ -90,6 +90,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         Text("Hail Battery Saver", style = MaterialTheme.typography.headlineSmall)
         Text(when {
             unified.global -> "Global policy enabled"
+            unified.followAndroid && unified.androidSaver == true && unified.powerRequested -> "Following Android Battery Saver"
             selected != null -> "Managed app in foreground"
             else -> "Waiting for a managed app"
         }, color = RogCyan, style = MaterialTheme.typography.titleMedium)
@@ -113,6 +114,15 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             Switch(checked = unified.global, enabled = !busy && BatterySaverRuntime.supported && RogPowerControls.available,
                 onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, global = enabled) } })
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Follow Android Battery Saver", style = MaterialTheme.typography.titleMedium)
+                Text("Request Ultra Durable while Android saving is on", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = unified.followAndroid, enabled = !busy && BatterySaverRuntime.supported,
+                onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, followAndroid = enabled) } })
+        }
         HorizontalDivider()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -124,6 +134,11 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             Switch(checked = observedSaver == true, enabled = !busy && observedSaver != null && RogPowerControls.available,
                 onCheckedChange = { enabled -> task { result = RogPowerControls.setAndroidSaver(context, enabled) } })
         }
+        Text(if (unified.ultraConfirmed) "Ultra Durable selectors confirmed"
+            else if (unified.powerRequested) "Ultra Durable not confirmed · see policy status"
+            else "Ultra Durable automation idle",
+            color = if (unified.ultraConfirmed) RogGreen else RogAmber,
+            style = MaterialTheme.typography.bodySmall)
         if (warnings.isNotEmpty()) {
             HorizontalDivider()
             Text("Power policy needs attention", color = RogAmber, style = MaterialTheme.typography.titleSmall)
@@ -152,6 +167,10 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             color = if (nativeState?.mode != null) RogGreen else MaterialTheme.colorScheme.onSurfaceVariant)
         Text(if (nativeAutomatic) "Automatic Ultra Durable requests enabled"
             else "Automatic ASUS requests disabled or unavailable", style = MaterialTheme.typography.bodySmall)
+        if (!com.aistra.hail.charging.AsusGlobalModeProfile.supports(android.os.Build.FINGERPRINT)) {
+            Text("This firmware is outside the experimental ASUS profile. Native mode changes remain manual.",
+                color = RogAmber, style = MaterialTheme.typography.bodySmall)
+        }
         if (RogPowerControls.nativeProfileAvailable) {
             OutlinedButton(enabled = !busy, onClick = { task {
                 try { result = if (nativeAutomatic) UnifiedPowerEngine.disableNative(context)

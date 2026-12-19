@@ -22,7 +22,7 @@ data class HomeRow(val info: AppInfo, val application: ApplicationInfo?, val lab
                    val selected: Boolean, val grayscale: Boolean, val fontSize: Float,
                    val risk: AppRisk = AppRisk(), val firewallBlocked: Boolean = false, val iconVersion: Long = 0,
                    val firewallPending: Boolean = false,
-                   val batteryManaged: Boolean = false, val batteryPaused: Boolean = false)
+                   val batteryManaged: Boolean = false, val batteryPaused: Boolean = false, val batteryActive: Boolean = false)
 
 class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
     data class Changes(val appearance: Boolean, val label: Boolean, val firewall: Boolean, val battery: Boolean = false)
@@ -56,7 +56,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
                         selected = newItem.selected, whitelisted = newItem.whitelisted,
                         grayscale = newItem.grayscale, firewallBlocked = newItem.firewallBlocked,
                         firewallPending = newItem.firewallPending,
-                        batteryManaged = newItem.batteryManaged, batteryPaused = newItem.batteryPaused,
+                        batteryManaged = newItem.batteryManaged, batteryPaused = newItem.batteryPaused, batteryActive = newItem.batteryActive,
                         pinned = newItem.pinned, risk = newItem.risk) != newItem) return null
                 val appearance = oldItem.state != newItem.state || oldItem.grayscale != newItem.grayscale
                 return Changes(appearance, appearance || oldItem.selected != newItem.selected ||
@@ -141,8 +141,9 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
         }
         if (changes.battery) {
             appBatteryBadge.isVisible = BatteryBadgePolicy.visible(row.batteryManaged, row.batteryPaused, row.state.unavailable)
-            appBatteryBadge.alpha = if (row.batteryPaused) 0.45f else 1f
-            appBatteryBadge.contentDescription = "Hail Battery Saver enabled for this app"
+            appBatteryBadge.alpha = if (row.batteryActive) 1f else 0.65f
+            appBatteryBadge.contentDescription = if (row.batteryActive) "Ultra Durable selectors confirmed"
+                else "Hail battery policy saved for this app"
         }
         if (changes.firewall) {
             appFirewallBadge.isVisible = row.firewallPending || (row.firewallBlocked && !row.state.unavailable)

@@ -192,6 +192,9 @@ internal object UnifiedPowerEngine {
         if (!stillActive()) return@withLock stop()
         val native = AsusModeController.reconcile(context, true, acquire, generation, stillActive)
         messages += native.messages
+        if (!RogPowerControls.nativeProfileAvailable) {
+            messages += "ASUS Ultra Durable unavailable for this firmware or Shizuku session"
+        }
         if (native.xOverride || !stillActive()) return@withLock stop()
         if (screenOn) {
             val actual = runCatching {

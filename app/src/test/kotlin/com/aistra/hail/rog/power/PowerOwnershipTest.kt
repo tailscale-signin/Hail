@@ -23,6 +23,14 @@ class PowerOwnershipTest {
         assertTrue(PowerOwnership.foregroundTarget(true, false, false, false))
     }
 
+    @Test fun followsOnlyExternallyOwnedAndroidSaver() {
+        assertTrue(PowerOwnership.followExternal(true, true, false))
+        assertFalse(PowerOwnership.followExternal(true, true, true))
+        assertFalse(PowerOwnership.followExternal(false, true, false))
+        assertFalse(PowerOwnership.followExternal(true, false, false))
+        assertFalse(PowerOwnership.followExternal(true, null, false))
+    }
+
     @Test fun badgeRequiresAnEnabledUnpausedPolicy() {
         assertTrue(BatteryBadgePolicy.visible(true, false, false))
         assertFalse(BatteryBadgePolicy.visible(false, false, false))

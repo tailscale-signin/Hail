@@ -308,7 +308,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             val protection = if (Build.VERSION.SDK_INT >= 30) ProtectionSnapshots.capture(app) else null
             protection?.let { (parentFragment as? HomeFragment)?.renderProtection(it) }
             (parentFragment as? HomeFragment)?.refreshUndo()
-            val managedApps = BatterySaverRuntime.state.value.apps.filter { it.enabled }.associateBy { it.pkg }
+            val power = BatterySaverRuntime.state.value
+            val managedApps = power.apps.filter { it.enabled }.associateBy { it.pkg }
             val rows = withContext(Dispatchers.Default) {
                 ordered.mapNotNull { row ->
                     ensureActive()
@@ -317,7 +318,8 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     if (!index.matches(search)) return@mapNotNull null
                     val target = protection?.target(AppKey.of(HPackages.myUserId, pkg))
                     row.copy(batteryManaged = pkg in managedApps,
-                        batteryPaused = (managedApps[pkg]?.exemptUntil ?: 0L) > 0L, firewallBlocked = target?.verified == true,
+                        batteryPaused = (managedApps[pkg]?.exemptUntil ?: 0L) > 0L,
+                        batteryActive = pkg in managedApps && power.foreground == pkg && power.ultraConfirmed, firewallBlocked = target?.verified == true,
                         firewallPending = target?.pendingRelease == true || target?.state in
                             setOf(ProtectionState.PENDING, ProtectionState.UNSUPPORTED, ProtectionState.UNVERIFIED),
                         iconVersion = maxOf(row.iconVersion, AppIconCache.displayVersion(pkg)))

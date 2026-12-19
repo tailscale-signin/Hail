@@ -4,6 +4,22 @@ package com.aistra.hail.rog.power
 internal object AsusSelectorPolicy {
     const val MAX_ATTEMPTS = 3
 
+    /** Retry transient failures twice per policy generation; external changes remain respected. */
+    class ActivationRetry {
+        private var generation: Long? = null
+        private var failures = 0
+        private var retryAt = 0L
+        fun blocked(current: Long, now: Long): Boolean =
+            generation == current && (failures >= 2 || now < retryAt)
+        fun failed(current: Long, now: Long, external: Boolean = false) {
+            if (generation != current) failures = 0
+            generation = current
+            failures = if (external) 2 else failures + 1
+            retryAt = now + 30_000L
+        }
+        fun reset() { generation = null; failures = 0; retryAt = 0 }
+    }
+
     /** A transient match must not count as a completed transition. */
     class Confirmation(private val required: Int = 3) {
         init { require(required > 0) }

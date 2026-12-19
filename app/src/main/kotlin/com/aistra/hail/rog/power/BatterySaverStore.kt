@@ -23,6 +23,9 @@ internal class BatterySaverStore(context: Context) {
             .put("owned", it.owned).put("enabled", it.enabled).put("until", it.exemptUntil)) }
         check(prefs.edit().putString("apps", a.toString()).commit()) { "Could not save battery policy" }
     }
+    var followAndroid: Boolean
+        get() = prefs.getBoolean("follow_android", true)
+        set(value) { check(prefs.edit().putBoolean("follow_android", value).commit()) }
     var global: Boolean
         get() = prefs.getBoolean("global", false)
         set(value) { check(prefs.edit().putBoolean("global", value).commit()) }

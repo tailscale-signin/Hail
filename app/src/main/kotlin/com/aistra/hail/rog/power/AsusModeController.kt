@@ -22,8 +22,12 @@ internal object AsusModeController {
     val keys = setOf(GLOBAL, SYSTEM)
     private const val PREFS = "hail_asus_mode_qualification"
     private const val VERSION = "paired-selectors-v2"
-    private var failedActivationGeneration: Long? = null
     private var restoreRetryAt = 0L
+    private val activationRetry = AsusSelectorPolicy.ActivationRetry()
+    private fun activationBlocked(generation: Long) =
+        activationRetry.blocked(generation, android.os.SystemClock.elapsedRealtime())
+    private fun activationFailed(generation: Long, external: Boolean = false) =
+        activationRetry.failed(generation, android.os.SystemClock.elapsedRealtime(), external)
 
     fun qualified(context: Context): Boolean = RogPowerControls.nativeProfileAvailable &&
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).let {
@@ -38,7 +42,7 @@ internal object AsusModeController {
     fun enableAutomatic(context: Context): String {
         check(RogPowerControls.nativeProfileAvailable) { "Unsupported firmware or Shizuku" }
         check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("disabled").commit())
-        failedActivationGeneration = null
+        activationRetry.reset()
         return "Automatic ASUS selector control enabled"
     }
 
@@ -91,6 +95,43 @@ internal object AsusModeController {
 
     private suspend fun confirm(context: Context, mode: RogNativeMode, stillActive: () -> Boolean = { true }) {
         check(awaitMode(context, mode, stillActive)) { "ASUS did not confirm ${mode.label}" }
+    }
+
+    /** Bounded evidence for the standard debug export. Never performs a settings write. */
+    suspend fun exportEvidence(context: Context, includeIdentifiers: Boolean): org.json.JSONObject {
+        val runtime = BatterySaverRuntime.state.value
+        val session = ShizukuConnection.state.value
+        val live = if (!RogPowerControls.nativeProfileAvailable) null else try { read() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        val trace = AsusModeTrace.read(context).let {
+            if (includeIdentifiers) it else it.replace(Regex("""[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+"""), "<redacted>")
+        }
+        return org.json.JSONObject().apply {
+            put("schema", 1)
+            put("fingerprint", Build.FINGERPRINT)
+            put("firmwareSupported", com.aistra.hail.charging.AsusGlobalModeProfile.supports(Build.FINGERPRINT))
+            put("shizukuReady", session.ready)
+            put("shizukuUid", session.uid ?: org.json.JSONObject.NULL)
+            put("sessionGeneration", session.generation)
+            put("automaticAllowed", automaticAllowed(context))
+            put("userVerified", qualified(context))
+            put("followAndroid", runtime.followAndroid)
+            put("androidSaver", runtime.androidSaver ?: org.json.JSONObject.NULL)
+            put("globalPolicy", runtime.global)
+            put("powerRequested", runtime.powerRequested)
+            put("ultraSelectorsConfirmed", runtime.ultraConfirmed)
+            put("managedAppCount", runtime.apps.count { it.enabled })
+            put("pendingSettings", runtime.pending)
+            put("liveSelectors", if (live == null) org.json.JSONObject.NULL else org.json.JSONObject().apply {
+                put("global", live.global ?: org.json.JSONObject.NULL)
+                put("system", live.system ?: org.json.JSONObject.NULL)
+                put("game", live.game ?: org.json.JSONObject.NULL)
+                put("mode", live.mode?.label ?: org.json.JSONObject.NULL)
+            })
+            put("trace", trace)
+            put("hardwarePowerVerified", false)
+        }
     }
 
     suspend fun diagnosticReport(context: Context): String {
@@ -265,7 +306,7 @@ internal object AsusModeController {
         }
         confirm(context, RogNativeMode.DYNAMIC)
         qualify(context, true)
-        failedActivationGeneration = null
+        activationRetry.reset()
         AsusModeTrace.record(context, "Native selector test verified")
         return "ASUS selectors restored to Dynamic. Native profile confirmed by you."
     }
@@ -288,7 +329,7 @@ internal object AsusModeController {
         check(read().mode == RogNativeMode.DYNAMIC) { "Select Dynamic in ASUS settings first" }
         confirm(context, RogNativeMode.DYNAMIC)
         qualify(context, true)
-        failedActivationGeneration = null
+        activationRetry.reset()
         restoreRetryAt = 0L
         AsusModeTrace.record(context, "Previous native verification restored")
         return "Previous ASUS verification restored"
@@ -371,45 +412,46 @@ internal object AsusModeController {
                 if (keep) return Decision(listOf("ASUS Ultra Durable selectors confirmed"))
                 // Android Battery Saver or an interrupted write may leave a mixed pair.
                 // Complete an owned transition while the policy remains active.
-                if (AsusSelectorPolicy.canResume(active, owned, current, failedActivationGeneration == generation) && stillActive()) {
+                if (AsusSelectorPolicy.canResume(active, owned, current, activationBlocked(generation)) && stillActive()) {
                     try {
                         converge(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, stillActive)
                         AsusModeTrace.record(context, "Selectors confirmed: Ultra Durable")
                         return Decision(messages + "ASUS Ultra Durable selectors confirmed")
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (error: Exception) {
-                        if (stillActive()) failedActivationGeneration = generation
+                        if (stillActive()) activationFailed(generation)
                         messages += "ASUS transition stopped: ${error.message}"
                         AsusModeTrace.record(context, messages.last())
                     }
                 }
                 // A complete Dynamic pair may be an explicit external change.
                 // Retire the lease and leave it alone for this foreground session.
-                if (active && current.mode == RogNativeMode.DYNAMIC) failedActivationGeneration = generation
+                if (active && current.mode == RogNativeMode.DYNAMIC) activationFailed(generation, external = true)
                 restore(context, messages)
                 if (journal.read().any { it.key in keys }) return Decision(messages)
             }
             if (!automaticAllowed(context)) return Decision(messages + "Automatic ASUS selector control disabled")
-            val mode = read().mode
-            if (AsusSelectorPolicy.shouldAcquire(active, mode, failedActivationGeneration == generation)) {
+            val selectors = read()
+            val mode = selectors.mode
+            if (AsusSelectorPolicy.shouldAcquire(active, mode, activationBlocked(generation))) {
                 try {
                     check(stillActive()) { "Foreground policy ended" }
                     transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, stillActive)
                     messages += "ASUS Ultra Durable selectors confirmed"
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) {
-                    if (stillActive()) failedActivationGeneration = generation
+                    if (stillActive()) activationFailed(generation)
                     messages += "ASUS transition stopped: ${error.message}"
                     AsusModeTrace.record(context, messages.last())
                     restore(context, messages)
                 }
-            } else if (active && mode == RogNativeMode.DYNAMIC && failedActivationGeneration == generation) {
-                messages += "ASUS activation failed for this foreground session; leave and reopen the app to retry"
+            } else if (active && mode == RogNativeMode.DYNAMIC && activationBlocked(generation)) {
+                messages += "ASUS activation paused after a failure or external change; retry after cooldown or reopen the app"
             } else if (mode == RogNativeMode.ULTRA_DURABLE) {
                 // An unowned profile may have been selected by ASUS or the user.
                 // Never write a baseline over it without a Hail-owned lease.
                 messages += "ASUS Ultra Durable is externally set; Dynamic can be selected in ASUS settings"
-            } else if (mode == null) messages += "ASUS selectors disagree; no mode change requested"
+            } else if (mode == null) messages += "ASUS selectors disagree or are unavailable: $selectors; no mode change requested"
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
             messages += "ASUS mode unavailable: ${error.message}"

@@ -25,3 +25,18 @@ check Android Battery Saver and the reported display mode, then return
 home and inspect Dynamic and the original settings. Repeat with X Mode
 manually enabled and confirm Hail leaves it alone. Copy Hail's ASUS
 diagnostics if any step fails.
+
+## Following Android Battery Saver
+
+The Follow Android Battery Saver switch is enabled by default. It requests
+Ultra Durable when Android saving is externally enabled, subject to the same
+firmware, Shizuku and Dynamic baseline checks. Global saving and selected-app
+policies remain independently configurable. A Hail-owned Android setting
+cannot sustain the follow policy after its original trigger ends. Manual X Mode
+takes priority. An external selector change is respected for the current policy
+generation. Transient activation failures receive one delayed retry.
+
+The standard JSONL export includes an asusPower snapshot and bounded trace.
+The Home badge is dim for a saved policy and bright when the foreground app's
+Ultra Durable selectors are confirmed. Selector confirmation does not measure
+hardware power savings.

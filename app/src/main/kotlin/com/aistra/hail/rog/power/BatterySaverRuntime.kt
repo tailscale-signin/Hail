@@ -34,13 +34,19 @@ import kotlinx.coroutines.sync.withLock
 internal object BatterySaverRuntime {
     data class Snapshot(val apps: List<ManagedApp> = emptyList(), val global: Boolean = false,
         val display: DisplaySaving = DisplaySaving.EXTREME, val foreground: String? = null,
-        val message: String = "Battery Saver inactive", val pending: Int = 0, val observerRequested: Boolean = false)
+        val message: String = "Battery Saver inactive", val pending: Int = 0, val observerRequested: Boolean = false,
+        val followAndroid: Boolean = true, val androidSaver: Boolean? = null,
+        val ultraConfirmed: Boolean = false, val powerRequested: Boolean = false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val focusWake = Channel<Unit>(Channel.CONFLATED)
     private val focus = PowerFocusTracker()
     private val tasks = Channel<Unit>(Channel.CONFLATED)
+
+    private fun interactiveUnlocked(context: Context): Boolean =
+        context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+            context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == false
 
     private fun offerTask(key: String?) {
         focus.update(key)
@@ -67,6 +73,7 @@ internal object BatterySaverRuntime {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> offerTask(null)
+                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> wake.trySend(Unit)
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                         wake.trySend(Unit)
                         focusWake.trySend(Unit)
@@ -78,6 +85,7 @@ internal object BatterySaverRuntime {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         if (RogDevice.isAsus) {
             val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -102,7 +110,7 @@ internal object BatterySaverRuntime {
                 // subscription failure. Independently confirm focus while apps are managed.
                 val epoch = focus.snapshot().revision
                 val watch = runCatching { BatterySaverStore(app).apps().any { it.enabled } }.getOrDefault(false)
-                val interactive = app.getSystemService(PowerManager::class.java)?.isInteractive == true
+                val interactive = interactiveUnlocked(app)
                 if (!watch || !interactive || !RogPowerControls.available) {
                     if (watch && !RogPowerControls.available) offerTask(null)
                     focusWake.receive()
@@ -126,7 +134,7 @@ internal object BatterySaverRuntime {
                 // No polling while there is no policy or recovery debt.
                 val native = UnifiedPowerEngine.nativeQualified(app)
                 val busy = runCatching { val s = BatterySaverStore(app)
-                    native || s.global || s.apps().isNotEmpty() || UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
+                    native || s.global || s.followAndroid || s.apps().isNotEmpty() || UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
                 // A partial OEM transition must be retried promptly even when
                 // ASUS does not emit a settings-change notification.
                 val recovering = runCatching { UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
@@ -137,7 +145,7 @@ internal object BatterySaverRuntime {
 
     /** Called under lock. Missing focus releases foreground-owned settings. */
     private suspend fun onTask(context: Context, key: String?) {
-        val interactive = context.getSystemService(PowerManager::class.java)?.isInteractive == true
+        val interactive = interactiveUnlocked(context)
         val pkg = key?.takeIf { interactive }?.takeUnless { AppKey.isSecondary(it) }?.let(AppKey::packageOf)
             ?.takeIf { it.isNotEmpty() && RogPowerControls.packageName(it) }
         val focusEpoch = focus.snapshot().epoch
@@ -158,7 +166,7 @@ internal object BatterySaverRuntime {
         }
     }
 
-    fun refresh() { wake.trySend(Unit) }
+    fun refresh() { wake.trySend(Unit); focusWake.trySend(Unit) }
 
     /** Invoked by durable work after a process restart or delayed exemption expiry. */
     suspend fun recover(context: Context) = withContext(Dispatchers.IO) {
@@ -232,13 +240,14 @@ internal object BatterySaverRuntime {
         }
     }
 
-    suspend fun configure(context: Context, global: Boolean? = null, display: DisplaySaving? = null) =
+    suspend fun configure(context: Context, global: Boolean? = null, display: DisplaySaving? = null, followAndroid: Boolean? = null) =
         withContext(Dispatchers.IO) {
             lock.withLock {
                 check(supported) { "Unified battery management requires Android 11 or newer" }
                 val store = BatterySaverStore(context)
                 if (global != null) store.global = global
                 if (display != null) store.display = display
+                if (followAndroid != null) store.followAndroid = followAndroid
                 generation++
                 reconcile(context.applicationContext)
             }
@@ -273,7 +282,7 @@ internal object BatterySaverRuntime {
         val initialExpiry = saved.filter { it.enabled && it.pkg != foreground && it.exemptUntil > now }
             .minOfOrNull { it.exemptUntil }
         try {
-            BatteryRecoveryWork.sync(context, UnifiedPowerEngine.nativeQualified(context) || store.global || saved.isNotEmpty() || UnifiedPowerEngine.hasPending(context),
+            BatteryRecoveryWork.sync(context, UnifiedPowerEngine.nativeQualified(context) || store.global || store.followAndroid || saved.isNotEmpty() || UnifiedPowerEngine.hasPending(context),
                 initialExpiry, now)
         } catch (error: Exception) {
             messages += "Recovery scheduling unavailable: ${error.message}"
@@ -322,15 +331,19 @@ internal object BatterySaverRuntime {
         val screenOn = context.getSystemService(PowerManager::class.java)?.isInteractive == true
         val selected = updated.firstOrNull { it.enabled && it.pkg == foreground }
         val exempt = selected?.let { BatteryExemptionPolicy.active(it.exemptUntil, now, true) } == true
-        val active = PowerOwnership.foregroundTarget(store.global, selected != null, exempt, foreground != null)
+        val androidSaver = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode
+        // A Hail-owned Android saver lease must never keep the policy alive after its trigger ends.
+        val androidOwned = PowerOwnershipJournal(context).read().any { it.key == "android_saver" }
+        val following = PowerOwnership.followExternal(store.followAndroid, androidSaver, androidOwned)
+        val active = PowerOwnership.foregroundTarget(store.global || following, selected != null, exempt, foreground != null)
         val expected = selected?.pkg
         val focusEpoch = focus.snapshot().epoch
-        val always = store.global && !(selected != null && exempt)
+        val always = (store.global || following) && !(selected != null && exempt)
         // Focus callbacks update independently of the reconciliation lock. A slow ASUS
         // transition must stop as soon as the selected app leaves the foreground.
         val stillActive = {
-            always || (expected != null && !exempt &&
-                context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+            (always && (store.global || context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true)) ||
+                (expected != null && !exempt && interactiveUnlocked(context) &&
                 focus.snapshot().let { it.epoch == focusEpoch &&
                     it.key?.takeUnless { key -> AppKey.isSecondary(key) }?.let(AppKey::packageOf) == expected })
         }
@@ -338,7 +351,7 @@ internal object BatterySaverRuntime {
             acquire = RogPowerControls.available, generation = generation, stillActive = stillActive)
         messages += result.messages
         try {
-            BatteryRecoveryWork.sync(context, UnifiedPowerEngine.nativeQualified(context) || wanted || updated.isNotEmpty() || result.pending > 0, expiry, now)
+            BatteryRecoveryWork.sync(context, UnifiedPowerEngine.nativeQualified(context) || store.followAndroid || wanted || updated.isNotEmpty() || result.pending > 0, expiry, now)
         } catch (error: Exception) {
             messages += "Recovery scheduling unavailable: ${error.message}"
         }
@@ -352,7 +365,10 @@ internal object BatterySaverRuntime {
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             messages += "Notification permission required for the pause action"
         val status = messages.joinToString("\n").ifEmpty { if (active) "Power policy requested" else "Battery Saver inactive" }
-        mutable.value = Snapshot(updated, store.global, store.display, foreground, status, result.pending, wanted)
+        val ultraConfirmed = active && result.messages.any { it == "ASUS Ultra Durable selectors confirmed" }
+        mutable.value = Snapshot(updated, store.global, store.display, foreground, status, result.pending, wanted,
+            store.followAndroid, context.getSystemService(PowerManager::class.java)?.isPowerSaveMode,
+            ultraConfirmed, active)
     }
 
     private fun showNotification(context: Context, pkg: String, exempt: Boolean) {

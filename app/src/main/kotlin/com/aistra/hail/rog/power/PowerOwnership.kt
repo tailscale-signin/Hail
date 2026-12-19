@@ -18,6 +18,8 @@ internal object PowerOwnership {
         observed == lease.requested -> ReleaseDecision.RESTORE
         else -> ReleaseDecision.EXTERNAL_CHANGE
     }
+    fun followExternal(enabled: Boolean, observed: Boolean?, owned: Boolean): Boolean =
+        enabled && observed == true && !owned
     fun foregroundTarget(global: Boolean, selected: Boolean, exempt: Boolean, observed: Boolean): Boolean =
         (global || observed && selected) && !(observed && selected && exempt)
 }

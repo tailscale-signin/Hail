@@ -5,6 +5,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsusSelectorPolicyTest {
+    @Test fun retryIsBoundedAndExternalChangesRemainProtected() {
+        val retry = AsusSelectorPolicy.ActivationRetry()
+        assertFalse(retry.blocked(1, 0))
+        retry.failed(1, 0)
+        assertTrue(retry.blocked(1, 29_999))
+        assertFalse(retry.blocked(1, 30_000))
+        retry.failed(1, 30_000)
+        assertTrue(retry.blocked(1, 90_000))
+        assertFalse(retry.blocked(2, 90_000))
+        retry.failed(2, 90_000, external = true)
+        assertTrue(retry.blocked(2, 200_000))
+        retry.reset()
+        assertFalse(retry.blocked(2, 200_000))
+    }
+
     @Test fun repairsEitherDirectionAfterAsusResetsOneSelector() {
         val partial = AsusSelectorPolicy.Selectors(11, 9, 0)
         assertEquals(listOf(AsusSelectorPolicy.Selector.SYSTEM), AsusSelectorPolicy.writes(partial, 9, 11))

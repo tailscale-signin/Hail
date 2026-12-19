@@ -256,6 +256,8 @@ object DecisionLog {
         // clipboard diagnostic to distinguish frozen packages from verified network rules.
         val firewallSnapshot = FirewallDebugSnapshot.capture(app, verifyCurrent = true,
             includeTargetIdentifiers = !DiagnosticPrivacy.enabled(app))
+        val powerSnapshot = com.aistra.hail.rog.power.AsusModeController.exportEvidence(app,
+            includeIdentifiers = !DiagnosticPrivacy.enabled(app))
         // Snapshot the bounded files on the writer queue before handing data to the chosen document provider.
         val exportQueuedAt = SystemClock.elapsedRealtime()
         val snapshot = withContext(dispatcher) {
@@ -304,6 +306,7 @@ object DecisionLog {
                 put("recordingVerbosity", verbosity.name)
                 put("bootCount", bootCount.takeIf { it >= 0 } ?: JSONObject.NULL)
                 put("firewall", firewallSnapshot)
+                put("asusPower", powerSnapshot)
                 put("mutationScheduler", com.aistra.hail.app.AppManager.schedulingDiagnostics().let { stats ->
                     JSONObject().put("admissions", stats.admissions).put("cancelledWhileQueued", stats.cancellations)
                         .put("waiting", stats.waiting).put("peakWaiting", stats.peakWaiting)
