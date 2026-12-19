@@ -2,6 +2,18 @@ package com.aistra.hail.rog.power
 
 /** X Mode and unreadable game-mode state take priority over automation. */
 internal object AsusSelectorPolicy {
+    const val MAX_ATTEMPTS = 3
+
+    /** A transient match must not count as a completed transition. */
+    class Confirmation(private val required: Int = 3) {
+        init { require(required > 0) }
+        private var consecutive = 0
+        fun sample(matches: Boolean): Boolean {
+            consecutive = if (matches) consecutive + 1 else 0
+            return consecutive >= required
+        }
+    }
+
     fun shouldAcquire(active: Boolean, mode: com.aistra.hail.rog.RogNativeMode?, blocked: Boolean): Boolean =
         active && !blocked && mode == com.aistra.hail.rog.RogNativeMode.DYNAMIC
 
