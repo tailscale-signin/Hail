@@ -5,6 +5,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsusSelectorPolicyTest {
+    @Test fun transientMatchesMustSettleAgain() {
+        val confirmation = AsusSelectorPolicy.Confirmation()
+        assertFalse(confirmation.sample(true))
+        assertFalse(confirmation.sample(true))
+        assertFalse(confirmation.sample(false))
+        assertFalse(confirmation.sample(true))
+        assertFalse(confirmation.sample(true))
+        assertTrue(confirmation.sample(true))
+    }
+
+    @Test fun retriesPermitOnlyKnownPairValues() {
+        val permitted = listOf(
+            AsusSelectorPolicy.Selectors(9, 9, 0),
+            AsusSelectorPolicy.Selectors(11, 9, 0),
+            AsusSelectorPolicy.Selectors(9, 11, 0),
+            AsusSelectorPolicy.Selectors(11, 11, 0)
+        )
+        permitted.forEach { assertTrue(it.permits(9, 11)) }
+        listOf(
+            AsusSelectorPolicy.Selectors(5, 5, 1),
+            AsusSelectorPolicy.Selectors(9, 9, null),
+            AsusSelectorPolicy.Selectors(9, 7, 0),
+            AsusSelectorPolicy.Selectors(null, 11, 0)
+        ).forEach { assertFalse(it.permits(9, 11)) }
+        assertEquals(3, AsusSelectorPolicy.MAX_ATTEMPTS)
+    }
+
     @Test fun recognizesCapturedModesAndPartialTransitions() {
         val dynamic = AsusSelectorPolicy.Selectors(9, 9, 0)
         val ultra = AsusSelectorPolicy.Selectors(11, 11, 0)
