@@ -26,6 +26,17 @@ class RowPayloadTest {
         assertNull(AppsAdapter.DIFF.getChangePayload(row, replacement))
     }
 
+    @Test fun batteryConfirmationAndPauseRebindTheBadgeEvenWhenSelectionDoesNotChange() {
+        val saved = HomeRow(AppInfo("example.app"), application(), "Example", AppInfo.State.UNFROZEN,
+            false, false, false, true, 14f, batteryManaged = true)
+        val confirmed = saved.copy(batteryActive = true)
+        val badgeOnly = PagerAdapter.Changes(false, false, false, battery = true)
+        assertEquals(badgeOnly, PagerAdapter.DIFF.getChangePayload(saved, confirmed))
+        assertEquals(badgeOnly, PagerAdapter.DIFF.getChangePayload(confirmed, saved))
+        assertEquals(badgeOnly, PagerAdapter.DIFF.getChangePayload(saved, saved.copy(batteryPaused = true)))
+        assertEquals(badgeOnly, PagerAdapter.DIFF.getChangePayload(saved, saved.copy(batteryManaged = false)))
+    }
+
     @Test fun firewallBadgeDoesNotReloadAnIconAndMissingAppRecoveryDoes() {
         val row = HomeRow(AppInfo("example.app"), application(), "Example", AppInfo.State.UNFROZEN,
             false, false, false, true, 14f)

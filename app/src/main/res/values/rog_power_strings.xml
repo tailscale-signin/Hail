@@ -1,6 +1,25 @@
 <resources>
-    <string name="rog_battery_badge_description">Android background battery restriction active</string>
+    <string name="rog_battery_badge_description">App marked for Battery Saver</string>
+    <string name="rog_battery_badge_confirmed">ASUS reports Ultra Durable</string>
     <string name="rog_app_battery_menu">Battery Saver</string>
-    <string name="rog_app_battery_on">Battery Saver · On</string>
-    <string name="rog_app_battery_off">Battery Saver · Off</string>
+    <string name="rog_battery_add">Add to Battery Saver</string>
+    <string name="rog_battery_remove">Remove from Battery Saver</string>
+    <string name="rog_battery_checked">Battery Saver for visible checked apps</string>
+    <string name="rog_battery_empty">Check the apps you want to manage in this list first.</string>
+    <string name="rog_battery_review">%1$d selected · %2$d already marked\n\nHail restricts background activity and requests Battery Saver when a marked app opens, including Ultra Durable where supported. Adding skips protected apps and preserves pauses.</string>
+    <string name="rog_battery_review_remove">%1$d selected · %2$d already marked\n\nRemove these apps from Battery Saver? Your Home list and freeze settings will stay the same.</string>
+    <string name="rog_battery_add_selected">Add</string>
+    <string name="rog_battery_remove_selected">Remove</string>
+    <plurals name="rog_battery_added">
+        <item quantity="one">Added %1$d app to Battery Saver.</item>
+        <item quantity="other">Added %1$d apps to Battery Saver.</item>
+    </plurals>
+    <plurals name="rog_battery_removed">
+        <item quantity="one">Removed %1$d app from Battery Saver.</item>
+        <item quantity="other">Removed %1$d apps from Battery Saver.</item>
+    </plurals>
+    <string name="rog_battery_unchanged">%1$d unchanged.</string>
+    <string name="rog_battery_skipped">%1$d skipped (protected or unavailable).</string>
+    <string name="rog_battery_reconnect">Connect Shizuku to apply changes.</string>
+    <string name="rog_battery_failed">Could not save Battery Saver changes.</string>
 </resources>

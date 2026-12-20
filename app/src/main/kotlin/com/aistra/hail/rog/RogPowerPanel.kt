@@ -89,21 +89,36 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         RogSectionTitle("POWER CONTROL", "Foreground policies and device state")
         Text("Hail Battery Saver", style = MaterialTheme.typography.headlineSmall)
         Text(when {
+            selected != null && selected.exemptUntil > 0 -> "Paused for this app"
             unified.global -> "Global policy enabled"
-            unified.followAndroid && unified.androidSaver == true && unified.powerRequested -> "Following Android Battery Saver"
+            unified.followingAndroid && unified.powerRequested -> "Following Android Battery Saver"
             selected != null -> "Managed app in foreground"
-            else -> "Waiting for a managed app"
+            unified.apps.none { it.enabled } -> "No apps marked"
+            else -> "Waiting for a marked app"
         }, color = RogCyan, style = MaterialTheme.typography.titleMedium)
         Text("${unified.apps.count { it.enabled }} managed apps · ${unified.pending} saved settings",
             style = MaterialTheme.typography.bodySmall)
         Text(if (selected != null) "Foreground policy · ${selected.pkg}"
             else "Selected apps request Android Battery Saver, the lowest configured display rate and Ultra Durable.",
             style = MaterialTheme.typography.bodySmall)
-        Text("When the app closes, Hail restores settings it changed. Manual X Mode takes priority.",
+        unified.lastAppResult?.let {
+            Text("Last marked app · $it", style = MaterialTheme.typography.bodyMedium)
+        }
+        if (unified.backgroundPending > 0) {
+            Text("Background restrictions pending for ${unified.backgroundPending} apps. Foreground saving is independent.",
+                color = RogAmber, style = MaterialTheme.typography.bodySmall)
+        }
+        Text("When the app leaves the foreground, Hail restores settings it changed. Manual X Mode takes priority.",
             style = MaterialTheme.typography.bodySmall)
         if (!RogPowerControls.available) {
             Text("Connect Shizuku to apply or restore power settings.", color = RogAmber,
                 style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(enabled = !busy, onClick = { task {
+                val granted = ShizukuConnection.requestPermission()
+                BatterySaverRuntime.refresh()
+                result = if (granted) "Shizuku connected. Checking saved policies."
+                    else "Start Shizuku and grant Hail access to apply power settings."
+            } }) { Text("Connect Shizuku") }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -111,7 +126,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
                 Text("Global battery saving", style = MaterialTheme.typography.titleMedium)
                 Text("Apply beyond selected apps", style = MaterialTheme.typography.bodySmall)
             }
-            Switch(checked = unified.global, enabled = !busy && BatterySaverRuntime.supported && RogPowerControls.available,
+            Switch(checked = unified.global, enabled = !busy && BatterySaverRuntime.supported && (unified.global || RogPowerControls.available),
                 onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, global = enabled) } })
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -134,10 +149,19 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             Switch(checked = observedSaver == true, enabled = !busy && observedSaver != null && RogPowerControls.available,
                 onCheckedChange = { enabled -> task { result = RogPowerControls.setAndroidSaver(context, enabled) } })
         }
-        Text(if (unified.ultraConfirmed) "Ultra Durable selectors confirmed"
-            else if (unified.powerRequested) "Ultra Durable not confirmed · see policy status"
-            else "Ultra Durable automation idle",
-            color = if (unified.ultraConfirmed) RogGreen else RogAmber,
+        Text(when {
+            unified.ultraConfirmed -> "Ultra Durable selectors confirmed"
+            !RogPowerControls.available -> "Waiting for Shizuku"
+            !RogPowerControls.nativeProfileAvailable -> "Automatic Ultra Durable unavailable on this firmware"
+            !nativeAutomatic -> "Automatic ASUS mode is off"
+            nativeState?.mode == RogNativeMode.X_MODE -> "X Mode takes priority"
+            unified.powerRequested -> "Ultra Durable unconfirmed · see policy status"
+            else -> "Ready for a marked app"
+        }, color = when {
+            unified.ultraConfirmed -> RogGreen
+            !nativeAutomatic || unified.powerRequested -> RogAmber
+            else -> RogCyan
+        },
             style = MaterialTheme.typography.bodySmall)
         if (warnings.isNotEmpty()) {
             HorizontalDivider()
@@ -159,7 +183,6 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
                 label = { Text(if (profile == DisplaySaving.EXTREME) "Lowest supported" else "Adaptive · up to 60 Hz") })
         }
         Text("The display mode and app frame rate may differ.", style = MaterialTheme.typography.bodySmall)
-        Text("Long-press an app on Home to manage its battery policy.", style = MaterialTheme.typography.bodySmall)
     }
     RogConsoleCard {
         RogSectionTitle("ASUS SYSTEM MODE", "Dynamic baseline · manual X Mode takes priority")

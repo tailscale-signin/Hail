@@ -19,7 +19,8 @@ internal enum class DisplaySaving { EXTREME, ADAPTIVE }
  */
 internal object UnifiedPowerEngine {
     private val lock = Mutex()
-    data class Result(val messages: List<String>, val pending: Int)
+    data class Result(val messages: List<String>, val pending: Int, val ultraConfirmed: Boolean = false,
+                      val xOverride: Boolean = false)
     private const val ABSENT = "<absent>"
     fun nativeQualified(context: Context): Boolean = AsusModeController.qualified(context)
     fun nativeAutomatic(context: Context): Boolean = AsusModeController.automaticAllowed(context)
@@ -121,17 +122,17 @@ internal object UnifiedPowerEngine {
                           acquire: Boolean, generation: Long, stillActive: () -> Boolean = { true }): Result = lock.withLock {
         val journal = PowerOwnershipJournal(context)
         val messages = mutableListOf<String>()
-        suspend fun stop(): Result {
+        suspend fun stop(xOverride: Boolean = false): Result {
             // Restore Android/display settings before waiting for the OEM selector.
             release(context, journal, messages)
             messages += AsusModeController.reconcile(context, false, acquire, generation).messages
-            return Result(messages, journal.read().size)
+            return Result(messages, journal.read().size, xOverride = xOverride)
         }
         if (!active || !acquire || !stillActive()) return@withLock stop()
         if (!RogPowerControls.available) return@withLock Result(listOf("Shizuku unavailable"), journal.read().size)
         if (AsusModeController.yieldToXMode()) {
-            messages += "ASUS X Mode or unknown selector state takes priority"
-            return@withLock stop()
+            messages += "ASUS X Mode takes priority"
+            return@withLock stop(xOverride = true)
         }
         val supported = if (screenOn) rates(context) else emptyList()
         val desired = linkedMapOf("android_saver" to "1")
@@ -141,20 +142,12 @@ internal object UnifiedPowerEngine {
             desired["min_refresh_rate"] = low.toString()
             desired["peak_refresh_rate"] = peak.toString()
         }
-        // Release when the display turns off or the selected profile changes.
-        val changed = journal.read().filter {
-            it.key !in AsusModeController.keys && desired[it.key] != it.requested
-        }.map { it.key }.toSet()
-        if (changed.isNotEmpty()) {
-            release(context, journal, messages, changed)
-            if (journal.read().any { it.key in changed }) return@withLock Result(messages, journal.read().size)
-        }
         val session = ShizukuConnection.state.value
         val uid = session.uid ?: return@withLock Result(listOf("Shizuku identity unavailable"), journal.read().size)
-        for ((key, target) in desired) {
-            if (!stillActive()) return@withLock stop()
+        var nativeBaseline: Long? = null
+        suspend fun request(key: String, target: String) {
             try {
-                if (suppressed[key] == generation) { messages += "$key: external change preserved"; continue }
+                if (suppressed[key] == generation) { messages += "$key: external change preserved"; return }
                 val existing = journal.read().firstOrNull { it.key == key }
                 val before = read(context, key)
                 if (existing != null) {
@@ -166,21 +159,25 @@ internal object UnifiedPowerEngine {
                     } else {
                         messages += "$key: requested state read back"
                     }
-                    continue
+                    return
                 }
-                if (before == target) { messages += "$key: already set externally"; continue }
-                check(ShizukuConnection.state.value.generation == session.generation) { "Shizuku session changed" }
-                if (!stillActive()) return@withLock stop()
+                if (before == target) { messages += "$key: already set externally"; return }
+                if (!stillActive()) return
                 val lease = PowerLease(key, before, target, Build.FINGERPRINT, uid, generation)
-                val nativeBaseline = if (key == "android_saver" && target == "1")
-                    AsusModeController.beforeAndroidSaver(context) else null
-                if (!stillActive()) return@withLock stop()
+                val baseline = if (key == "android_saver") AsusModeController.beforeAndroidSaver(context) else null
+                if (!stillActive()) return
+                check(ShizukuConnection.state.value == session) { "Shizuku session changed" }
                 journal.save(journal.read() + lease)
-                write(context, key, target)
-                if (key == "android_saver" && target == "1") {
-                    try { AsusModeController.afterAndroidSaver(context, nativeBaseline) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (error: Exception) { messages += "ASUS selector readback unavailable: ${error.message}" }
+                if (key == "android_saver") nativeBaseline = baseline
+                try {
+                    write(context, key, target)
+                } finally {
+                    // Android can change the ASUS pair even if its own confirmation times out.
+                    if (baseline != null) {
+                        try { AsusModeController.afterAndroidSaver(context, baseline) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Exception) { messages += "ASUS selector readback unavailable: ${error.message}" }
+                    }
                 }
                 check(read(context, key) == target) { "Requested state not confirmed" }
                 messages += "$key: setting read back"
@@ -189,13 +186,31 @@ internal object UnifiedPowerEngine {
                 messages += "$key: ${error.message ?: "unavailable"}"
             }
         }
+
+        // Android may set either ASUS selector. Observe it first, then request the native
+        // profile before the independently fallible display reads and writes.
         if (!stillActive()) return@withLock stop()
-        val native = AsusModeController.reconcile(context, true, acquire, generation, stillActive)
+        request("android_saver", "1")
+        if (!stillActive() || ShizukuConnection.state.value != session) return@withLock stop()
+        val native = AsusModeController.reconcile(context, true, acquire, generation, stillActive,
+            androidBaseline = nativeBaseline)
         messages += native.messages
         if (!RogPowerControls.nativeProfileAvailable) {
             messages += "ASUS Ultra Durable unavailable for this firmware or Shizuku session"
         }
-        if (native.xOverride || !stillActive()) return@withLock stop()
+        if (native.xOverride || !stillActive() || ShizukuConnection.state.value != session)
+            return@withLock stop(native.xOverride)
+        val changed = journal.read().filter {
+            it.key !in AsusModeController.keys && desired[it.key] != it.requested
+        }.map { it.key }.toSet()
+        if (changed.isNotEmpty()) release(context, journal, messages, changed)
+        val pendingDisplay = journal.read().any { it.key in changed }
+        if (!pendingDisplay) for ((key, target) in desired) {
+            if (key == "android_saver") continue
+            if (!stillActive()) return@withLock stop()
+            request(key, target)
+        }
+        if (!stillActive() || ShizukuConnection.state.value != session) return@withLock stop()
         if (screenOn) {
             val actual = runCatching {
                 context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.mode?.refreshRate
@@ -206,7 +221,7 @@ internal object UnifiedPowerEngine {
                 messages += "Display is above the requested limit; Android or ASUS may override it"
             }
         }
-        Result(messages, journal.read().size)
+        Result(messages, journal.read().size, ultraConfirmed = native.ultraConfirmed)
     }
 
     fun hasPending(context: Context) = PowerOwnershipJournal(context).read().isNotEmpty()

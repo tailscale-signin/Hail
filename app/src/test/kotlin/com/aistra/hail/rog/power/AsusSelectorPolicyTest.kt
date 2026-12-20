@@ -103,6 +103,62 @@ class AsusSelectorPolicyTest {
         assertFalse(AsusSelectorPolicy.canResume(true, true, AsusSelectorPolicy.Selectors(11, 9, null), false))
     }
 
+    @Test fun lateAndroidChangesRequireAnObservedDynamicBaselineAndMatchingSession() {
+        for (partial in listOf(AsusSelectorPolicy.Selectors(9, 11, 0), AsusSelectorPolicy.Selectors(11, 9, 0))) {
+            assertTrue(AsusSelectorPolicy.changedByAndroid(17L, 17L, partial, immediate = false))
+            assertFalse(AsusSelectorPolicy.changedByAndroid(null, 17L, partial, immediate = false))
+            assertFalse(AsusSelectorPolicy.changedByAndroid(17L, 18L, partial, immediate = false))
+        }
+        val ultra = AsusSelectorPolicy.Selectors(11, 11, 0)
+        assertTrue(AsusSelectorPolicy.changedByAndroid(17L, 17L, ultra, immediate = true))
+        // A complete profile selected later may be manual and should not be restored by Hail.
+        assertFalse(AsusSelectorPolicy.changedByAndroid(17L, 17L, ultra, immediate = false))
+        for (other in listOf(
+            AsusSelectorPolicy.Selectors(9, 9, 0),
+            AsusSelectorPolicy.Selectors(9, 5, 0),
+            AsusSelectorPolicy.Selectors(11, 11, 1),
+            AsusSelectorPolicy.Selectors(11, null, 0),
+            AsusSelectorPolicy.Selectors(9, 11, null)
+        )) {
+            assertFalse(AsusSelectorPolicy.changedByAndroid(17L, 17L, other, immediate = true))
+            assertFalse(AsusSelectorPolicy.changedByAndroid(17L, 17L, other, immediate = false))
+        }
+    }
+
+    @Test fun androidRevertingBeforeTheFirstAsusRequestDoesNotSuppressTheWholeVisit() {
+        val dynamic = AsusSelectorPolicy.Selectors(9, 9, 0)
+        assertTrue(AsusSelectorPolicy.canResume(true, true, dynamic, false, freshAndroidRequest = true))
+        assertFalse(AsusSelectorPolicy.canResume(true, true, dynamic, false, freshAndroidRequest = false))
+        assertFalse(AsusSelectorPolicy.canResume(true, false, dynamic, false, freshAndroidRequest = true))
+        assertFalse(AsusSelectorPolicy.canResume(true, true, dynamic, true, freshAndroidRequest = true))
+        assertFalse(AsusSelectorPolicy.canResume(false, true, dynamic, false, freshAndroidRequest = true))
+        assertFalse(AsusSelectorPolicy.canResume(true, true, AsusSelectorPolicy.Selectors(5, 5, 1),
+            false, freshAndroidRequest = true))
+    }
+
+    @Test fun confirmationIsReusableOnlyWhileThePairAndSessionAreStable() {
+        val readback = AsusSelectorPolicy.UltraReadback()
+        val ultra = AsusSelectorPolicy.Selectors(11, 11, 0)
+        assertFalse(readback.stillConfirmed(1L, ultra))
+        readback.confirmed(1L)
+        assertTrue(readback.stillConfirmed(1L, ultra))
+        assertTrue(readback.stillConfirmed(1L, ultra))
+        assertFalse(readback.stillConfirmed(2L, ultra))
+        for (changed in listOf(
+            AsusSelectorPolicy.Selectors(11, 9, 0),
+            AsusSelectorPolicy.Selectors(5, 5, 1),
+            AsusSelectorPolicy.Selectors(11, 11, null),
+            AsusSelectorPolicy.Selectors(9, 9, 0)
+        )) {
+            readback.confirmed(2L)
+            assertFalse(readback.stillConfirmed(2L, changed))
+            assertFalse(readback.stillConfirmed(2L, ultra))
+        }
+        readback.confirmed(2L)
+        readback.reset()
+        assertFalse(readback.stillConfirmed(2L, ultra))
+    }
+
     @Test fun onlyMatchingPairedLeasesAreOwned() {
         val keys = setOf("global", "system")
         val leases = keys.map { PowerLease(it, "9", "11", "firmware", 2000, 1) }

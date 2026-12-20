@@ -8,6 +8,7 @@ import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.CompoundButton
 import androidx.core.view.ViewCompat
+import androidx.core.view.isVisible
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
@@ -58,6 +59,18 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
     var onProtectionClick: ((InstalledRow) -> Unit)? = null
     private var protection: ProtectionSnapshot? = null
     private object ProtectionPayload
+    private object BatteryPayload
+    private var batteryPackages = emptySet<String>()
+
+    fun setBatteryPackages(packages: Set<String>) {
+        val previous = batteryPackages
+        if (previous == packages) return
+        batteryPackages = packages
+        currentList.forEachIndexed { index, row ->
+            val pkg = row.info.packageName
+            if ((pkg in previous) != (pkg in packages)) notifyItemChanged(index, BatteryPayload)
+        }
+    }
 
     fun setProtectionSnapshot(snapshot: ProtectionSnapshot) {
         val previous = protection
@@ -80,6 +93,10 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it === BatteryPayload }) {
+            holder.bindBattery(getItem(position))
+            return
+        }
         if (payloads.isNotEmpty() && payloads.all { it === ProtectionPayload }) {
             holder.bindProtection(getItem(position))
             return
@@ -137,6 +154,11 @@ class AppsAdapter : ListAdapter<InstalledRow, AppsAdapter.ViewHolder>(DIFF) {
                 setTextColor(nameColors)
             }
             bindProtection(row)
+            bindBattery(row)
+        }
+
+        fun bindBattery(row: InstalledRow) {
+            binding.appBatteryBadge.isVisible = row.installed && row.info.packageName in batteryPackages
         }
 
         fun bindProtection(row: InstalledRow) {

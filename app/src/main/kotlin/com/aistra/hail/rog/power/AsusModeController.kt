@@ -24,6 +24,8 @@ internal object AsusModeController {
     private const val VERSION = "paired-selectors-v2"
     private var restoreRetryAt = 0L
     private val activationRetry = AsusSelectorPolicy.ActivationRetry()
+    private val readback = AsusSelectorPolicy.UltraReadback()
+    private class XModeSelected : IllegalStateException("ASUS X Mode takes priority")
     private fun activationBlocked(generation: Long) =
         activationRetry.blocked(generation, android.os.SystemClock.elapsedRealtime())
     private fun activationFailed(generation: Long, external: Boolean = false) =
@@ -65,22 +67,26 @@ internal object AsusModeController {
         return AsusSelectorPolicy.Selectors(values["global"]?.toIntOrNull(), values["system"]?.toIntOrNull(), values["game"]?.toIntOrNull())
     }
 
-    /** Two consecutive samples are required. A changed or unreadable selector is never overwritten. */
+    /** Require three consecutive samples. Count a fresh preflight sample when available. */
     private suspend fun awaitMode(
         context: Context,
         mode: RogNativeMode,
         stillActive: () -> Boolean = { true },
         allowed: ((AsusSelectorPolicy.Selectors) -> Boolean)? = null,
-        timeoutMs: Long = 12_000L
+        timeoutMs: Long = 12_000L,
+        first: AsusSelectorPolicy.Selectors? = null
     ): Boolean {
-        var last: AsusSelectorPolicy.Selectors? = null
+        var last = first
         val confirmed = withTimeoutOrNull(timeoutMs) {
             val stability = AsusSelectorPolicy.Confirmation()
+            if (first != null) stability.sample(first.mode == mode)
             while (true) {
                 check(stillActive()) { "Foreground policy ended" }
                 delay(750)
                 check(stillActive()) { "Foreground policy ended" }
                 val current = read()
+                check(stillActive()) { "Foreground policy ended" }
+                if (current.xModeSelected) throw XModeSelected()
                 if (current != last) AsusModeTrace.record(context, "Readback $current")
                 last = current
                 check(!current.xModePossible) { "X Mode or unknown game state takes priority: $current" }
@@ -179,16 +185,24 @@ internal object AsusModeController {
      */
     private suspend fun converge(
         context: Context, from: RogNativeMode, to: RogNativeMode,
-        stillActive: () -> Boolean = { true }, restoring: Boolean = false
+        stillActive: () -> Boolean = { true }, restoring: Boolean = false,
+        preflight: AsusSelectorPolicy.Selectors? = null
     ) {
         val allowed: (AsusSelectorPolicy.Selectors) -> Boolean = { it.permits(from.id, to.id) }
         for (attempt in 1..AsusSelectorPolicy.MAX_ATTEMPTS) {
+            var matching = preflight?.takeIf { attempt == 1 && it.mode == to }
             for (key in keys) {
+                if (matching != null) break
                 check(stillActive()) { "Foreground policy ended" }
                 val current = read()
                 check(stillActive()) { "Foreground policy ended" }
+                if (current.xModeSelected) throw XModeSelected()
                 val writes = AsusSelectorPolicy.writes(current, from.id, to.id)
                     ?: error("ASUS mode changed; preserving external control")
+                if (writes.isEmpty()) {
+                    matching = current
+                    break
+                }
                 val selector = if (key == GLOBAL) AsusSelectorPolicy.Selector.GLOBAL else AsusSelectorPolicy.Selector.SYSTEM
                 if (selector in writes) {
                     AsusModeTrace.record(context, "${if (restoring) "Restore" else "Write"} $key=${to.id}; before=$current")
@@ -197,7 +211,7 @@ internal object AsusModeController {
             }
             // A Shizuku read can take several seconds on this firmware. Allow
             // three complete samples before deciding that the pair did not settle.
-            if (awaitMode(context, to, stillActive, allowed, 12_000L)) return
+            if (awaitMode(context, to, stillActive, allowed, first = matching)) return
             AsusModeTrace.record(context, "ASUS ${if (restoring) "restoration" else "transition"} attempt $attempt did not settle")
             if (attempt < AsusSelectorPolicy.MAX_ATTEMPTS) delay(500L * attempt)
         }
@@ -205,11 +219,16 @@ internal object AsusModeController {
     }
 
     /** Journal both values before the first write. Partial transitions can be recovered. */
-    private suspend fun transition(context: Context, from: RogNativeMode, to: RogNativeMode, stillActive: () -> Boolean = { true }) {
+    private suspend fun transition(context: Context, from: RogNativeMode, to: RogNativeMode,
+                                   stillActive: () -> Boolean = { true },
+                                   preflight: AsusSelectorPolicy.Selectors? = null) {
         check(from in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) &&
             to in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) && from != to)
-        if (to == RogNativeMode.ULTRA_DURABLE) AsusPowerProtection.ensureEnabled(context)
-        check(read().mode == from) { "ASUS mode changed before transition" }
+        if (preflight == null && to == RogNativeMode.ULTRA_DURABLE) AsusPowerProtection.ensureEnabled(context)
+        val current = preflight ?: read()
+        if (current.xModeSelected) throw XModeSelected()
+        check(current.mode == from) { "ASUS mode changed before transition" }
+        check(stillActive()) { "Foreground policy ended" }
         AsusModeTrace.record(context, "Request ${from.label} -> ${to.label}")
         val session = ShizukuConnection.state.value
         val uid = requireNotNull(session.uid)
@@ -230,6 +249,7 @@ internal object AsusModeController {
      * during a partial transition. Keep the journal if the state is ambiguous.
      */
     suspend fun restore(context: Context, messages: MutableList<String>, force: Boolean = false) {
+        readback.reset()
         val journal = PowerOwnershipJournal(context)
         val leases = journal.read().filter { it.key in keys }
         if (leases.isEmpty()) return
@@ -264,7 +284,7 @@ internal object AsusModeController {
                 RogPowerControls.nativeProfileAvailable && ShizukuConnection.state.value.let {
                     it.uid == uid && it.generation == session.generation
                 }
-            }, restoring = true)
+            }, restoring = true, preflight = current)
             journal.save(journal.read().filterNot { it.key in keys })
             restoreRetryAt = 0L
             AsusModeTrace.record(context, "Restored ${mode.label}")
@@ -344,7 +364,7 @@ internal object AsusModeController {
         return messages.joinToString().ifEmpty { "Automatic ASUS profile disabled" }
     }
 
-    data class Decision(val messages: List<String>, val xOverride: Boolean = false)
+    data class Decision(val messages: List<String>, val xOverride: Boolean = false, val ultraConfirmed: Boolean = false)
 
     /** Android Battery Saver may itself change the ASUS selectors. */
     suspend fun beforeAndroidSaver(context: Context): Long? {
@@ -358,13 +378,18 @@ internal object AsusModeController {
     /** Record a known paired or partial change immediately following our Android request. */
     suspend fun afterAndroidSaver(context: Context, session: Long?) {
         if (session == null || !automaticAllowed(context) || ShizukuConnection.state.value.generation != session) return
-        val observed = read()
-        if (!observed.permits(9, 11) || observed.mode == RogNativeMode.DYNAMIC) return
-        val uid = ShizukuConnection.state.value.uid ?: return
+        recordAndroidChange(context, session, read(), immediate = true)
+    }
+
+    private fun recordAndroidChange(context: Context, baseline: Long, observed: AsusSelectorPolicy.Selectors,
+                                    immediate: Boolean) {
+        val session = ShizukuConnection.state.value
+        if (!AsusSelectorPolicy.changedByAndroid(baseline, session.generation, observed, immediate)) return
+        val uid = session.uid ?: return
         val journal = PowerOwnershipJournal(context)
         if (journal.read().any { it.key in keys }) return
         journal.save(journal.read() + keys.map {
-            PowerLease(it, "9", "11", Build.FINGERPRINT, uid, session)
+            PowerLease(it, "9", "11", Build.FINGERPRINT, uid, baseline)
         })
         AsusModeTrace.record(context, "Recorded ASUS selectors changed by Android Battery Saver")
     }
@@ -378,7 +403,7 @@ internal object AsusModeController {
     }
 
     suspend fun reconcile(context: Context, active: Boolean, acquire: Boolean, generation: Long,
-                          stillActive: () -> Boolean = { true }): Decision {
+                          stillActive: () -> Boolean = { true }, androidBaseline: Long? = null): Decision {
         val messages = mutableListOf<String>()
         val journal = PowerOwnershipJournal(context)
         // Upgrade a single-selector lease created by the previous adapter.
@@ -388,77 +413,94 @@ internal object AsusModeController {
             journal.save(journal.read() + old.copy(key = SYSTEM))
         }
         if (!acquire || !RogPowerControls.nativeProfileAvailable) {
-            if (journal.read().any { it.key in keys }) messages += "ASUS restoration requires Shizuku"
+            readback.reset()
+            if (legacy.isNotEmpty()) messages += "ASUS restoration requires Shizuku"
             return Decision(messages)
         }
-        if (!active && !qualified(context) && journal.read().none { it.key in keys }) return Decision(messages)
-        try {
-            if (active && automaticAllowed(context)) AsusPowerProtection.ensureEnabled(context)
-            val pending = journal.read().filter { it.key in keys }
-            val current = read()
-            if (current.xModePossible) {
-                if (pending.isNotEmpty()) restore(context, messages)
-                if (current.xModeSelected) {
-                    messages += "ASUS X Mode takes priority"
-                    return Decision(messages, xOverride = true)
-                }
-                messages += "ASUS game selector unavailable; native mode unchanged"
-                return Decision(messages)
+        if (!active || !automaticAllowed(context) || !stillActive()) {
+            // A disabled policy cannot retain or resume a previous partial transition.
+            restore(context, messages)
+            if (active && !automaticAllowed(context)) messages += "Automatic ASUS selector control disabled"
+            return Decision(messages)
+        }
+
+        val session = ShizukuConnection.state.value
+        val valid = {
+            stillActive() && RogPowerControls.nativeProfileAvailable && ShizukuConnection.state.value.let {
+                it.uid == session.uid && it.generation == session.generation
             }
-            if (pending.isNotEmpty()) {
-                val uid = ShizukuConnection.state.value.uid
-                val owned = AsusSelectorPolicy.ownsUltra(pending, keys, Build.FINGERPRINT, uid)
-                val keep = active && owned && current.mode == RogNativeMode.ULTRA_DURABLE
-                if (keep) return Decision(listOf("ASUS Ultra Durable selectors confirmed"))
-                // Android Battery Saver or an interrupted write may leave a mixed pair.
-                // Complete an owned transition while the policy remains active.
-                if (AsusSelectorPolicy.canResume(active, owned, current, activationBlocked(generation)) && stillActive()) {
-                    try {
-                        converge(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, stillActive)
-                        AsusModeTrace.record(context, "Selectors confirmed: Ultra Durable")
-                        return Decision(messages + "ASUS Ultra Durable selectors confirmed")
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (error: Exception) {
-                        if (stillActive()) activationFailed(generation)
-                        messages += "ASUS transition stopped: ${error.message}"
-                        AsusModeTrace.record(context, messages.last())
+        }
+        fun confirmed(owned: Boolean): Decision {
+            check(valid()) { "Foreground policy ended or Shizuku session changed" }
+            readback.confirmed(session.generation)
+            return Decision(listOf(if (owned) "ASUS Ultra Durable selectors confirmed"
+                else "ASUS Ultra Durable selectors confirmed (externally set)"), ultraConfirmed = true)
+        }
+        try {
+            AsusPowerProtection.ensureEnabled(context)
+            val current = read()
+            val verified = readback.stillConfirmed(session.generation, current)
+            if (current.xModeSelected) throw XModeSelected()
+            if (current.xModePossible) return Decision(listOf("ASUS game selector unavailable; native mode unchanged"))
+            if (!valid()) return Decision(listOf("Foreground policy ended or Shizuku session changed"))
+
+            // Android can update only one selector after the immediate post-command check.
+            // A complete Ultra pair appearing later may be manual. Never take ownership of it here.
+            if (androidBaseline != null) recordAndroidChange(context, androidBaseline, current, immediate = false)
+            val pending = journal.read().filter { it.key in keys }
+            val owned = AsusSelectorPolicy.ownsUltra(pending, keys, Build.FINGERPRINT, session.uid)
+            val blocked = activationBlocked(generation)
+            // An Android-induced change may settle back to Dynamic before the first
+            // explicit ASUS request. Later Dynamic changes remain user overrides.
+            val resume = AsusSelectorPolicy.canResume(active, owned, current, blocked,
+                freshAndroidRequest = androidBaseline == session.generation)
+            if (current.mode == RogNativeMode.ULTRA_DURABLE && !resume && (pending.isEmpty() || owned)) {
+                if (!verified) {
+                    check(awaitMode(context, RogNativeMode.ULTRA_DURABLE, valid, first = current)) {
+                        "ASUS Ultra Durable selectors did not settle"
                     }
                 }
-                // A complete Dynamic pair may be an explicit external change.
-                // Retire the lease and leave it alone for this foreground session.
-                if (active && current.mode == RogNativeMode.DYNAMIC) activationFailed(generation, external = true)
-                restore(context, messages)
-                if (journal.read().any { it.key in keys }) return Decision(messages)
+                return confirmed(owned)
             }
-            if (!automaticAllowed(context)) return Decision(messages + "Automatic ASUS selector control disabled")
-            val selectors = read()
-            val mode = selectors.mode
-            if (AsusSelectorPolicy.shouldAcquire(active, mode, activationBlocked(generation))) {
+            if (resume || pending.isEmpty() && AsusSelectorPolicy.shouldAcquire(active, current.mode, blocked)) {
                 try {
-                    check(stillActive()) { "Foreground policy ended" }
-                    transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, stillActive)
-                    messages += "ASUS Ultra Durable selectors confirmed"
+                    if (resume) {
+                        converge(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, valid, preflight = current)
+                        AsusModeTrace.record(context, "Selectors confirmed: Ultra Durable")
+                    } else {
+                        transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, valid, current)
+                    }
+                    return confirmed(owned = true)
                 } catch (cancelled: CancellationException) { throw cancelled }
+                catch (manual: XModeSelected) { throw manual }
                 catch (error: Exception) {
-                    if (stillActive()) activationFailed(generation)
+                    if (valid()) activationFailed(generation)
                     messages += "ASUS transition stopped: ${error.message}"
                     AsusModeTrace.record(context, messages.last())
                     restore(context, messages)
                 }
-            } else if (active && mode == RogNativeMode.DYNAMIC && activationBlocked(generation)) {
+            } else if (pending.isNotEmpty()) {
+                if (current.mode == RogNativeMode.DYNAMIC && owned) {
+                    activationFailed(generation, external = true)
+                    messages += "External Dynamic mode preserved for this session"
+                }
+                restore(context, messages)
+            } else if (current.mode == RogNativeMode.DYNAMIC && blocked) {
                 messages += "ASUS activation paused after a failure or external change; retry after cooldown or reopen the app"
-            } else if (mode == RogNativeMode.ULTRA_DURABLE) {
-                // An unowned profile may have been selected by ASUS or the user.
-                // Never write a baseline over it without a Hail-owned lease.
-                messages += "ASUS Ultra Durable is externally set; Dynamic can be selected in ASUS settings"
-            } else if (mode == null) messages += "ASUS selectors disagree or are unavailable: $selectors; no mode change requested"
+            } else if (current.mode == null) {
+                messages += "ASUS selectors disagree or are unavailable: $current; no mode change requested"
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
+        catch (manual: XModeSelected) {
+            readback.reset()
+            messages += "ASUS X Mode takes priority"
+            return Decision(messages, xOverride = true)
+        }
         catch (error: Exception) {
+            readback.reset()
+            // An unavailable ASUS read is not evidence of X Mode. Keep Android saving active.
             messages += "ASUS mode unavailable: ${error.message}"
-            return Decision(messages, xOverride = active)
         }
         return Decision(messages)
     }
 }
-
-

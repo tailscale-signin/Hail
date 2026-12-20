@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import com.aistra.hail.charging.AsusGlobalModeProfile
 import com.aistra.hail.utils.HPackages
+import com.aistra.hail.rog.power.ManagedApp
 import com.aistra.hail.utils.ShizukuCommandClient
 import com.aistra.hail.utils.ShizukuConnection
 import kotlinx.coroutines.CancellationException
@@ -123,24 +124,27 @@ internal object RogPowerControls {
         parseMode(command("/system/bin/cmd", "appops", "get", "--user", "0", pkg, OP))
     }
 
-    @Suppress("DEPRECATION")
-    fun ownsRestriction(context: Context, pkg: String, uid: Int): Boolean = runCatching {
-        val installed = context.packageManager.getPackageInfo(pkg, 0).firstInstallTime
+    fun hasRestrictionRecord(context: Context, pkg: String, uid: Int, installed: Long): Boolean =
         context.getSharedPreferences("rog_app_power", Context.MODE_PRIVATE).contains("prior:$uid:$installed:$pkg")
-    }.getOrDefault(false)
 
     @Suppress("DEPRECATION")
-    suspend fun setAppRestriction(context: Context, pkg: String, restricted: Boolean): String = lock.withLock {
+    suspend fun setAppRestriction(context: Context, app: ManagedApp, restricted: Boolean,
+                                  current: () -> Boolean): String = lock.withLock {
+        val pkg = app.pkg
         check(packageName(pkg))
         val info = context.packageManager.getApplicationInfo(pkg, 0)
         check(eligible(context, info)) { "System, shared-UID or Hail apps must use native settings" }
         val prefs = context.getSharedPreferences("rog_app_power", Context.MODE_PRIVATE)
         @Suppress("DEPRECATION")
         val installed = context.packageManager.getPackageInfo(pkg, 0).firstInstallTime
+        check(info.uid == app.uid && installed == app.installed && current()) { "Power policy changed" }
         val key = "prior:${info.uid}:$installed:$pkg"
         val before = requireNotNull(parseMode(command("/system/bin/cmd", "appops", "get", "--user", "0", pkg, OP))) {
             "Cannot establish existing Android background restriction"
         }
+        check(current() && context.packageManager.getPackageInfo(pkg, 0).let {
+            it.applicationInfo?.uid == app.uid && it.firstInstallTime == installed
+        }) { "Power policy or installation changed" }
         if (restricted && before == "ignore") return@withLock "Android background restriction already active"
         if (!restricted && before != "ignore") {
             // Preserve a policy changed outside Hail and retire our stale ownership record.
