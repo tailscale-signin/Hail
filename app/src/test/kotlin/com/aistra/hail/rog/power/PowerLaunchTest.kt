@@ -4,6 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PowerLaunchTest {
+    @Test fun blankSharedEventRequestsNewEvidenceWithoutCancellingOrRevivingFocus() {
+        val focus = PowerFocusTracker()
+        focus.update("com.example")
+        val before = focus.snapshot()
+        focus.invalidateProbe()
+        assertFalse(focus.updateIfCurrent(before.revision, "com.old"))
+        assertEquals(before.epoch, focus.snapshot().epoch)
+        assertEquals(before.key, focus.snapshot().key)
+        assertTrue(focus.updateIfCurrent(focus.snapshot().revision, null))
+        assertNull(focus.snapshot().key)
+    }
+
+    @Test fun delayedExpiryCannotReviveAPauseOnReentry() {
+        val now = 5_000_000L
+        fun changed(until: Long, leaving: Boolean) = BatteryExemptionPolicy.onFocusChange(
+            until, now, leaving = leaving, entering = !leaving)
+        assertEquals(0L, changed(now - 1, false))
+        assertEquals(0L, changed(now, false))
+        assertEquals(now + 1, changed(now + 1, false))
+        assertEquals(now + BatteryExemptionPolicy.DURATION, changed(now - 1, true))
+        assertEquals(0L, changed(0L, true))
+    }
+
     @Test fun launchHintOnlyAcceleratesProbesAndNeverGrantsFocus() {
         val schedule = PowerProbeSchedule()
         val focus = PowerFocusTracker()

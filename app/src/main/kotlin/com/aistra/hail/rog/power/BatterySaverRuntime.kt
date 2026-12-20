@@ -46,6 +46,8 @@ internal object BatterySaverRuntime {
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val focusWake = Channel<Unit>(Channel.CONFLATED)
     private val backgroundWake = Channel<Unit>(Channel.CONFLATED)
+    private val backgroundLock = Mutex()
+    private val restrictions = BackgroundRestrictions()
     private val launchHint = AtomicReference<String?>()
     private val focus = PowerFocusTracker()
     private val tasks = Channel<Unit>(Channel.CONFLATED)
@@ -116,27 +118,9 @@ internal object BatterySaverRuntime {
             }
         }
         scope.launch {
-            val worker = BackgroundRestrictions()
             for (signal in backgroundWake) {
-                val snapshot = state.value
-                try {
-                    val result = worker.sync(app, snapshot.apps, snapshot.foreground) { item ->
-                        state.value.apps.contains(item)
-                    }
-                    lock.withLock {
-                        val store = BatterySaverStore(app)
-                        val saved = store.apps()
-                        val updated = saved.mapNotNull { item ->
-                            if (item in result.changes) result.changes[item] else item
-                        }
-                        // Apply only exact matches, never overwrite a newer selection or pause.
-                        if (updated != saved) {
-                            store.save(updated)
-                            refresh()
-                        }
-                        mutable.value = mutable.value.copy(apps = updated, backgroundPending = result.pending)
-                    }
-                } catch (cancelled: CancellationException) { throw cancelled }
+                try { syncBackground(app) }
+                catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { lock.withLock { reportFailure(error) } }
             }
         }
@@ -183,6 +167,28 @@ internal object BatterySaverRuntime {
         }
     }
 
+    /** WorkManager waits here too, without holding up foreground detection or device recovery. */
+    private suspend fun syncBackground(app: Context) = backgroundLock.withLock {
+        val snapshot = state.value
+        val result = restrictions.sync(app, snapshot.apps, snapshot.foreground) { item ->
+            val current = state.value.apps
+            current === snapshot.apps || item in current
+        }
+        lock.withLock {
+            val store = BatterySaverStore(app)
+            val saved = store.apps()
+            val updated = saved.mapNotNull { item ->
+                if (item in result.changes) result.changes[item] else item
+            }
+            // Apply only exact matches, never overwrite a newer selection or pause.
+            if (updated != saved) {
+                store.save(updated)
+                refresh()
+            }
+            mutable.value = mutable.value.copy(apps = updated, backgroundPending = result.pending)
+        }
+    }
+
     /** Called under lock. Missing focus releases foreground-owned settings. */
     private suspend fun onTask(context: Context, observed: PowerFocusTracker.Snapshot) {
         val key = observed.key
@@ -192,14 +198,14 @@ internal object BatterySaverRuntime {
         val focusEpoch = observed.epoch
         if (pkg != foreground || focusEpoch != processedFocusEpoch) {
             val store = BatterySaverStore(context)
-            val managed = store.apps().filter { it.enabled }.map { it.pkg }.toSet()
+            val saved = store.apps()
+            val managed = saved.filter { it.enabled }.map { it.pkg }.toSet()
             foreground?.takeIf { it in managed }?.let { AsusModeTrace.record(context, "Left managed app $it") }
             pkg?.takeIf { it in managed }?.let { AsusModeTrace.record(context, "Entered managed app $it") }
             val now = System.currentTimeMillis()
-            val saved = store.apps()
             val updated = saved.map {
-                if (it.exemptUntil > 0 && (it.pkg == foreground || it.pkg == pkg))
-                    it.copy(exemptUntil = BatteryExemptionPolicy.deadline(now)) else it
+                it.copy(exemptUntil = BatteryExemptionPolicy.onFocusChange(it.exemptUntil, now,
+                    leaving = it.pkg == foreground, entering = it.pkg == pkg))
             }
             if (updated != saved) store.save(updated)
             processedFocusEpoch = focusEpoch
@@ -223,7 +229,8 @@ internal object BatterySaverRuntime {
     suspend fun recover(context: Context) = withContext(Dispatchers.IO) {
         if (!RogDevice.isAsus || Build.VERSION.SDK_INT < 30) return@withContext
         initialize(context)
-        lock.withLock { reconcile(context.applicationContext) }
+        lock.withLock { reconcile(context.applicationContext, enqueueBackground = false) }
+        syncBackground(context.applicationContext)
     }
 
     private fun syncObserver(context: Context, wanted: Boolean) {
@@ -237,8 +244,10 @@ internal object BatterySaverRuntime {
         }
         observing = wanted
         ForegroundPrivacyEvents.setPowerConsumer(context, if (wanted) { key ->
-            if (key == null && RogPowerControls.available && interactiveUnlocked(context)) {
-                // A stopped observer may still have a working independent probe.
+            if (key.isNullOrEmpty() && RogPowerControls.available && interactiveUnlocked(context)) {
+                // The shared service sends blanks for both transport errors and empty tasks.
+                // Immediately check real focus. Reject any probe from before this event.
+                focus.invalidateProbe()
                 focusWake.trySend(Unit)
             } else offerTask(key?.takeIf { it.isNotEmpty() && RogPowerControls.available })
         } else null)
@@ -311,8 +320,9 @@ internal object BatterySaverRuntime {
                 else it
             })
             generation++
-            reconcile(context.applicationContext)
+            reconcile(context.applicationContext, enqueueBackground = false)
         }
+        syncBackground(context.applicationContext)
     }
 
     private suspend fun safelyReconcile(context: Context) {
@@ -326,7 +336,7 @@ internal object BatterySaverRuntime {
             message = "Power recovery pending: ${error.message ?: "unavailable"}")
     }
 
-    private suspend fun reconcile(context: Context) {
+    private suspend fun reconcile(context: Context, enqueueBackground: Boolean = true) {
         val store = BatterySaverStore(context)
         val now = System.currentTimeMillis()
         val messages = mutableListOf<String>()
@@ -376,9 +386,11 @@ internal object BatterySaverRuntime {
             powerRequested = active, followingAndroid = following,
             ultraConfirmed = active && applying.foreground == foreground && applying.ultraConfirmed)
         if (notificationsFor != selected?.pkg) {
-            context.getSystemService(NotificationManager::class.java)?.cancel(8043)
             notificationsFor = selected?.pkg
-            if (selected != null) showNotification(context, selected.pkg, exempt, "Checking power settings…")
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)?.cancel(8043)
+                if (selected != null) showNotification(context, selected.pkg, exempt, "Checking power settings…")
+            }.onFailure { messages += "Battery notification unavailable" }
         }
         val result = UnifiedPowerEngine.reconcile(context, active, screenOn, store.display,
             acquire = RogPowerControls.available, generation = generation, stillActive = stillActive)
@@ -406,7 +418,8 @@ internal object BatterySaverRuntime {
             else -> "Ultra Durable unconfirmed · check ASUS power status"
         }
         if (notify != null && outcome != null && (exempt || stillActive()))
-            showNotification(context, notify, exempt, outcome)
+            runCatching { showNotification(context, notify, exempt, outcome) }
+                .onFailure { messages += "Battery notification unavailable" }
         if (wanted && !RogPowerControls.available) messages += "Connect Shizuku to apply saved Battery Saver settings"
         else if (wanted && !ForegroundPrivacyEvents.observerActive) messages += "Using Shizuku foreground checks"
         if (selected != null && Build.VERSION.SDK_INT >= 33 &&
@@ -415,7 +428,7 @@ internal object BatterySaverRuntime {
         val status = messages.joinToString("\n").ifEmpty { if (active) "Power policy requested" else "Battery Saver inactive" }
         mutable.value = Snapshot(updated, store.global, store.display, foreground, status, result.pending, wanted,
             store.followAndroid, androidOn, confirmed, active, mutable.value.backgroundPending, following, outcome ?: mutable.value.lastAppResult)
-        if (updated.isNotEmpty() || mutable.value.backgroundPending > 0) backgroundWake.trySend(Unit)
+        if (enqueueBackground && (updated.isNotEmpty() || mutable.value.backgroundPending > 0)) backgroundWake.trySend(Unit)
     }
 
     private fun showNotification(context: Context, pkg: String, exempt: Boolean, status: String) {

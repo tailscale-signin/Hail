@@ -39,6 +39,14 @@ internal object BatteryExemptionPolicy {
     fun deadline(now: Long) = now + DURATION
     fun active(until: Long, now: Long, foreground: Boolean) =
         until > 0 && (foreground || until > now)
+    /** The pause lasts through the current visit, then 30 minutes after departure. */
+    fun onFocusChange(until: Long, now: Long, leaving: Boolean, entering: Boolean): Long = when {
+        until <= 0 -> 0L
+        leaving -> deadline(now)
+        entering && until <= now -> 0L
+        else -> until
+    }
+
     /** Reject implausible persisted deadlines after a clock change. */
     fun bounded(until: Long, now: Long) = if (until <= 0) 0L else minOf(until, deadline(now))
 }

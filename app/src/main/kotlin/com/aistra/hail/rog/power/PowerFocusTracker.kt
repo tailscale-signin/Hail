@@ -8,6 +8,11 @@ internal class PowerFocusTracker {
 
     @Synchronized fun snapshot(): Snapshot = state
 
+    /** The shared observer reports both stream failures and empty tasks as a blank event. */
+    @Synchronized fun invalidateProbe() {
+        state = state.copy(revision = state.revision + 1)
+    }
+
     @Synchronized fun update(key: String?) {
         misses = 0
         // Even a repeated event invalidates a probe started before that event.
