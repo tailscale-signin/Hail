@@ -36,6 +36,8 @@ import com.aistra.hail.firewall.ui.ProtectionPresentation
 import com.aistra.hail.firewall.utils.ProtectionSnapshots
 import com.aistra.hail.firewall.utils.AppKey
 import com.aistra.hail.extensions.*
+import com.aistra.hail.rog.power.BatterySaverRuntime
+import com.aistra.hail.ui.BatterySaverActions
 import com.aistra.hail.ui.home.PackageStatusDialog
 import com.aistra.hail.ui.main.MainFragment
 import com.aistra.hail.ui.showActionFeedback
@@ -48,6 +50,7 @@ import com.aistra.hail.utils.HPolicy
 import com.aistra.hail.utils.HUI
 import com.aistra.hail.views.HRecyclerView
 import com.aistra.hail.ui.PrivateDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -58,6 +61,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
     MenuProvider {
 
     private val model: AppsViewModel by viewModels()
+    private val battery = BatterySaverActions(this)
 
     private var _binding: FragmentAppsBinding? = null
     private val binding get() = _binding!!
@@ -149,6 +153,14 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
                 // Mutation completion already invalidates metadata; a second collector cancels
                 // the same refresh again and duplicates work during bulk package broadcasts.
                 AppMetadataRepository.invalidations.collect { updateAppList() }
+            }
+        }
+        if (battery.supported) viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                BatterySaverRuntime.state.collect { snapshot ->
+                    appsAdapter.setBatteryPackages(snapshot.apps.asSequence()
+                        .filter { it.enabled && it.exemptUntil == 0L }.map { it.pkg }.toSet())
+                }
             }
         }
         binding.appsProtectionStatus.visibility = if (android.os.Build.VERSION.SDK_INT >= 30) View.VISIBLE else View.GONE
@@ -294,6 +306,16 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         contextTargetDisabled = if (HailData.workingMode.endsWith(HailData.DISABLE)) !row.frozen else info.enabled
         menu.setHeaderTitle(info.loadLabel(activity.packageManager))
         activity.menuInflater.inflate(R.menu.menu_apps_action, menu)
+        if (row.installed) battery.actionFor(info)?.let { operation ->
+            menu.findItem(R.id.action_app_battery).apply {
+                isVisible = true
+                setTitle(operation.title)
+                setOnMenuItemClickListener {
+                    battery.apply(operation)
+                    true
+                }
+            }
+        }
         if (HPackages.isSystemApp(info) && info.packageName != app.packageName) {
             menu.findItem(R.id.action_package_status).isVisible = true
             menu.findItem(R.id.action_system_enabled).apply {
@@ -412,6 +434,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
 
     override fun onCreateMenu(menu: Menu, inflater: MenuInflater) {
         inflater.inflate(R.menu.menu_apps, menu)
+        menu.findItem(R.id.action_checked_battery).isVisible = battery.supported
         val searchView = menu.findItem(R.id.action_search).actionView as SearchView
         if (HailData.nineKeySearch) {
             val editText = searchView.findViewById<EditText>(androidx.appcompat.R.id.search_src_text)
@@ -465,6 +488,13 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
                 binding.root.showActionFeedback(getString(R.string.app_tracker_scan_requested))
             }
             R.id.action_tracker_select_filtered -> selectFilteredApps()
+            R.id.action_checked_battery -> {
+                val checked = HailData.checkedList.mapTo(hashSetOf()) { it.packageName }
+                val selected = appsAdapter.currentList.map { it.info.packageName }.filter { it in checked }
+                if (selected.isEmpty()) {
+                    Snackbar.make(binding.root, R.string.rog_battery_empty, Snackbar.LENGTH_LONG).show()
+                } else battery.review(selected)
+            }
             R.id.filter_user_apps -> changeAppsFilter(HailData.FILTER_USER_APPS, item)
             R.id.filter_system_apps -> changeAppsFilter(HailData.FILTER_SYSTEM_APPS, item)
 

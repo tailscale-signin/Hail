@@ -1,5 +1,7 @@
 package com.aistra.hail.rog.power
 
+import com.aistra.hail.rog.RogNativeMode
+
 /** X Mode and unreadable game-mode state take priority over automation. */
 internal object AsusSelectorPolicy {
     const val MAX_ATTEMPTS = 3
@@ -30,12 +32,29 @@ internal object AsusSelectorPolicy {
         }
     }
 
-    fun shouldAcquire(active: Boolean, mode: com.aistra.hail.rog.RogNativeMode?, blocked: Boolean): Boolean =
-        active && !blocked && mode == com.aistra.hail.rog.RogNativeMode.DYNAMIC
+    fun shouldAcquire(active: Boolean, mode: RogNativeMode?, blocked: Boolean): Boolean =
+        active && !blocked && mode == RogNativeMode.DYNAMIC
 
-    fun canResume(active: Boolean, owned: Boolean, current: Selectors, failed: Boolean): Boolean =
+    /** Only a Dynamic baseline captured for this Android command can explain a late partial change. */
+    fun changedByAndroid(baseline: Long?, session: Long, current: Selectors, immediate: Boolean): Boolean =
+        baseline == session && current.permits(9, 11) &&
+            (current.mode == null || immediate && current.mode == RogNativeMode.ULTRA_DURABLE)
+
+    fun canResume(active: Boolean, owned: Boolean, current: Selectors, failed: Boolean,
+                  freshAndroidRequest: Boolean = false): Boolean =
         active && owned && !failed && current.permits(9, 11) &&
-            current.mode == null
+            (current.mode == null || freshAndroidRequest)
+
+    /** A continuous run of confirmed pairs may reuse verification, never a new session or a changed pair. */
+    class UltraReadback {
+        private var confirmedSession: Long? = null
+        fun confirmed(session: Long) { confirmedSession = session }
+        fun reset() { confirmedSession = null }
+        fun stillConfirmed(session: Long, current: Selectors): Boolean {
+            if (session != confirmedSession || current.mode != RogNativeMode.ULTRA_DURABLE) reset()
+            return confirmedSession != null
+        }
+    }
 
     fun ownsUltra(leases: List<PowerLease>, keys: Set<String>, fingerprint: String, uid: Int?): Boolean =
         uid != null && leases.size == keys.size && leases.map { it.key }.toSet() == keys &&

@@ -2,9 +2,7 @@ package com.aistra.hail.ui.home
 
 import android.os.Bundle
 import com.aistra.hail.rog.RogDevice
-import com.aistra.hail.rog.RogPowerControls
 import com.aistra.hail.rog.power.BatterySaverRuntime
-import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Build
 import com.aistra.hail.firewall.utils.FreezeFirewall
 import com.aistra.hail.firewall.utils.ManualFirewallState
@@ -54,6 +52,7 @@ import com.aistra.hail.databinding.FragmentPagerBinding
 import com.aistra.hail.extensions.*
 import com.aistra.hail.ui.main.MainFragment
 import com.aistra.hail.ui.main.MainActivity
+import com.aistra.hail.ui.BatterySaverActions
 import com.aistra.hail.ui.showActionFeedback
 import com.aistra.hail.ui.FreezeFeedback
 import com.aistra.hail.app.FreezeActionException
@@ -77,7 +76,8 @@ import org.json.JSONArray
 
 class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAdapter.OnItemLongClickListener,
     MenuProvider {
-    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val battery = BatterySaverActions(this)
+    private var batteryMenu: MenuItem? = null
     private var query: String = String()
     private var _binding: FragmentPagerBinding? = null
     private val binding get() = _binding!!
@@ -416,7 +416,15 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         host.fab.isEnabled = host.fab.isClickable || host.fab.isLongClickable
     }
 
+    private fun updateBatteryMenu() {
+        batteryMenu?.apply {
+            isVisible = multiselect && battery.supported
+            isEnabled = selectedList.isNotEmpty()
+        }
+    }
+
     private fun updateBarTitle() {
+        updateBatteryMenu()
         activity.supportActionBar?.title =
             if (multiselect) getString(R.string.msg_selected, selectedList.size.toString())
             else getString(R.string.app_name)
@@ -460,25 +468,23 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                     R.string.action_unfreeze_remove_home
                 ) || frozen)
             }
-        val batteryAction = getString(if (row.batteryManaged) R.string.rog_app_battery_on else R.string.rog_app_battery_off)
-        val canManageBattery = row.batteryManaged || (RogPowerControls.available &&
-            row.application?.let { BatterySaverRuntime.eligible(requireContext(), it) } == true)
         val protectedPowerApp = com.aistra.hail.rog.power.AsusPowerProtection.protected(pkg, RogDevice.isAsus)
         val visibleEntries = if (protectedPowerApp) entries.filter {
             it != getString(R.string.action_freeze) && it != getString(R.string.action_deferred_task) &&
                 it != getString(R.string.action_unfreeze_remove_home)
         } else entries
-        val extra = listOfNotNull(
-            if (showStatus) getString(R.string.package_status_controls) else null,
-            if (row.firewallBlocked || row.firewallPending) getString(R.string.action_disable_firewall) else null,
-            if (RogDevice.isAsus && canManageBattery) batteryAction else null
-        )
-        val menu = extra + visibleEntries
+        val extra = buildList<Pair<String, () -> Unit>> {
+            row.application?.let(battery::actionFor)?.let { operation ->
+                add(getString(operation.title) to { battery.apply(operation) })
+            }
+            if (showStatus) add(getString(R.string.package_status_controls) to { showPackageStatus(pkg) })
+            if (row.firewallBlocked || row.firewallPending)
+                add(getString(R.string.action_disable_firewall) to { disableFirewall(pkg) })
+        }
+        val menu = extra.map { it.first } + visibleEntries
         PrivateDialogBuilder(activity).setTitle(row.label).setItems(menu.toTypedArray()) { _, index ->
             if (index < extra.size) {
-                if (extra[index] == getString(R.string.action_disable_firewall)) disableFirewall(pkg)
-                else if (extra[index] == batteryAction) toggleAppBatterySaver(row)
-                else showPackageStatus(pkg)
+                extra[index].second()
                 return@setItems
             }
             when (visibleEntries[index - extra.size]) {
@@ -546,26 +552,6 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         return true
     }
 
-    private fun toggleAppBatterySaver(row: HomeRow) {
-        val pkg = row.info.packageName
-        val enable = !row.batteryManaged
-        if (enable && Build.VERSION.SDK_INT >= 33 &&
-            androidx.core.content.ContextCompat.checkSelfPermission(requireContext(), android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        }
-        val appContext = requireContext().applicationContext
-        viewLifecycleOwner.lifecycleScope.launch {
-            try {
-                BatterySaverRuntime.select(appContext, pkg, enable)
-                _binding?.root?.showActionFeedback(if (enable) "Battery Saver enabled for ${row.label}" else "Battery Saver removed for ${row.label}")
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { _binding?.root?.showActionFeedback(error.message ?: "Battery Saver unavailable") }
-            finally {
-                if (_binding != null) updateCurrentList(refreshMetadata = false, origin = "app_power")
-            }
-        }
-    }
-
     private fun disableFirewall(pkg: String) {
         val origin = binding
         operations++
@@ -621,46 +607,49 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         updateBarTitle()
     }
 
+    private fun reviewBatterySelection() {
+        battery.review(selectedList.map { it.packageName }) { deselect() }
+    }
+
     private fun onMultiSelect() {
-        PrivateDialogBuilder(activity).setTitle(
-            getString(
-                R.string.msg_selected, selectedList.size.toString()
-            )
-        ).setItems(
-            intArrayOf(
-                R.string.action_freeze,
-                R.string.action_unfreeze,
-                R.string.action_tag_set,
-                R.string.action_export_clipboard,
-                R.string.action_remove_home,
-                R.string.action_unfreeze_remove_home
-            ).map { getString(it) }.toTypedArray()
-        ) { _, which ->
-            when (which) {
-                0 -> {
+        val actions = listOfNotNull(
+            R.string.action_freeze,
+            R.string.action_unfreeze,
+            R.string.rog_app_battery_menu.takeIf { battery.supported },
+            R.string.action_tag_set,
+            R.string.action_export_clipboard,
+            R.string.action_remove_home,
+            R.string.action_unfreeze_remove_home
+        )
+        PrivateDialogBuilder(activity).setTitle(getString(R.string.msg_selected, selectedList.size.toString()))
+            .setItems(actions.map { getString(it) }.toTypedArray()) { _, which ->
+            when (actions[which]) {
+                R.string.action_freeze -> {
                     setListFrozen(true, selectedList)
                     deselect()
                 }
 
-                1 -> {
+                R.string.action_unfreeze -> {
                     setListFrozen(false, selectedList)
                     deselect()
                 }
 
-                2 -> triStateTagDialog()
+                R.string.rog_app_battery_menu -> reviewBatterySelection()
 
-                3 -> {
+                R.string.action_tag_set -> triStateTagDialog()
+
+                R.string.action_export_clipboard -> {
                     exportToClipboard(selectedList)
                     deselect()
                 }
 
-                4 -> {
+                R.string.action_remove_home -> {
                     selectedList.forEach { removeCheckedApp(it.packageName, false) }
                     HailData.saveApps()
                     deselect()
                 }
 
-                5 -> {
+                R.string.action_unfreeze_remove_home -> {
                     setListFrozen(false, selectedList, removeAfter = true)
                     deselect()
                 }
@@ -980,6 +969,11 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
 
     override fun onMenuItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
+            R.id.action_selected_battery -> {
+                reviewBatterySelection()
+                return true
+            }
+
             R.id.action_multiselect -> {
                 multiselect = !multiselect
                 item.updateIcon()
@@ -1033,9 +1027,12 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             }
         })
         menu.findItem(R.id.action_multiselect).updateIcon()
+        batteryMenu = menu.findItem(R.id.action_selected_battery)
+        updateBatteryMenu()
     }
 
     override fun onDestroyView() {
+        batteryMenu = null
         launchingPackages.clear()
         queryJob?.cancel()
         listJob?.cancel()

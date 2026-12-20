@@ -21,6 +21,7 @@ import com.aistra.hail.app.FreezeReconcileRequests
 import com.aistra.hail.app.HailData
 import com.aistra.hail.app.LauncherChangeSignals
 import com.aistra.hail.privacy.PrivacyRuntime
+import com.aistra.hail.rog.power.BatterySaverRuntime
 import com.aistra.hail.services.AutoFreezeService
 import com.aistra.hail.shortcut.ShortcutBatchController
 import com.aistra.hail.shortcut.ShortcutPinStaging
@@ -105,7 +106,7 @@ class HailApp : Application() {
             com.aistra.hail.firewall.FirewallRuntime.initialize(this)
         }
         PrivacyRuntime.initialize(this)
-        com.aistra.hail.rog.power.BatterySaverRuntime.initialize(this)
+        BatterySaverRuntime.initialize(this)
         appScope.launch {
             ShizukuConnection.state.collect {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
@@ -154,6 +155,7 @@ class HailApp : Application() {
                     com.aistra.hail.firewall.utils.FreezeFirewall.invalidateUnsupportedAcquisitions(pkg)
                 TrackerRuntime.onPackageChanged(context, intent)
                 PrivacyRuntime.onPackageChanged(context, pkg, removed)
+                if (BatterySaverRuntime.state.value.apps.any { it.pkg == pkg }) BatterySaverRuntime.refresh()
                 if (pkg in com.aistra.hail.firewall.utils.FreezeFirewall.tracked(context))
                     scheduleFreezeFirewallReconcile(setOf(pkg))
             }
@@ -339,6 +341,7 @@ class HailApp : Application() {
                             info.flags and android.content.pm.ApplicationInfo.FLAG_SUSPENDED == 0
                     }
                     if (recovered && AppManager.confirmNativeRecovery(pkg)) {
+                        BatterySaverRuntime.onLaunch(pkg)
                         AppManager.backendChanged()
                         scheduleFreezeFirewallReconcile(setOf(pkg))
                         setAutoFreezeService()
@@ -356,6 +359,7 @@ class HailApp : Application() {
     }
 
     fun recordLaunch(pkg: String) {
+        BatterySaverRuntime.onLaunch(pkg)
         // Readback runs off the launch path. It never changes access or network policy.
         com.aistra.hail.firewall.privacy.FirewallPrivacy.onAppLaunched(this, pkg)
         if (HailData.recentShortcuts && !HailData.biometricLogin) appScope.launch(shortcutDispatcher) {

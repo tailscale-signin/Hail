@@ -64,7 +64,8 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
                     oldItem.firewallBlocked != newItem.firewallBlocked ||
                         oldItem.firewallPending != newItem.firewallPending || oldItem.state != newItem.state,
                     oldItem.batteryManaged != newItem.batteryManaged ||
-                        oldItem.batteryPaused != newItem.batteryPaused || oldItem.state != newItem.state)
+                        oldItem.batteryPaused != newItem.batteryPaused ||
+                        oldItem.batteryActive != newItem.batteryActive || oldItem.state != newItem.state)
             }
         }
 
@@ -142,8 +143,8 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
         if (changes.battery) {
             appBatteryBadge.isVisible = BatteryBadgePolicy.visible(row.batteryManaged, row.batteryPaused, row.state.unavailable)
             appBatteryBadge.alpha = if (row.batteryActive) 1f else 0.65f
-            appBatteryBadge.contentDescription = if (row.batteryActive) "Ultra Durable selectors confirmed"
-                else "Hail battery policy saved for this app"
+            appBatteryBadge.contentDescription = root.context.getString(if (row.batteryActive)
+                com.aistra.hail.R.string.rog_battery_badge_confirmed else com.aistra.hail.R.string.rog_battery_badge_description)
         }
         if (changes.firewall) {
             appFirewallBadge.isVisible = row.firewallPending || (row.firewallBlocked && !row.state.unavailable)

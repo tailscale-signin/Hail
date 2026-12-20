@@ -23,7 +23,7 @@ object ForegroundTaskProbe {
     private const val FAILURE_BACKOFF_MS = 1_000L
     private val shizukuProbe = BoundedDiagnosticProbe<String?>(CoroutineScope(SupervisorJob() + Dispatchers.IO), 1_500L)
 
-    internal sealed interface Observation {
+    sealed interface Observation {
         data class Focused(val key: String) : Observation
         data object NoFocusedTask : Observation
         data object Unavailable : Observation
@@ -52,10 +52,10 @@ object ForegroundTaskProbe {
     }
 
     /** Power management can use an authorized Shizuku session independently of firewall mode. */
-    suspend fun queryShizuku(context: Context): String? = withContext(Dispatchers.IO) {
-        try { (classify(shizukuTask(context.applicationContext)) as? Observation.Focused)?.key }
+    suspend fun observeShizuku(context: Context): Observation = withContext(Dispatchers.IO) {
+        try { classify(shizukuTask(context.applicationContext)) }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { null }
+        catch (_: Exception) { Observation.Unavailable }
     }
 
     internal suspend fun observe(context: Context): Observation = withContext(Dispatchers.IO) {

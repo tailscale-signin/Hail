@@ -14,6 +14,12 @@
             android:title="@string/tap_to_select"
             app:showAsAction="always"
             tools:ignore="AlwaysShowAction"/>
+    <item
+            android:id="@+id/action_selected_battery"
+            android:icon="@drawable/ic_rog_battery_badge"
+            android:title="@string/rog_app_battery_menu"
+            android:visible="false"
+            app:showAsAction="ifRoom|withText"/>
     <group android:id="@+id/group_freeze_current">
         <item android:id="@+id/action_bulk_preview" android:title="@string/home_bulk_preview_title" app:showAsAction="never" />
         <item
