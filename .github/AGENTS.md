@@ -1,0 +1,3 @@
+# CI and release agent instructions
+
+Inherit root AGENTS.md. Preserve existing required checks, coverage, security and signing controls. Never conceal required failures through skips or continue-on-error. Test changed workflow logic with positive and negative cases. Bind evidence to exact head/base and applicable event; inspect actual job conclusions. Freeze qualification branches while long checks run. Merge only an authorized expected head after live rules and checks pass. Verify resulting-main independently, version progression, artifact hashes, provenance and signing certificate continuity before publication. Never print credentials or infer release success from workflow dispatch.
