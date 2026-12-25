@@ -1,0 +1,30 @@
+name: Agent policy integrity
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  policy-integrity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify repository agent instructions
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path("AGENTS.md").read_text(encoding="utf-8")
+          required = ["## Pull request review guidelines", "## Implementation and acceptance protocol", "Concurrent workers", "CI/release truth", "Privacy/security"]
+          for marker in required:
+              if marker not in root:
+                  raise SystemExit("Missing root policy: " + marker)
+          for directory in ["app","firewall",".github"]:
+              path = Path(directory) / "AGENTS.md"
+              if not path.is_file():
+                  raise SystemExit("Missing scoped policy: " + str(path))
+              if "Inherit root AGENTS.md" not in path.read_text(encoding="utf-8"):
+                  raise SystemExit("Missing inheritance: " + str(path))
+          print("Agent policy integrity passed; behavioral compliance is not established by this check.")
+          PY
