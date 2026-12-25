@@ -21,3 +21,22 @@ These instructions apply to human and automated reviewers, including Codex. Revi
 - **Firewall/network:** verify per-app Wi-Fi/cellular controls, vendor Mobile Manager capability and permission checks, VPN coexistence, accurate unsupported-state reporting and safe rollback. Do not falsely represent blocked traffic or imply Hail provides VPN enforcement when it does not. Avoid leaving devices unexpectedly offline.
 - **UI and lifecycle:** check managed/frozen/active counts, persistent notifications, status indicators, accessibility, background restrictions, Android version/ROM variations, preferences, migration and package change handling; ensure UI never promises unverified state.
 - **Compatibility and publication:** preserve backend/API compatibility, APK identity, version progression, signing certificate continuity and verified upgrade path for this fork. Never substitute an unrelated upstream signing key or expose signing secrets. Require applicable Android checks and explicit physical-device limitations before release. Windows Gateway and AI plugins are GPT Mobile AI concerns, not Hail requirements unless an actual Hail change introduces them.
+
+## Implementation and acceptance protocol
+
+These requirements apply to coding agents as well as reviewers.
+
+1. Before editing, record the task scope, current remote head/base, affected feature owners, existing tests and acceptance criteria. Read applicable nested instructions. Use a separate worktree or branch for overlapping work; coordinate ownership before editing shared files.
+2. Preserve unrelated implementations and user data. Trace changed behavior from UI/configuration through persistence, dispatch, backend and result handling. Add a regression test that fails before the fix where practical; never delete or weaken assertions to hide a failure.
+3. Maintain a task ledger mapping each requirement to changed paths, tests, observed results and outstanding limitations. Distinguish implemented, tested, integrated, merged, published and installed. A commit or successful build alone is not completion.
+4. Fetch before integration and push; reconcile concurrent changes without force or destructive reset. Keep long-running qualification candidates frozen until their checks settle; batch incoming changes between runs. Requalify any changed candidate and coordinate with the designated release owner.
+5. Use bounded recovery for transient failures, preserve completed work and report precise blockers for unavailable capabilities. Respect cancellation and authorization; never blindly replay an uncertain mutation.
+6. Record exact revision, test commands, exit results, skips and relevant artifact identities. Compare performance against equivalent baseline workloads; report unmeasured device behavior explicitly. Never fabricate evidence.
+7. Before merge, inspect all applicable required checks and live rules against the current head/base. Before publication, verify resulting-main checks, version progression, artifact hashes, signing continuity and actual release assets. Do not bypass existing gates.
+8. Prefer existing CI and regression harnesses. If a safeguard lacks executable coverage, add a targeted check with a negative control when modifying that subsystem; document remaining gaps. Instructions alone are not an automated enforcement mechanism.
+
+### Device-state acceptance
+- Test single and bulk battery-saver selection, Ultra Durable activation on supported ASUS devices, idle frame-rate behavior, and restoration on exit, cancellation, reboot or service loss.
+- Verify effective state through supported read-back; never claim a vendor operation succeeded solely from command acceptance. Cover Shizuku/root/backend loss, unsupported devices, firewall rollback and safe package exemptions.
+- Preserve signing identity and upgrade compatibility; do not publish a documentation-only change as a new binary release unless requested.
+
