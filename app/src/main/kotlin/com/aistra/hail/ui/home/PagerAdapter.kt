@@ -1,7 +1,7 @@
 package com.aistra.hail.ui.home
 
 import android.content.pm.ApplicationInfo
-import android.graphics.Color
+import com.google.android.material.color.MaterialColors
 import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.ViewGroup
@@ -126,9 +126,7 @@ class PagerAdapter : ListAdapter<HomeRow, PagerAdapter.ViewHolder>(DIFF) {
             appName.isEnabled = !row.grayscale || row.state != AppInfo.State.NOT_INSTALLED
             appAvailability.isVisible = row.state == AppInfo.State.NOT_FOUND
             if (frozen) {
-                val color = holder.nameColors.getColorForState(appName.drawableState, holder.nameColors.defaultColor)
-                appName.setTextColor(Color.argb(Color.alpha(color), Color.red(color) / 2,
-                    Color.green(color) / 2, Color.blue(color) / 2))
+                appName.setTextColor(MaterialColors.getColor(root, com.google.android.material.R.attr.colorOnSurfaceVariant))
             } else appName.setTextColor(holder.nameColors)
         }
         if (changes.label) {

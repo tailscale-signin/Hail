@@ -17,7 +17,6 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.doOnLayout
-import androidx.interpolator.view.animation.FastOutSlowInInterpolator
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -67,7 +66,7 @@ class CoachMarks private constructor(
     }
     private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = STEP_MS
-        interpolator = FastOutSlowInInterpolator()
+        interpolator = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
         addUpdateListener { frame(it.animatedValue as Float) }
     }
 

@@ -60,6 +60,16 @@ object HailApi {
     )
     private val packageNamePattern = Regex("[A-Za-z0-9_.]+")
 
+    /** Quick settings and launcher shortcuts share the same explicit allow-list. */
+    internal fun quickAction(value: String): String? = when (value) {
+        HailData.ACTION_FREEZE_ALL -> ACTION_FREEZE_ALL
+        HailData.ACTION_UNFREEZE_ALL -> ACTION_UNFREEZE_ALL
+        HailData.ACTION_FREEZE_NON_WHITELISTED -> ACTION_FREEZE_NON_WHITELISTED
+        HailData.ACTION_LOCK -> ACTION_LOCK
+        HailData.ACTION_LOCK_FREEZE -> ACTION_LOCK_FREEZE
+        else -> null
+    }
+
     fun actionLabel(action: String?) = when (action) {
         ACTION_LAUNCH -> R.string.confirm_unfreeze_launch
         ACTION_FREEZE -> R.string.action_freeze

@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".ui.main.MainActivity" android:label="@string/local_launcher_name" />
+    </application>
+</manifest>

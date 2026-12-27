@@ -45,6 +45,9 @@ internal object ShortcutPinStaging {
     @Synchronized
     fun requestPin(context: Context, shortcut: ShortcutInfoCompat, callback: IntentSender?,
                    batchRequestId: String? = null): Boolean {
+        fun stillRequested() = batchRequestId == null ||
+            ShortcutBatchController.mayDispatch(batchRequestId, shortcut.id)
+        if (!stillRequested()) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return ShortcutManagerCompat.requestPinShortcut(context, shortcut, callback)
         }
@@ -57,7 +60,7 @@ internal object ShortcutPinStaging {
                 ShortcutManager.FLAG_MATCH_PINNED or ShortcutManager.FLAG_MATCH_MANIFEST or
                 ShortcutManager.FLAG_MATCH_CACHED).any { it.id == shortcut.id }
             if (shortcut.icon?.type != IconCompat.TYPE_URI || existing) {
-                return ShortcutManagerCompat.requestPinShortcut(context, shortcut, callback)
+                return stillRequested() && ShortcutManagerCompat.requestPinShortcut(context, shortcut, callback)
             }
             require(shortcut.id.isNotEmpty() && shortcut.id.length <= 1024)
 
@@ -89,7 +92,7 @@ internal object ShortcutPinStaging {
                 "Temporary shortcut was not published"
             }
             relay = relay(context, prepared, callback)
-            val accepted = ShortcutManagerCompat.requestPinShortcut(context, shortcut, relay.intentSender)
+            val accepted = stillRequested() && ShortcutManagerCompat.requestPinShortcut(context, shortcut, relay.intentSender)
             if (!accepted) {
                 relay.cancel()
                 restore(context, prepared)

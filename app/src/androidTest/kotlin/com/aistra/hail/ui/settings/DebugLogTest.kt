@@ -22,6 +22,30 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 29)
 class DebugLogTest {
+    @Test fun previewPowerFileHasOnlyOneRecordAndNoLogHistory() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val uri = requireNotNull(ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "Hail-power-test-${System.nanoTime()}.jsonl")
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/x-ndjson")
+        }))
+        try {
+            DecisionLog.exportPreviewPower(uri)
+            val lines = requireNotNull(ctx.contentResolver.openInputStream(uri)).bufferedReader().use { it.readLines() }
+            val header = JSONObject(lines.single())
+            assertEquals(ctx.packageName, header.getString("applicationId"))
+            assertEquals("Hail decision log", header.getString("format"))
+            assertFalse(header.has("firewall") || header.has("completedOperations"))
+            val power = header.getJSONObject("asusPower")
+            assertEquals(1, power.getInt("schema"))
+            assertFalse(power.has("trace"))
+            assertFalse(power.getBoolean("hardwarePowerVerified"))
+            assertTrue(power.has("pendingSettings") && power.has("sessionGeneration"))
+        } finally {
+            ctx.contentResolver.delete(uri, null, null)
+        }
+    }
+
     @Test fun offByDefaultOrderedBoundedAndExportableAfterStopping() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("hailCiFixtures") == "true")
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
@@ -132,6 +156,9 @@ class DebugLogTest {
             val cleared = requireNotNull(ctx.contentResolver.openInputStream(uri)).bufferedReader().use { it.readLines() }
             assertEquals(1, cleared.size) // The export header contains no events.
             val clearedHeader = JSONObject(cleared.single())
+            assertEquals(ctx.packageName, clearedHeader.getString("applicationId"))
+            assertEquals(com.aistra.hail.BuildConfig.VERSION_NAME, clearedHeader.getString("version"))
+            assertTrue(clearedHeader.has("asusPower"))
             assertEquals(0, clearedHeader.getJSONObject("completedOperations").getInt("retained"))
             assertFalse(clearedHeader.getJSONObject("detailRetention").getBoolean("truncated"))
         } finally {

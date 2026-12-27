@@ -1,11 +1,16 @@
 package com.aistra.hail.charging
 
+import com.aistra.hail.ui.HailSlider
 import android.app.PendingIntent
 import android.content.Context
-import android.content.ClipData
+import com.aistra.hail.rog.copyEvidence
 import com.aistra.hail.rog.RogDevice
+import com.aistra.hail.rog.RogSwitch
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import com.aistra.hail.ui.main.MainActivity
-import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -88,10 +93,9 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 finally { busy = false; config = store.config(); grant = store.grant() }
             }
         }
-        suspend fun save(enabled: Boolean, boost: Boolean = config.boost, immediate: Boolean = false) {
-            ChargingRuntime.configure(context,
-                ChargingConfig(enabled, ChargingRange(lower, upper), if (always) ChargingMode.ALWAYS else ChargingMode.RANGE, boost, boot, enabled && !always && !boost && immediate))
-            if (enabled || store.pending() || config.enabled) {
+        suspend fun save(next: ChargingConfig) {
+            ChargingRuntime.configure(context, next)
+            if (next.enabled || store.pending() || config.enabled) {
                 if (!ChargingMonitorService.start(context)) {
                     ChargingRuntime.configure(context, store.config().copy(enabled = false))
                     message = "Android refused monitor startup. Open Hail again to recover pending changes."
@@ -101,10 +105,9 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("ASUS ROG", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.headlineMedium)
-                Text("Battery protection", style = MaterialTheme.typography.titleLarge)
-                Text("Smart bypass charging", style = MaterialTheme.typography.titleLarge)
-                Text("Use a qualified ASUS native charging request. This is not a guarantee of electrical bypass.")
+                Text("Smart bypass charging", style = MaterialTheme.typography.headlineSmall)
+                Text("ASUS controls charging. A selector reading alone cannot prove electrical bypass.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text(if (AsusChargingBackend.supportedDevice) "ASUS AI2501 detected" else "Unsupported device or Android user — read-only")
                 Text("Shizuku: ${connection.status.name} · ${connection.uid ?: "unknown UID"}")
                 Text(AsusChargingBackend.firmwareProfile)
@@ -126,53 +129,66 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 val battery = batteryReading
                 Text("Battery: ${battery.percent ?: "?"}% · ${battery.currentMa ?: "?"} mA · ${battery.temperature ?: "?"} °C")
                 Text(if (battery.wired) "Wired power connected" else "No supported wired power")
-                Text(if (!config.enabled && !store.pending()) "Automation off; ASUS controls charging" else snapshot.message, style = MaterialTheme.typography.bodyLarge)
-                if (store.pending()) Text("A Hail charging request may remain active. Reconnect Shizuku; use ASUS settings if restoration cannot be verified.",
+                Text(if (!config.enabled && !store.pending() && snapshot.battery == null) "Automation off" else snapshot.message,
+                    style = MaterialTheme.typography.bodyLarge)
+                if (store.pending() && (!config.enabled || !matchingGrant)) Text(
+                    "Restoration pending. Reconnect Shizuku or restore normal charging in ASUS settings.",
                     color = MaterialTheme.colorScheme.error)
+                if (message.isNotEmpty()) Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                if (busy || delayed.running) LinearProgressIndicator(Modifier.fillMaxWidth())
                 HorizontalDivider()
                 Text("Charging range: $lower%–$upper%", style = MaterialTheme.typography.titleMedium)
                 Text("Resume charging at $lower%")
-                Slider(value = lower.toFloat(), onValueChange = { lower = it.roundToInt().coerceAtMost(upper - 5) }, valueRange = 20f..90f, steps = 69)
-                Text("Request bypass at $upper%")
-                Slider(value = upper.toFloat(), onValueChange = { upper = it.roundToInt().coerceAtLeast(lower + 5) }, valueRange = 25f..100f, steps = 74)
+                val editable = !busy && !delayed.running
+                val lowerMax = minOf(90, upper - 5)
+                HailSlider(label = "Resume charging at $lower percent", enabled = editable && lowerMax > 20,
+                    value = lower.toFloat(), onValueChange = { lower = it.roundToInt().coerceIn(20, lowerMax) },
+                    valueRange = 20f..maxOf(21, lowerMax).toFloat(), steps = (lowerMax - 21).coerceAtLeast(0))
+                Text(if (always) "Upper limit unused in Always mode" else "Request bypass at $upper%")
+                val upperMin = maxOf(25, lower + 5)
+                HailSlider(label = "Request bypass at $upper percent", enabled = editable && !always,
+                    value = upper.toFloat(), onValueChange = { upper = it.roundToInt().coerceIn(upperMin, 100) },
+                    valueRange = upperMin.toFloat()..100f, steps = 99 - upperMin)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = { lower = 40; upper = 60 }) { Text("40–60%") }
-                    OutlinedButton(onClick = { lower = 60; upper = 80 }) { Text("60–80%") }
+                    OutlinedButton(enabled = editable, onClick = { lower = 40; upper = 60 }) { Text("40–60%") }
+                    OutlinedButton(enabled = editable, onClick = { lower = 60; upper = 80 }) { Text("60–80%") }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Always bypass above lower limit", Modifier.weight(1f))
-                    Switch(checked = always, onCheckedChange = { always = it })
+                RogSwitch("Always bypass above lower limit", always, editable) { always = it }
+                RogSwitch("Resume monitor after reboot", boot, editable) { boot = it }
+                AnimatedVisibility(!always) {
+                    RogSwitch("Start bypass above lower limit", initialRange, editable && !always,
+                        "Use the normal range after the initial request") { initialRange = it }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Resume monitor after reboot", Modifier.weight(1f))
-                    Switch(checked = boot, onCheckedChange = { boot = it })
-                }
-                if (!always) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Request initial bypass above lower limit, then use normal range", Modifier.weight(1f))
-                        Switch(checked = initialRange, onCheckedChange = { initialRange = it })
-                    }
-                }
-                Button(enabled = qualified && !busy && !delayed.running, onClick = { task { save(true, false, initialRange); initialRange = false } }) {
+                Button(enabled = qualified && !busy && !delayed.running, onClick = { task {
+                    save(ChargingConfig(true, ChargingRange(lower, upper),
+                        if (always) ChargingMode.ALWAYS else ChargingMode.RANGE, false, boot, !always && initialRange))
+                    initialRange = false
+                } }) {
                     Text(if (config.enabled) "Apply charging policy" else "Enable smart bypass")
                 }
-                OutlinedButton(enabled = !busy && (config.enabled || store.pending()),
-                    onClick = { task { save(false, false) } }) { Text("Disable and restore ASUS charging") }
-                OutlinedButton(enabled = !busy && config.enabled && qualified,
-                    onClick = { task { save(true, !config.boost) } }) {
+                OutlinedButton(enabled = !busy && !delayed.running && (config.enabled || store.pending()),
+                    onClick = { task { save(store.config().quickAction(disable = true)) } }) {
+                    Text("Disable and restore ASUS charging")
+                }
+                OutlinedButton(enabled = !busy && !delayed.running && config.enabled && qualified && (config.boost || battery.wired),
+                    onClick = { task { save(store.config().quickAction(disable = false)) } }) {
                     Text(if (config.boost) "Cancel one-time charge" else "Charge to 100% once (subject to ASUS limits)")
                 }
                 HorizontalDivider()
                 Text("Hardware qualification", style = MaterialTheme.typography.titleLarge)
                 Text("Keep wired power and 25–85% charge. Use ASUS Settings → Battery → Charging mode while plugged in. Select normal charging, capture OFF; select bypass, capture ON; restore normal charging, capture OFF. Disable other charging automation first.")
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(if (systemWide) "System-wide qualification" else "Game Genie comparison only", Modifier.weight(1f))
-                    Switch(checked = systemWide, enabled = !busy && !delayed.running && step == 0 && !config.enabled && !store.pending(), onCheckedChange = { systemWide = it })
-                }
+                RogSwitch(if (systemWide) "System-wide qualification" else "Game Genie comparison only",
+                    systemWide, !busy && !delayed.running && step == 0 && !config.enabled && !store.pending()) { systemWide = it }
                 Text(if (systemWide) "Only system-wide captures may authorize global automation. Use the native bypass mode, not smart or scheduled charging." else "Game Genie can behave differently from system settings. This route collects evidence only and does not authorize global automation.")
                 Text("Qualification: ${step + 1} / 3. Captures survive tab changes in this process; a changed Shizuku session or process restart requires a new capture sequence.")
                 val savedEvidence = store.qualificationReport()
-                Text(if (progress.evidence == "No qualification captures") savedEvidence else progress.evidence)
+                var showEvidence by rememberSaveable { mutableStateOf(false) }
+                TextButton(onClick = { showEvidence = !showEvidence }) {
+                    Text(if (showEvidence) "Hide capture details" else "Show capture details")
+                }
+                AnimatedVisibility(showEvidence) {
+                    Text(if (progress.evidence == "No qualification captures") savedEvidence else progress.evidence)
+                }
                 HorizontalDivider()
                 if (matchingGrant && grant?.endpoint?.experimental == true && !qualified) {
                     Text("Supervised ASUS mode selector test", style = MaterialTheme.typography.titleMedium)
@@ -190,7 +206,12 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                         Text("Test ASUS selector and restore")
                     }
                     Text(modeTest.report)
-                    if (modeTest.passed) {
+                    val verified = modeTest.validFor(AsusChargingBackend.identity(), grant?.endpoint, testPort)
+                    if (modeTest.passed && !verified) {
+                        Text("Shizuku session, charging control or USB port changed. Repeat the supervised test.")
+                    }
+                    if (verified) {
+                        Text("Confirm within five minutes on the same wired port, at 25–85% and a healthy temperature.")
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("I verified the native normal and bypass labels during the test", Modifier.weight(1f))
                             Checkbox(checked = labelsConfirmed, onCheckedChange = { labelsConfirmed = it })
@@ -199,46 +220,19 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                             Text("I measured physical bypass under comparable load; readback alone is not proof", Modifier.weight(1f))
                             Checkbox(checked = powerConfirmed, onCheckedChange = { powerConfirmed = it })
                         }
-                        Button(enabled = !busy && labelsConfirmed && powerConfirmed && !store.pending(),
+                        Button(enabled = !busy && !delayed.running && labelsConfirmed && powerConfirmed && !store.pending(),
                             onClick = { task { ChargingRuntime.confirmGlobalMode(context, testPort); message = "Experimental ASUS selector authorized" } }) {
                             Text("Authorize experimental automation")
                         }
                     }
                     HorizontalDivider()
                 }
-                Text("Hardware diagnostics", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(enabled = !busy && connection.ready && AsusChargingBackend.supportedDevice,
-                    onClick = { task { inventory = ChargingRuntime.discover(); showInventory = true } }) {
-                    Text("Refresh read-only hardware scan")
-                }
-                TextButton(onClick = { showInventory = !showInventory }) {
-                    Text(if (showInventory) "Hide hardware inventory" else "Show hardware inventory")
-                }
-                if (showInventory) Text(inventory, style = MaterialTheme.typography.bodySmall)
-                Text("Power supply/port telemetry is a capability hint, not a verified USB power path. Use an external meter for physical verification.")
-                val reference = remember(context) {
-                    runCatching { context.assets.open("rog/ai2501-charging-capture.txt").bufferedReader().use { it.readText() } }.getOrNull()
-                }
-                var showReference by remember { mutableStateOf(false) }
-                if (reference != null) {
-                    Text("AI2501 charging capture reference", style = MaterialTheme.typography.titleMedium)
-                    Text("Supplied firmware .96 capture: global selector changed 0 → 1, pass_through stayed 1, and ASUS sysfs was inaccessible. Restored OFF and supervised testing were not recorded. The current readings alone do not establish bypass.",
-                        style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { showReference = !showReference }) {
-                        Text(if (showReference) "Hide charging reference" else "Show charging reference")
-                    }
-                    if (showReference) {
-                        Text(reference, style = MaterialTheme.typography.bodySmall)
-                        OutlinedButton(onClick = {
-                            requireNotNull(context.getSystemService(ClipboardManager::class.java))
-                                .setPrimaryClip(ClipData.newPlainText("Charging capture reference", reference))
-                        }) { Text("Copy charging reference") }
-                    }
-                }
                 OutlinedButton(onClick = {
                     val intent = Intent("android.intent.action.POWER_USAGE_SUMMARY")
-                    try { context.startActivity(intent) } catch (_: android.content.ActivityNotFoundException) { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
-                    catch (_: SecurityException) { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                    if (runCatching { context.startActivity(intent) }.isFailure &&
+                        runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }.isFailure) {
+                        message = "Open ASUS Settings → Battery → Charging mode manually."
+                    }
                 }) { Text("Open battery settings → Charging mode") }
                 val steps = listOf("Capture normal charging (OFF)", "Capture ASUS bypass (ON)", "Capture restored charging (OFF)")
                 Button(enabled = !busy && !delayed.running && !config.enabled && !store.pending() && connection.ready && AsusChargingBackend.supportedDevice,
@@ -254,13 +248,38 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 if (delayed.message.isNotEmpty()) Text(delayed.message)
                 if (delayed.running) TextButton(onClick = { ChargingRuntime.cancelCapture() }) { Text("Cancel delayed capture") }
                 TextButton(enabled = !busy && !delayed.running && !config.enabled && !store.pending(), onClick = { task { ChargingRuntime.resetQualification(context); message = "Qualification restarted" } }) { Text("Restart qualification") }
-                if (message.isNotEmpty()) Text(message)
-                if (busy || delayed.running) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("If the ASUS native setting cannot be observed, automatic hardware control stays disabled. Use Battery Care / Game Genie manually. Shizuku with root is supported when separately qualified.")
+                Text("Hardware diagnostics", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(enabled = !busy && connection.ready && AsusChargingBackend.supportedDevice,
+                    onClick = { task { inventory = ChargingRuntime.discover(); showInventory = true } }) {
+                    Text("Refresh read-only hardware scan")
+                }
+                TextButton(onClick = { showInventory = !showInventory }) {
+                    Text(if (showInventory) "Hide hardware inventory" else "Show hardware inventory")
+                }
+                AnimatedVisibility(showInventory) { Text(inventory, style = MaterialTheme.typography.bodySmall) }
+                Text("Power supply/port telemetry is a capability hint, not a verified USB power path. Use an external meter for physical verification.")
+                val reference = remember(context) {
+                    runCatching { context.assets.open("rog/ai2501-charging-capture.txt").bufferedReader().use { it.readText() } }.getOrNull()
+                }
+                var showReference by remember { mutableStateOf(false) }
+                if (reference != null) {
+                    Text("AI2501 charging capture reference", style = MaterialTheme.typography.titleMedium)
+                    Text("Supplied firmware .96 capture: global selector changed 0 → 1, pass_through stayed 1, and ASUS sysfs was inaccessible. Restored OFF and supervised testing were not recorded. The current readings alone do not establish bypass.",
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { showReference = !showReference }) {
+                        Text(if (showReference) "Hide charging reference" else "Show charging reference")
+                    }
+                    if (showReference) {
+                        Text(reference, style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = {
+                            message = context.copyEvidence("Charging capture reference", reference, "Charging reference copied")
+                        }) { Text("Copy charging reference") }
+                    }
+                }
                 OutlinedButton(onClick = {
                     val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${store.qualificationReport()}\nLast operation: $message\nMode test: ${modeTest.report}\nDelayed capture: ${delayed.message}\nHardware inventory:\n$inventory"
-                    requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
-                    message = "Local diagnostics copied"
+                    message = context.copyEvidence("Charging diagnostics", text, "Local diagnostics copied")
                 }) { Text("Copy charging diagnostics") }
                 HorizontalDivider()
                 dashboard()

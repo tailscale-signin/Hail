@@ -42,11 +42,15 @@ internal object PrivacyAutomationSafety {
                     pkg in foreground || info.uid in foregroundUids, pkg in notifications)
             }
         }
-    fun identity(context: Context, pkg: String): String? = try {
+    fun identity(context: Context, pkg: String): String? =
+        (installation(context, pkg) as? InstallationRead.Present)?.identity
+
+    fun installation(context: Context, pkg: String): InstallationRead = try {
         @Suppress("DEPRECATION")
         val info = context.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS or
             android.content.pm.PackageManager.MATCH_UNINSTALLED_PACKAGES)
-        info.applicationInfo?.let { "${it.uid}:${info.firstInstallTime}" }
-    } catch (_: RuntimeException) { null }
-      catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
+        info.applicationInfo?.let { InstallationRead.Present("${it.uid}:${info.firstInstallTime}") }
+            ?: InstallationRead.Unavailable
+    } catch (_: RuntimeException) { InstallationRead.Unavailable }
+      catch (_: android.content.pm.PackageManager.NameNotFoundException) { InstallationRead.Removed }
 }

@@ -30,9 +30,10 @@ internal object AllAppsWidgetCatalog {
         val candidates = manager.queryIntentActivities(intent, flags).toMutableList()
         // Include a hidden app only when Android identifies it as hidden and Hail manages it.
         // Retained metadata for uninstalled apps is never treated as an installed launcher target.
+        val managed = HailData.selection.packages
         candidates += manager.queryIntentActivities(intent, flags or PackageManager.GET_UNINSTALLED_PACKAGES)
             .filter { result -> result.activityInfo?.applicationInfo?.let {
-                HailData.isChecked(it.packageName) && HPackages.isHidden(it)
+                it.packageName in managed && HPackages.isHidden(it)
             } == true }
         val collator = Collator.getInstance()
         return candidates.mapNotNull { result ->

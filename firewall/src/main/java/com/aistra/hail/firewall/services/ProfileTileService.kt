@@ -28,18 +28,31 @@ abstract class ProfileTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
-        runCatching { prefs.registerOnSharedPreferenceChangeListener(prefsListener) }
+        runCatching { prefs.registerOnSharedPreferenceChangeListener(prefsListener) }.onFailure {
+            android.util.Log.w("HailFirewall", "Could not observe tile preferences")
+        }
         refreshTile()
     }
 
     override fun onStopListening() {
         super.onStopListening()
-        runCatching { prefs.unregisterOnSharedPreferenceChangeListener(prefsListener) }
+        stopObservingPreferences()
+    }
+
+    override fun onDestroy() {
+        stopObservingPreferences()
+        super.onDestroy()
     }
 
     override fun onTileAdded() {
         super.onTileAdded()
         refreshTile()
+    }
+
+    private fun stopObservingPreferences() {
+        runCatching { prefs.unregisterOnSharedPreferenceChangeListener(prefsListener) }.onFailure {
+            android.util.Log.w("HailFirewall", "Could not stop observing tile preferences")
+        }
     }
 
     override fun onClick() {

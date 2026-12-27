@@ -11,6 +11,31 @@ class ChargingPolicyTest {
         mode: ChargingMode = ChargingMode.RANGE) =
         ChargingPolicy.decide(enabled, wired, level, range, mode, boost, owns, healthy)
 
+    @Test fun quickActionsPreserveSavedPolicyAndCannotEnableDisabledAutomation() {
+        val policy = ChargingConfig(true, ChargingRange(35, 80), ChargingMode.RANGE, false, true, true)
+        val boost = policy.quickAction(disable = false)
+        assertEquals(policy.copy(boost = true, startWithinRange = false), boost)
+        assertEquals(policy.copy(startWithinRange = false), boost.quickAction(disable = false))
+        val disabled = boost.quickAction(disable = true)
+        assertEquals(policy.copy(enabled = false, startWithinRange = false), disabled)
+        assertEquals(disabled, disabled.quickAction(disable = false))
+    }
+
+    @Test fun supervisedTestIsBoundToFirmwareIdentitySessionEndpointAndPort() {
+        val id = AsusChargingBackend.Identity("firmware", 2000, 34)
+        val endpoint = ChargingEndpoint.ASUS_GLOBAL_BYPASS_ONE
+        val port = "Side USB-C"
+        val test = ChargingRuntime.ModeTest("fixture", true, id, endpoint, port)
+        assertTrue(test.validFor(id, endpoint, port))
+        assertTrue(!test.validFor(id.copy(generation = 35), endpoint, port))
+        assertTrue(!test.validFor(id.copy(uid = 0), endpoint, port))
+        assertTrue(!test.validFor(id.copy(fingerprint = "new"), endpoint, port))
+        assertTrue(!test.validFor(id, endpoint, "Bottom USB-C"))
+        assertTrue(!test.validFor(id, ChargingEndpoint.ASUS_GLOBAL_BYPASS_ZERO, port))
+        assertTrue(!test.validFor(null, endpoint, port))
+        assertTrue(!test.copy(passed = false).validFor(id, endpoint, port))
+    }
+
     @Test fun hysteresis() {
         assertEquals(ChargingAction.HOLD, decide(39))
         assertEquals(ChargingAction.HOLD, decide(59))
@@ -114,4 +139,30 @@ class ChargingPolicyTest {
     }
     @Test(expected = IllegalArgumentException::class)
     fun invalidRange() { ChargingRange(60, 60) }
+
+    @Test fun chargingReadbackRejectsDuplicatesMalformedAndInaccessibleValues() {
+        val output = "exists=1\nreadable=1\nwritable=1\nnode=0\nsetting=1\nglobal_mode=0"
+        val good = ChargingObservation.parse(output)
+        assertEquals(0, good.sysfs)
+        assertTrue(good.writable)
+        assertEquals(1, good.setting)
+        assertEquals(0, good.globalMode)
+        val ambiguous = ChargingObservation.parse(output + "\nnode=1\nsetting=0\nglobal_mode=0")
+        assertTrue(ambiguous.sysfs == null && ambiguous.setting == null && ambiguous.globalMode == null)
+        assertTrue(ChargingObservation.parse("setting=+1").setting == null)
+        val denied = ChargingObservation.parse(output.replace("readable=1", "readable=0"))
+        assertTrue(denied.sysfs == null && !denied.writable)
+    }
+
+    @Test fun supervisedConfirmationRequiresFreshWiredBatteryEvidence() {
+        val test = ChargingRuntime.ModeTest(passed = true, restoredAt = 100L)
+        val ok = BatteryReading(60, true, 35f, 10, 1)
+        assertTrue(test.canConfirm(300100L, ok))
+        assertTrue(!test.canConfirm(300101L, ok))
+        assertTrue(!test.canConfirm(99L, ok))
+        assertTrue(!test.canConfirm(150L, ok.copy(wired = false)))
+        assertTrue(!test.canConfirm(150L, ok.copy(temperature = null)))
+        assertTrue(!test.canConfirm(150L, ok.copy(percent = 90)))
+        assertTrue(!test.copy(passed = false).canConfirm(150L, ok))
+    }
 }

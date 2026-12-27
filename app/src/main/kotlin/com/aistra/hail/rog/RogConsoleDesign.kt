@@ -1,6 +1,12 @@
 package com.aistra.hail.rog
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -10,7 +16,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,26 +44,38 @@ internal fun RogConsoleTheme(content: @Composable () -> Unit) {
 
 @Composable
 internal fun RogConsoleHeader(model: String, ready: Boolean, status: String) {
-    Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF261018), Color(0xFF111722))))
-        .padding(horizontal = 18.dp, vertical = 16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("ROG / HAIL", color = RogRed, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                Text("COMMAND CENTER", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(model, color = muted, style = MaterialTheme.typography.bodySmall)
-            }
-            Text(if (ready) "SHIZUKU READY" else status, color = if (ready) RogGreen else RogAmber,
-                style = MaterialTheme.typography.labelSmall)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("ROG", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold)
+            Text(model, color = muted, style = MaterialTheme.typography.bodySmall)
         }
-        Spacer(Modifier.height(10.dp))
-        Box(Modifier.fillMaxWidth().height(2.dp).background(Brush.horizontalGradient(listOf(RogRed, RogCyan, Color.Transparent))))
+        Text(if (ready) "Shizuku connected" else "Shizuku · ${status.lowercase().replace('_', ' ')}",
+            Modifier.weight(1f, fill = false), color = if (ready) RogGreen else RogAmber,
+            style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+/** One focusable, labelled control with a full-row touch target. */
+@Composable
+internal fun RogSwitch(label: String, checked: Boolean, enabled: Boolean = true, hint: String? = null,
+    onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+        .heightIn(min = 48.dp).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.titleMedium)
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = muted)
+        }
+        Switch(checked = checked, enabled = enabled, onCheckedChange = null)
     }
 }
 
 @Composable
 internal fun RogSectionTitle(title: String, description: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, color = RogCyan, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp, fontSize = 12.sp)
+        Text(title, Modifier.semantics { heading() }, color = RogCyan, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp, fontSize = 12.sp)
         Text(description, color = muted, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -80,8 +97,9 @@ internal fun RogMetric(label: String, value: String, detail: String, accent: Col
         Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(detail, color = muted, style = MaterialTheme.typography.bodySmall)
         if (percent != null) {
+            val level = animateFloatAsState(percent.coerceIn(0, 100) / 100f, tween(220), label = "Device level")
             Box(Modifier.fillMaxWidth().height(5.dp).background(edge, RoundedCornerShape(4.dp))) {
-                Box(Modifier.fillMaxWidth(percent.coerceIn(0, 100) / 100f).fillMaxHeight().background(accent, RoundedCornerShape(4.dp)))
+                Box(Modifier.fillMaxWidth(level.value).fillMaxHeight().background(accent, RoundedCornerShape(4.dp)))
             }
         }
     }

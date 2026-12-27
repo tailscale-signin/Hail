@@ -4,6 +4,51 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PrivacyAutomationPolicyTest {
+    @Test fun absentBackendReadbackAfterIdentityCheckRetainsTheReleaseReceipt() {
+        val ledger = LockdownLedger(targets = setOf("app"), owned = setOf("app"), identities = mapOf("app" to "1:2"))
+        val review = ledger.reviewInstallations(ledger.releaseRecovery) { InstallationRead.Present("1:2") }
+        val backendConfirmed = emptySet<String>()
+        val retry = ledger.released(review.matching intersect backendConfirmed)
+        assertTrue(retry.permitsRelease(setOf("app")))
+        val removed = retry.reviewInstallations(retry.releaseRecovery) { InstallationRead.Removed }
+        assertTrue(retry.forget(removed.changed).releaseRecovery.isEmpty())
+    }
+
+    @Test fun invalidRefreezeInputNeverSavesAPartialValue() {
+        assertEquals(1, PrivacyAutomationPolicy.parseDelay("1"))
+        assertEquals(300, PrivacyAutomationPolicy.parseDelay("300"))
+        for (input in listOf("", "0", "301", "2000", "-12", "+9", "1.2", "3s", " 41")) {
+            assertNull(input, PrivacyAutomationPolicy.parseDelay(input))
+        }
+    }
+
+    @Test fun lockdownCanAlwaysBeReleasedButNewRequestsNeedAndroid13() {
+        assertFalse(PrivacyAutomationPolicy.mayToggleLockdown(30, false))
+        assertFalse(PrivacyAutomationPolicy.mayToggleLockdown(32, false))
+        assertTrue(PrivacyAutomationPolicy.mayToggleLockdown(32, true))
+        assertTrue(PrivacyAutomationPolicy.mayToggleLockdown(33, false))
+        assertTrue(PrivacyAutomationPolicy.mayToggleLockdown(33, true))
+    }
+
+    @Test fun transientLookupFailurePreservesOwnershipWithoutAuthorizingMutations() {
+        val ids = mapOf("installed" to "1:10", "unavailable" to "2:20", "replaced" to "3:30", "removed" to "4:40")
+        val ledger = LockdownLedger(targets = ids.keys, owned = ids.keys, identities = ids)
+        val first = ledger.reviewInstallations(ledger.releaseRecovery) {
+            when (it) {
+                "installed" -> InstallationRead.Present("1:10")
+                "replaced" -> InstallationRead.Present("3:31")
+                "removed" -> InstallationRead.Removed
+                else -> InstallationRead.Unavailable
+            }
+        }
+        assertEquals(setOf("installed"), first.matching)
+        assertEquals(setOf("replaced", "removed"), first.changed)
+        val pending = ledger.forget(first.changed).released(first.matching)
+        assertEquals(setOf("unavailable"), pending.releaseRecovery)
+        val retry = pending.reviewInstallations(pending.releaseRecovery) { InstallationRead.Present(ids.getValue(it)) }
+        assertEquals(pending.releaseRecovery, retry.matching)
+    }
+
     @Test fun releaseNeverOwnsAnAppThatWasAlreadyFrozen() {
         val ledger = LockdownLedger(requested = true, targets = setOf("already.frozen", "new.freeze"))
             .enlist(setOf("new.freeze"))

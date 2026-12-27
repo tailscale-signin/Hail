@@ -535,4 +535,6 @@
     <string name="hail_fw_dismiss">Dismiss</string>
     <string name="hail_fw_update_skip_version">Skip this version</string>
     <string name="hail_fw_auto_check_updates">Auto check updates</string>
+    <string name="hail_fw_request_changed">The selection or backend changed. Review the rules and try again.</string>
+    <string name="hail_fw_cannot_start">Android could not complete this action. Check app permissions and try again.</string>
 </resources>

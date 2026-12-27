@@ -28,7 +28,8 @@ class PrivacyLockdownTileService : TileService() {
     override fun onStopListening() { listener?.cancel(); listener = null; super.onStopListening() }
     override fun onClick() {
         super.onClick()
-        if (PrivacyRuntime.state.value.busy) return
+        val snapshot = PrivacyRuntime.state.value
+        if (snapshot.busy || !PrivacyAutomationPolicy.mayToggleLockdown(Build.VERSION.SDK_INT, snapshot.lockdownRequested)) return
         val action = Intent(this, PrivacyLockdownActionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 0, action,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
@@ -42,7 +43,8 @@ class PrivacyLockdownTileService : TileService() {
         val tile = qsTile ?: return
         tile.label = getString(R.string.privacy_lockdown_surface_title)
         tile.state = when {
-            Build.VERSION.SDK_INT < 30 || snapshot.busy -> Tile.STATE_UNAVAILABLE
+            !PrivacyAutomationPolicy.mayToggleLockdown(Build.VERSION.SDK_INT, snapshot.lockdownRequested) ||
+                snapshot.busy -> Tile.STATE_UNAVAILABLE
             snapshot.lockdownRequested && snapshot.pending == 0 && snapshot.lockdownApplied > 0 -> Tile.STATE_ACTIVE
             else -> Tile.STATE_INACTIVE
         }

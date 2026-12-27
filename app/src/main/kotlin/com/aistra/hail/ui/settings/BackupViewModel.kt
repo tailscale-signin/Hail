@@ -24,7 +24,8 @@ class BackupViewModel : ViewModel() {
         data object Busy : State
         data class Preview(val data: BackupContent, val appsJson: String, val tagsJson: String, val applyStates: Boolean = false) : State
         data object Saved : State
-        data class Restored(val changed: Int? = null, val unchanged: Int = 0, val unavailable: Int = 0, val failed: Int = 0, val notInstalled: Int = 0) : State
+        data class Restored(val changed: Int? = null, val unchanged: Int = 0, val unavailable: Int = 0, val failed: Int = 0, val notInstalled: Int = 0,
+                            val partial: Boolean = false, val shortcutsFailed: Boolean = false) : State
         data object Failed : State
     }
 
@@ -72,30 +73,50 @@ class BackupViewModel : ViewModel() {
         val trace = DecisionLog.begin("settings_backup", "restore")
         trace?.event("restore_confirmed", null, "apps" to preview.data.apps.size, "savedStates" to preview.data.frozenStates.size,
             "applyStates" to preview.applyStates)
-        val oldShortcut = HailData.dynamicShortcutAction
-        HailData.restoreBackup(preview.data, preview.appsJson, preview.tagsJson)
         current.value = State.Busy
-        AppIconCache.clear()
-        app.setAutoFreezeService()
-        if (oldShortcut != HailData.dynamicShortcutAction) viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                HShortcuts.removeAllDynamicShortcuts()
-                HShortcuts.addDynamicShortcutAction(HailData.dynamicShortcutAction)
-            }.onFailure { HLog.e(it) }
-        }
         viewModelScope.launch {
-            val saved = preview.data.frozenStates
-            if (preview.applyStates && saved.isNotEmpty()) {
-                val results = saved.entries.groupBy({ it.value }, { it.key }).map { (frozen, packages) ->
-                    AppManager.changeFrozen(packages, frozen, includeLabel = false, trace = trace)
+            var applied = false
+            var shortcutsFailed = false
+            try {
+                val oldShortcut = HailData.dynamicShortcutAction
+                HailData.restoreBackup(preview.data, preview.appsJson, preview.tagsJson)
+                applied = true
+                AppIconCache.clear()
+                app.setAutoFreezeService()
+                val action = HailData.dynamicShortcutAction
+                if (oldShortcut != action) {
+                    shortcutsFailed = withContext(Dispatchers.IO) {
+                        try {
+                            !HShortcuts.removeAllDynamicShortcuts() || !HShortcuts.addDynamicShortcutAction(action)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            HLog.e(error)
+                            true
+                        }
+                    }
                 }
-                current.value = State.Restored(results.sumOf { it.changed.size }, results.sumOf { it.unchanged.size },
-                    results.sumOf { it.missing.size }, results.sumOf { it.failed.size }, results.sumOf { it.notInstalled.size })
-            } else {
-                trace?.skipped(null, if (saved.isEmpty()) "Backup contains no saved states" else "Restore of saved states was not selected")
-                current.value = State.Restored()
+                val saved = preview.data.frozenStates
+                val result = if (preview.applyStates && saved.isNotEmpty()) {
+                    val results = saved.entries.groupBy({ it.value }, { it.key }).map { (frozen, packages) ->
+                        AppManager.changeFrozen(packages, frozen, includeLabel = false, trace = trace)
+                    }
+                    State.Restored(results.sumOf { it.changed.size }, results.sumOf { it.unchanged.size },
+                        results.sumOf { it.missing.size }, results.sumOf { it.failed.size }, results.sumOf { it.notInstalled.size })
+                } else {
+                    trace?.skipped(null, if (saved.isEmpty()) "Backup contains no saved states" else "Restore of saved states was not selected")
+                    State.Restored()
+                }
+                app.setAppTheme(HailData.appTheme)
+                current.value = result.copy(partial = shortcutsFailed || result.failed > 0 || result.unavailable > 0 ||
+                    result.notInstalled > 0, shortcutsFailed = shortcutsFailed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                HLog.e(error)
+                current.value = if (applied) State.Restored(partial = true, shortcutsFailed = shortcutsFailed)
+                    else State.Failed
             }
-            app.setAppTheme(HailData.appTheme)
         }
     }
 }

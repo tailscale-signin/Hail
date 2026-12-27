@@ -45,8 +45,7 @@ internal class BatterySaverActions(private val fragment: Fragment) {
         val origin = fragment.requireView()
         fun accept(enabled: Boolean) {
             if (fragment.view !== origin) return
-            save(if (enabled) selection.toAdd else selection.toRemove, enabled)
-            onAccepted()
+            save(if (enabled) selection.toAdd else selection.toRemove, enabled, onAccepted)
         }
         val dialog = PrivateDialogBuilder(fragment.requireContext())
             .setTitle(R.string.rog_app_battery_menu)
@@ -64,18 +63,24 @@ internal class BatterySaverActions(private val fragment: Fragment) {
         dialog.show()
     }
 
-    private fun save(packages: List<String>, enabled: Boolean) {
+    private fun save(packages: List<String>, enabled: Boolean, onSaved: () -> Unit = {}) {
         val root = fragment.view ?: return
         val context = root.context.applicationContext
         if (enabled && Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            try {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (_: RuntimeException) {
+                // An unavailable permission prompt must not crash the host or silently clear the selection.
+                root.showActionFeedback(context.getString(R.string.rog_battery_notification_prompt_failed))
+            }
         }
         // Navigating between Home and Apps must not interrupt a confirmed batch.
         fragment.requireActivity().lifecycleScope.launch {
             try {
                 val result = BatterySaverRuntime.selectMany(context, packages, enabled)
                 if (fragment.view !== root) return@launch
+                if (result.skipped == 0 && result.changed + result.unchanged == packages.distinct().size) onSaved()
                 val message = buildList {
                     if (result.changed > 0) {
                         val label = if (enabled) R.plurals.rog_battery_added else R.plurals.rog_battery_removed

@@ -1134,7 +1134,7 @@ class ForegroundDetectionService : Service() {
                 val blockOk = blockResult?.success ?: true
 
                 if (!blockOk) {
-                    val blockErr = blockResult?.stderr?.ifEmpty { blockResult.stdout } ?: ""
+                    val blockErr = blockResult.stderr.ifEmpty { blockResult.stdout }
                     Log.w(TAG, "Previous foreground exception restoration failed")
                     protectionError(blockErr.ifBlank { "Previous foreground exception restoration is pending" })
                     return@whileIn false // Never open a second UID while the old exception remains uncertain.
@@ -1167,7 +1167,7 @@ class ForegroundDetectionService : Service() {
                     .putStringSet(MainActivity.KEY_ACTIVE_PACKAGES, currentActive)
                     .putStringSet(KEY_TEMPORARY_PACKAGES,
                         sharedPreferences.getStringSet(KEY_TEMPORARY_PACKAGES, emptySet()).orEmpty() -
-                            if (shouldBlockPrevious) setOf(previousPackage!!) else emptySet())
+                            if (shouldBlockPrevious) setOf(previousPackage) else emptySet())
                     .apply()
 
                 allowOk && blockOk

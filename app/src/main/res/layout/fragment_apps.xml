@@ -19,136 +19,179 @@
         android:textColor="?attr/colorOnSurfaceVariant" />
 
     <LinearLayout
-        android:id="@+id/apps_sort_controls"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:paddingStart="16dp"
         android:paddingEnd="8dp">
 
         <com.google.android.material.textview.MaterialTextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:labelFor="@id/apps_sort"
-            android:text="@string/sort_by"
-            android:textAppearance="@style/TextAppearance.Hail.BodyMedium" />
-
-        <androidx.appcompat.widget.AppCompatSpinner
-            android:id="@+id/apps_sort"
+            android:id="@+id/apps_privacy_count"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:minHeight="48dp"
-            android:spinnerMode="dropdown" />
+            android:paddingStart="16dp"
+            android:paddingEnd="4dp"
+            android:textAppearance="@style/TextAppearance.Hail.LabelSmall"
+            android:textColor="?attr/colorOnSurfaceVariant" />
 
-        <androidx.appcompat.widget.AppCompatImageButton
-            android:id="@+id/app_risk_info"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:padding="12dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@drawable/ic_outline_info"
-            android:tint="?attr/colorOnSurfaceVariant"
-            android:contentDescription="@string/app_risk_about" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:id="@+id/apps_risk_filter_controls"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp">
-
-        <com.google.android.material.textview.MaterialTextView
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/apps_options"
+            style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:labelFor="@id/apps_risk_filter"
-            android:text="@string/app_filter_risk_label"
-            android:textAppearance="@style/TextAppearance.Hail.BodyMedium" />
-
-        <androidx.appcompat.widget.AppCompatSpinner
-            android:id="@+id/apps_risk_filter"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:minHeight="48dp"
-            android:spinnerMode="dropdown" />
+            android:text="@string/apps_options" />
     </LinearLayout>
 
-    <LinearLayout
-        android:id="@+id/apps_privacy_filter_controls"
+    <com.aistra.hail.views.PanelScrollView
+        android:id="@+id/apps_options_panel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingStart="16dp"
-        android:paddingEnd="8dp">
-
-        <com.google.android.material.textview.MaterialTextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:labelFor="@id/apps_privacy_filter"
-            android:text="@string/app_tracker_filter"
-            android:textAppearance="@style/TextAppearance.Hail.BodyMedium" />
-
-        <androidx.appcompat.widget.AppCompatSpinner
-            android:id="@+id/apps_privacy_filter"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:minHeight="48dp"
-            android:spinnerMode="dropdown" />
-
-        <androidx.appcompat.widget.AppCompatImageButton
-            android:id="@+id/apps_privacy_settings"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:padding="12dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@drawable/ic_outline_settings"
-            android:tint="?attr/colorOnSurfaceVariant"
-            android:contentDescription="@string/app_tracker_controls_settings" />
-    </LinearLayout>
-
-    <com.google.android.material.textview.MaterialTextView
-        android:id="@+id/apps_privacy_count"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:paddingBottom="4dp"
-        android:textAppearance="@style/TextAppearance.Hail.LabelSmall"
-        android:textColor="?attr/colorOnSurfaceVariant" />
-
-    <LinearLayout
-        android:id="@+id/app_risk_help"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:paddingBottom="8dp"
+        android:layout_marginStart="8dp"
+        android:layout_marginEnd="8dp"
+        android:layout_marginBottom="6dp"
+        android:background="@drawable/hail_panel"
         android:visibility="gone">
 
-        <com.google.android.material.textview.MaterialTextView
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/app_risk_about_details"
-            android:textAppearance="@style/TextAppearance.Hail.BodySmall" />
+            android:orientation="vertical">
 
-        <androidx.appcompat.widget.AppCompatButton
-            android:id="@+id/app_risk_source"
-            style="?attr/borderlessButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:textAllCaps="false"
-            android:text="@string/app_risk_view_source"
-            android:textColor="?attr/colorOnSurface" />
-    </LinearLayout>
+            <LinearLayout
+                android:id="@+id/apps_sort_controls"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="16dp"
+                android:paddingEnd="8dp">
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:labelFor="@id/apps_sort"
+                    android:text="@string/sort_by"
+                    android:textAppearance="@style/TextAppearance.Hail.BodyMedium" />
+
+                <androidx.appcompat.widget.AppCompatSpinner
+                    android:id="@+id/apps_sort"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minHeight="48dp"
+                    android:spinnerMode="dropdown" />
+
+                <androidx.appcompat.widget.AppCompatImageButton
+                    android:id="@+id/app_risk_info"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:padding="12dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@drawable/ic_outline_info"
+                    android:tint="?attr/colorOnSurfaceVariant"
+                    android:contentDescription="@string/app_risk_about" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/apps_risk_filter_controls"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp">
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:labelFor="@id/apps_risk_filter"
+                    android:text="@string/app_filter_risk_label"
+                    android:textAppearance="@style/TextAppearance.Hail.BodyMedium" />
+
+                <androidx.appcompat.widget.AppCompatSpinner
+                    android:id="@+id/apps_risk_filter"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minHeight="48dp"
+                    android:spinnerMode="dropdown" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/apps_privacy_filter_controls"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="16dp"
+                android:paddingEnd="8dp">
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:labelFor="@id/apps_privacy_filter"
+                    android:text="@string/app_tracker_filter"
+                    android:textAppearance="@style/TextAppearance.Hail.BodyMedium" />
+
+                <androidx.appcompat.widget.AppCompatSpinner
+                    android:id="@+id/apps_privacy_filter"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minHeight="48dp"
+                    android:spinnerMode="dropdown" />
+
+                <androidx.appcompat.widget.AppCompatImageButton
+                    android:id="@+id/apps_privacy_settings"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:padding="12dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@drawable/ic_outline_settings"
+                    android:tint="?attr/colorOnSurfaceVariant"
+                    android:contentDescription="@string/app_tracker_controls_settings" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/app_risk_help"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="8dp"
+                android:visibility="gone">
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/app_risk_about_details"
+                    android:textAppearance="@style/TextAppearance.Hail.BodySmall" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/app_risk_source"
+                    style="?attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:textAllCaps="false"
+                    android:text="@string/app_risk_view_source"
+                    android:textColor="?attr/colorOnSurface" />
+            </LinearLayout>
+
+        </LinearLayout>
+    </com.aistra.hail.views.PanelScrollView>
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/apps_empty"
+        style="@style/Widget.Material3.Button.TextButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:text="@string/apps_empty_reset"
+        android:visibility="gone" />
 
     <include layout="@layout/action_feedback" />
 

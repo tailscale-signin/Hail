@@ -68,6 +68,15 @@ data class BatchState(
             it.batchId == batch && it.requestId == request && it.packageName == pkg && current == pkg
         } == true
 
+    /** Validate at dispatch as well as preparation. Staging may outlive the foreground request. */
+    internal fun mayDispatch(request: String, pkg: String, home: String?, unlocked: Boolean,
+                             assistantConnected: Boolean): Boolean {
+        val pending = awaiting ?: return false
+        return active && unlocked && (!automatic || assistantConnected) &&
+            home != null && home == launcherPackage && home == pending.launcherPackage &&
+            matches(pending.batchId, request, pkg) && !pending.acceptanceObserved && !pending.confirmationDismissed
+    }
+
     internal fun recordApproval(batch: String, request: String, pkg: String): BatchState =
         if (matches(batch, request, pkg)) copy(awaiting = awaiting!!.copy(approvalReceived = true)) else this
 

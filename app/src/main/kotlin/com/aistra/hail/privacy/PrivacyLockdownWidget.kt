@@ -35,6 +35,8 @@ class PrivacyLockdownWidget : AppWidgetProvider() {
                 .forEach { manager.updateAppWidget(it, views(context, it)) }
         }
         internal fun status(value: PrivacyAutomationSnapshot): Int = when {
+            !PrivacyAutomationPolicy.mayToggleLockdown(Build.VERSION.SDK_INT, value.lockdownRequested) ->
+                R.string.privacy_firewall_requirement
             value.busy -> R.string.privacy_lockdown_surface_busy
             value.pending > 0 -> R.string.privacy_lockdown_surface_partial
             value.lockdownRequested && value.lockdownApplied > 0 -> R.string.privacy_lockdown_surface_active
@@ -42,7 +44,12 @@ class PrivacyLockdownWidget : AppWidgetProvider() {
             else -> R.string.privacy_lockdown_surface_ready
         }
         private fun views(context: Context, id: Int) = RemoteViews(context.packageName, R.layout.widget_privacy_lockdown).apply {
-            setTextViewText(R.id.privacy_lockdown_widget_status, context.getString(status(PrivacyRuntime.state.value)))
+            val value = PrivacyRuntime.state.value
+            setTextViewText(R.id.privacy_lockdown_widget_status, context.getString(status(value)))
+            if (value.busy || !PrivacyAutomationPolicy.mayToggleLockdown(Build.VERSION.SDK_INT, value.lockdownRequested)) {
+                setOnClickPendingIntent(R.id.privacy_lockdown_widget, null)
+                return@apply
+            }
             setOnClickPendingIntent(R.id.privacy_lockdown_widget, PendingIntent.getActivity(context, id,
                 Intent(context, PrivacyLockdownActionActivity::class.java).setData(Uri.parse("hail-widget://privacy-lockdown/$id"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))

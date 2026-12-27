@@ -1,0 +1,33 @@
+<resources>
+    <string name="apps_options">Sort and filter</string>
+    <string name="apps_options_active">Sort and filter (%1$d)</string>
+    <string name="apps_hide_options">Hide options</string>
+    <string name="apps_empty_reset">No matches. Clear search and filters</string>
+    <string name="apps_wait_for_results">The list is updating. Wait for the results and try again.</string>
+    <string name="apps_load_failed">Could not load apps. Pull down to retry.</string>
+    <string name="apps_scan_failed">Could not start a scan. Refresh the app list and try again.</string>
+    <string name="apps_keep_one_state">Keep at least one of Frozen or Unfrozen selected.</string>
+    <string name="home_empty_setup">Choose apps in Apps to start managing them here.</string>
+    <string name="backup_partial_restore">Hail loaded the backup but could not finish all follow-up actions. Review settings and frozen states before retrying.</string>
+    <string name="settings_everything">All</string>
+    <string name="settings_setup">Setup</string>
+    <string name="backup_state_results">Changed %1$d · Unchanged %2$d · Unavailable %3$d · Not installed %4$d · Failed %5$d</string>
+    <string name="backup_shortcut_failure">Could not refresh launcher shortcuts. Use Repair in Shortcuts.</string>
+    <string name="about_upstream">Upstream edition with a different signing certificate</string>
+    <string name="home_freeze_description">Freeze visible apps except whitelisted apps. Long press to freeze all.</string>
+    <string name="island_owner_required">Island or Insular must own this profile on Android 7 or later.</string>
+    <string name="dhizuku_android_requirement">Dhizuku package control requires Android 8 or later.</string>
+    <string name="rog_battery_notification_prompt_failed">Android could not open the notification prompt. Check notification access in App info.</string>
+    <string name="preview_power_export">Export power evidence</string>
+    <string name="preview_power_summary">Save the requested test stage locally. Includes firmware, time, boot, user, Shizuku identity and power state. Excludes app lists and log history.</string>
+    <string name="preview_power_private">Diagnostic redaction is on. Skip the identity check to keep your privacy settings.</string>
+    <string name="preview_power_phase">Select the stage shown on your PC</string>
+    <string name="preview_live_power">Local toolkit access</string>
+    <string name="preview_live_summary">Allow or stop temporary power readings. Only works while this screen is visible.</string>
+    <string name="preview_live_notice">For 15 minutes, an authorized ADB computer can read firmware, time, boot, user, Shizuku identity and power state while Preview Settings is visible and unlocked. No app lists, events or files. Use only on a trusted connection.</string>
+    <string name="preview_live_active">Temporary local access is active. It expires after 15 minutes or if this activity is recreated. You can stop it now.</string>
+    <string name="preview_live_allow">Allow for 15 minutes</string>
+    <string name="preview_live_revoke">Stop access</string>
+    <string name="preview_live_on">Local power readings allowed for 15 minutes</string>
+    <string name="preview_live_off">Local power readings stopped</string>
+</resources>

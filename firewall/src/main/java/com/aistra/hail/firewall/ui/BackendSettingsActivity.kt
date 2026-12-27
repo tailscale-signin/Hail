@@ -200,14 +200,13 @@ class BackendSettingsActivity : BaseActivity() {
                 return@setOnCheckedChangeListener
             }
 
-            if (mode == WorkingMode.ROOT && !RootShellExecutor.hasRootAccess()) {
-                showRootNotFoundDialog()
-                checkWorkingModeRadio(currentMode)
-                return@setOnCheckedChangeListener
-            }
-
             modeChangeJob = lifecycleScope.launch {
                 try {
+                    if (mode == WorkingMode.ROOT && !withContext(Dispatchers.IO) { RootShellExecutor.hasRootAccess() }) {
+                        showRootNotFoundDialog()
+                        return@launch
+                    }
+                    if (WorkingMode.of(this@BackendSettingsActivity) != currentMode) return@launch
                     if (FirewallUtils.changeWorkingMode(this@BackendSettingsActivity, mode)) {
                         commitWorkingMode(mode)
                     } else {

@@ -1,5 +1,12 @@
 package com.aistra.hail.privacy
 
+/** PackageManager can explicitly report removal or simply fail to supply a reading. */
+internal sealed interface InstallationRead {
+    data class Present(val identity: String) : InstallationRead
+    data object Removed : InstallationRead
+    data object Unavailable : InstallationRead
+}
+
 /** Operation state only: no inventory, launch timestamps or usage history. */
 data class LockdownLedger(
     val requested: Boolean = false,
@@ -22,6 +29,22 @@ data class LockdownLedger(
     fun released(packages: Set<String>) = copy(owned = owned - packages, pending = pending - packages)
     val freezeRecovery: Set<String> get() = (targets + owned + pending) - overrides
     val releaseRecovery: Set<String> get() = (owned + pending) - overrides
+    /** An unavailable package lookup is not evidence of replacement. Preserve its recovery receipt. */
+    internal fun reviewInstallations(packages: Set<String>, lookup: (String) -> InstallationRead): InstallationReview {
+        val matching = linkedSetOf<String>()
+        val changed = linkedSetOf<String>()
+        for (pkg in packages) {
+            val expected = identities[pkg] ?: continue
+            when (val current = lookup(pkg)) {
+                InstallationRead.Unavailable -> continue
+                InstallationRead.Removed -> changed += pkg
+                is InstallationRead.Present -> if (current.identity == expected) matching += pkg else changed += pkg
+            }
+        }
+        return InstallationReview(matching, changed)
+    }
+    data class InstallationReview(val matching: Set<String>, val changed: Set<String>)
+
     /** A request queued before a manual change must recheck ownership under the mutation gate. */
     fun permitsFreeze(packages: Set<String>): Boolean =
         requested && packages.isNotEmpty() && freezeRecovery.containsAll(packages)
@@ -61,6 +84,11 @@ object PrivacyAutomationPolicy {
     const val LOCKDOWN_ON_SCREEN_OFF = "privacy_lockdown_on_screen_off"
     const val MIN_DELAY_SECONDS = 1
     const val MAX_DELAY_SECONDS = 300
+    /** New requests depend on the Android 13 firewall. Existing requests must remain releasable. */
+    fun mayToggleLockdown(sdk: Int, requested: Boolean) = sdk >= 33 || requested
+    fun parseDelay(text: String): Int? = text.takeIf { it.length in 1..3 && it.all(Char::isDigit) }
+        ?.toIntOrNull()?.takeIf { it in MIN_DELAY_SECONDS..MAX_DELAY_SECONDS }
+
     fun boundedDelay(seconds: Int) = seconds.coerceIn(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS)
     fun validatedDelay(value: Any?): Int {
         require(value is Number && value.toDouble().isFinite() && value.toDouble() == value.toInt().toDouble())

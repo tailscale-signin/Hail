@@ -42,6 +42,16 @@ class HailCommandService @Keep constructor() : IHailCommandService.Stub() {
         val death = IBinder.DeathRecipient { cancelled.set(true) }
     }
 
+    private fun detach(request: Running) {
+        try {
+            request.callback.asBinder().unlinkToDeath(request.death, 0)
+        } catch (_: java.util.NoSuchElementException) {
+            // The recipient is already detached, or admission failed before linking.
+        } catch (_: android.os.RemoteException) {
+            // The caller has gone away.
+        }
+    }
+
     override fun execute(requestId: String, argv: Array<out String>, deadlineElapsedRealtime: Long,
                          callback: IHailCommandCallback) {
         val request = Running(requestId, callback)
@@ -50,7 +60,7 @@ class HailCommandService @Keep constructor() : IHailCommandService.Stub() {
             check(!closed.get()) { "Command service is closed" }
             require(requestId.length in 1..64) { "Invalid command ID" }
             CommandLimits.validate(argv.toList())
-            processGroup.getOrThrow()
+            check(processGroup.getOrThrow() == Os.getpid()) { "Command process changed" }
             callback.asBinder().linkToDeath(request.death, 0)
             check(running.compareAndSet(null, request)) { "A command is already running" }
             executor.execute {
@@ -72,13 +82,17 @@ class HailCommandService @Keep constructor() : IHailCommandService.Stub() {
                     // A cancelled or dead caller cannot receive a result; never retry its command.
                 } finally {
                     running.compareAndSet(request, null)
-                    runCatching { callback.asBinder().unlinkToDeath(request.death, 0) }
+                    detach(request)
                 }
             }
         } catch (error: Exception) {
             running.compareAndSet(request, null)
-            runCatching { callback.asBinder().unlinkToDeath(request.death, 0) }
-            runCatching { callback.onComplete(requestId, 1, error.message ?: error.javaClass.simpleName, false, false) }
+            detach(request)
+            try {
+                callback.onComplete(requestId, 1, error.message ?: error.javaClass.simpleName, false, false)
+            } catch (_: Exception) {
+                // The original caller is unavailable. Never replay the request.
+            }
         }
     }
 

@@ -233,11 +233,11 @@ object ForegroundTaskWatcher {
         when (mode) {
             WorkingMode.SHIZUKU -> shizukuGeneration?.let(shizukuRegistrations::stop)
             WorkingMode.LADB -> {
-                runCatching { socket?.close() }
+                try { socket?.close() } catch (_: Exception) { Log.w(TAG, "Watch cleanup failed") }
                 socket = null
                 reader = null
             }
-            WorkingMode.ROOT -> runCatching { rootOwner?.let(RootForegroundWatchSession::stop) }
+            WorkingMode.ROOT -> try { rootOwner?.let(RootForegroundWatchSession::stop) } catch (_: Exception) { Log.w(TAG, "Watch cleanup failed") }
             null -> Unit
         }
         shizukuListener = null
@@ -318,7 +318,7 @@ object ForegroundTaskWatcher {
         val job = currentCoroutineContext()
         return synchronized(lifecycleLock) {
             if (!job.isActive || !isCurrent(owner, expectedGeneration)) {
-                runCatching { opened.close() }
+                try { opened.close() } catch (_: Exception) { Log.w(TAG, "Watch cleanup failed") }
                 job.ensureActive()
                 false
             } else {
@@ -336,7 +336,7 @@ object ForegroundTaskWatcher {
                                 markSubscriptionFailed(expectedGeneration)
                             }
                         }
-                        runCatching { opened.close() }
+                        try { opened.close() } catch (_: Exception) { Log.w(TAG, "Watch cleanup failed") }
                         if (notify) onTask("")
                     }
                 }.apply {

@@ -47,7 +47,16 @@ class WavyBorderView(context: Context, attrs: AttributeSet?) : View(context, att
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        if (isVisible) animator.start() else animator.cancel()
+        if (isVisible && UiMotion.enabled(context)) {
+            if (!animator.isStarted) animator.start()
+        } else {
+            animator.cancel()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        animator.cancel()
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {

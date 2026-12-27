@@ -359,7 +359,7 @@ class LadbManager private constructor(private val context: Context) {
             try {
                 c.connect(60_000)
             } catch (e: Exception) {
-                runCatching { c.close() }
+                runCatching { c.close() }.onFailure { if (it !== e) e.addSuppressed(it) }
                 throw e
             }
             connectionRef.set(c)
@@ -454,7 +454,9 @@ class LadbManager private constructor(private val context: Context) {
         connectionMutex.withLock {
             if (connectionRef.compareAndSet(conn, null)) {
                 _state.set(State.DISCONNECTED)
-                runCatching { conn.close() }
+                runCatching { conn.close() }.onFailure {
+                    android.util.Log.w("HailFirewall", "Could not close the local ADB connection")
+                }
             }
         }
     }

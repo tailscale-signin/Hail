@@ -22,8 +22,11 @@ import kotlinx.coroutines.flow.asStateFlow
 /** One launcher-owned widget holds the whole collection; it never requests one pin per app. */
 class AllAppsWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        if (ids.isNotEmpty()) context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(EVER_PINNED, true).apply()
+        if (ids.isNotEmpty()) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(EVER_PINNED, true).apply()
+            clearMissingMessage()
+        }
         update(context, manager, ids)
     }
 
@@ -73,8 +76,16 @@ class AllAppsWidget : AppWidgetProvider() {
             .getAppWidgetIds(ComponentName(context, AllAppsWidget::class.java))
 
         fun updateSettingsState(context: Context) {
-            if (widgetIds(context).isEmpty() && context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .getBoolean(EVER_PINNED, false)) message.value = R.string.all_apps_widget_missing
+            if (widgetIds(context).isNotEmpty()) {
+                clearMissingMessage()
+            } else if (context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(EVER_PINNED, false)) {
+                message.value = R.string.all_apps_widget_missing
+            }
+        }
+
+        private fun clearMissingMessage() {
+            // Re-adding manually clears a stale warning, but only a launcher callback confirms a pin.
+            message.compareAndSet(R.string.all_apps_widget_missing, R.string.all_apps_widget_summary)
         }
 
         /** Only the launcher's callback reports success; a request's true result is not a pin receipt. */
@@ -132,6 +143,9 @@ class AllAppsWidget : AppWidgetProvider() {
                 .putExtra(HailData.KEY_TAG, null as String?)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
+        // Keep lazy RemoteViewsService for large libraries. The alternative eagerly
+        // parcels every icon together, exceeding Binder limits on large app lists.
+        @Suppress("DEPRECATION")
         internal fun views(context: Context, widgetId: Int): RemoteViews =
             RemoteViews(context.packageName, R.layout.widget_all_apps).apply {
                 setRemoteAdapter(R.id.all_apps_grid, Intent(context, AllAppsWidgetService::class.java)

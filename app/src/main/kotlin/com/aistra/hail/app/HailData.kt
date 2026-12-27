@@ -1,22 +1,25 @@
 package com.aistra.hail.app
 
+import android.content.SharedPreferences
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import com.aistra.hail.BuildConfig
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
 import com.aistra.hail.utils.HFiles
+import com.aistra.hail.widget.HomeSurfaceRefresh
+import com.aistra.hail.work.HWork
 import org.json.JSONArray
 import org.json.JSONObject
 
 object HailData {
     const val URL_WHY_FREE_SOFTWARE = "https://www.gnu.org/philosophy/free-software-even-more-important.html"
-    const val URL_GITHUB = "https://github.com/aistra0528/Hail"
+    const val URL_GITHUB = "https://github.com/tailscale-signin/Hail"
     const val URL_README = "$URL_GITHUB#readme"
     const val URL_RELEASES = "$URL_GITHUB/releases"
     const val URL_TELEGRAM = "https://t.me/+yvRXYTounDIxODFl"
     const val URL_QQ = "http://qm.qq.com/cgi-bin/qm/qr?k=I2g_Ymanc6bQMo4cVKTG0knARE0twtSG"
-    const val URL_FDROID = "https://f-droid.org/packages/${BuildConfig.APPLICATION_ID}"
+    const val URL_FDROID = "https://f-droid.org/packages/com.aistra.hail"
     const val URL_ALIPAY = "https://qr.alipay.com/tsx02922ajwj6xekqyd1rbf"
     const val URL_ALIPAY_API = "alipays://platformapi/startapp?saId=10000007&qrcode=$URL_ALIPAY"
     const val URL_KOFI = "https://ko-fi.com/aistra0528"
@@ -140,7 +143,15 @@ object HailData {
         ACTION_LOCK_FREEZE
     )
 
-    private val sp = PreferenceManager.getDefaultSharedPreferences(app)
+    private val automationChanges = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        when (key) {
+            AUTO_FREEZE_AFTER_LOCK -> if (!prefs.getBoolean(key, false)) HWork.cancelScreenOffAutoFreeze(disabled = true)
+            SKIP_NOTIFYING_APP, WORKING_MODE -> app.setAutoFreezeService()
+        }
+    }
+    private val sp = PreferenceManager.getDefaultSharedPreferences(app).also {
+        it.registerOnSharedPreferenceChangeListener(automationChanges)
+    }
     val sortBy get() = sp.getString(SORT_BY, SORT_NAME)
     val filterUserApps get() = sp.getBoolean(FILTER_USER_APPS, true)
     val filterSystemApps get() = sp.getBoolean(FILTER_SYSTEM_APPS, false)
@@ -177,24 +188,49 @@ object HailData {
     private const val STORED_APPS = "managed_apps_json"
     private const val STORED_TAGS = "managed_tags_json"
 
+    @Volatile private lateinit var savedSelection: ManagedSelection
+    internal val selection: ManagedSelection
+        get() {
+            checkedList // The lazy initializer publishes the initial snapshot.
+            return savedSelection
+        }
+
     val checkedList: MutableList<AppInfo> by lazy {
         mutableListOf<AppInfo>().apply {
-            runCatching {
-                val json = JSONArray(sp.getString(STORED_APPS, null) ?: HFiles.read(appsPath))
-                for (i in 0 until json.length()) {
-                    add(with(json.getJSONObject(i)) {
-                        AppInfo(
-                            packageName = getString(KEY_PACKAGE),
-                            pinned = optBoolean(KEY_PINNED),
-                            whitelisted = optBoolean(KEY_WHITELISTED),
-                            tagIdList = optJSONArray(KEY_TAGS)?.let {
-                                MutableList(it.length()) { index -> it.getInt(index) }
-                            } ?: mutableListOf(optInt(KEY_TAG))
-                        )
-                    })
+            val source = sp.getString(STORED_APPS, null) ?: HFiles.read(appsPath)
+            if (!source.isNullOrBlank()) {
+                try {
+                    val json = JSONArray(source)
+                    for (i in 0 until json.length()) {
+                        // A corrupt item must not silently drop later entries or their exemptions.
+                        try {
+                            val entry = json.getJSONObject(i)
+                            val pkg = entry.get(KEY_PACKAGE) as? String ?: continue
+                            if (pkg.isBlank()) continue
+                            add(AppInfo(
+                                packageName = pkg,
+                                pinned = entry.optBoolean(KEY_PINNED),
+                                whitelisted = entry.optBoolean(KEY_WHITELISTED),
+                                tagIdList = entry.optJSONArray(KEY_TAGS)?.let {
+                                    MutableList(it.length()) { index -> it.getInt(index) }
+                                } ?: mutableListOf(entry.optInt(KEY_TAG))
+                            ))
+                        } catch (invalid: org.json.JSONException) {
+                            com.aistra.hail.utils.HLog.e(invalid)
+                        }
+                    }
+                } catch (invalid: org.json.JSONException) {
+                    com.aistra.hail.utils.HLog.e(invalid)
                 }
             }
-        }
+        }.also { savedSelection = ManagedSelection(it) }
+    }
+
+    private fun publishSelection() {
+        val previous = savedSelection
+        val next = ManagedSelection(checkedList)
+        savedSelection = next
+        if (previous.packages != next.packages) HomeSurfaceRefresh.schedule(app)
     }
 
     fun isChecked(packageName: String): Boolean = checkedList.any { it.packageName == packageName }
@@ -212,6 +248,7 @@ object HailData {
 
     fun saveApps() {
         sp.edit { putString(STORED_APPS, BackupContent.encodeApps(checkedList).toString()) }
+        publishSelection()
         app.setAutoFreezeService()
     }
 
@@ -233,6 +270,7 @@ object HailData {
             putString(STORED_TAGS, BackupContent.encodeTags(tags).toString())
             putString(STORED_APPS, BackupContent.encodeApps(checkedList).toString())
         }
+        publishSelection()
         app.setAutoFreezeService()
     }
 
@@ -264,6 +302,7 @@ object HailData {
         liveApps.addAll(content.apps)
         liveTags.clear()
         liveTags.addAll(content.tags)
+        publishSelection()
         com.aistra.hail.privacy.PrivacyRuntime.onSettingsRestored(app)
     }
 

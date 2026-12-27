@@ -18,9 +18,11 @@ internal object RogDevice {
         val manager = context.packageManager
         val state = if (isAsus) PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
             else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        runCatching {
+        try {
             if (manager.getComponentEnabledSetting(component) != state)
                 manager.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
+        } catch (failure: RuntimeException) {
+            com.aistra.hail.utils.HLog.e(failure)
         }
     }
 }

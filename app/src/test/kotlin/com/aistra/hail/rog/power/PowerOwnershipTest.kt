@@ -15,6 +15,16 @@ class PowerOwnershipTest {
         assertEquals(ReleaseDecision.WRONG_DEVICE, PowerOwnership.release(lease, "60.0", "firmware", 0))
     }
 
+    @Test fun retargetDoesNotReapplyOverAnExternalDisplayChoice() {
+        fun preserve(observed: String?) =
+            PowerOwnership.preserveOnRetarget(PowerOwnership.release(lease, observed, "firmware", 2000))
+        assertTrue(preserve("90.0"))
+        assertTrue(preserve(lease.original))
+        assertFalse(preserve(lease.requested))
+        assertFalse(preserve(null))
+        assertFalse(PowerOwnership.preserveOnRetarget(ReleaseDecision.WRONG_DEVICE))
+    }
+
     @Test fun foregroundAndExemptionControlDevicePolicy() {
         assertTrue(PowerOwnership.foregroundTarget(false, true, false, true))
         assertFalse(PowerOwnership.foregroundTarget(false, true, false, false))

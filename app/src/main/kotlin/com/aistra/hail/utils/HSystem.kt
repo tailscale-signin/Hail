@@ -27,14 +27,19 @@ object HSystem {
 
     @Suppress("SameParameterValue")
     private fun checkOp(context: Context, op: String): Boolean {
-        val opsManager = context.getSystemService<AppOpsManager>()!!
-        val result = if (HTarget.Q) {
-            opsManager.unsafeCheckOp(op, android.os.Process.myUid(), context.packageName)
-        } else {
-            @Suppress("DEPRECATION")
-            opsManager.checkOp(op, android.os.Process.myUid(), context.packageName)
+        val opsManager = context.getSystemService<AppOpsManager>() ?: return false
+        return try {
+            // On API 36+ the checked form also evaluates foreground restrictions.
+            val result = if (android.os.Build.VERSION.SDK_INT in 29..35) {
+                @Suppress("DEPRECATION")
+                opsManager.unsafeCheckOpNoThrow(op, android.os.Process.myUid(), context.packageName)
+            } else {
+                opsManager.checkOpNoThrow(op, android.os.Process.myUid(), context.packageName)
+            }
+            result == AppOpsManager.MODE_ALLOWED
+        } catch (_: SecurityException) {
+            false
         }
-        return result == AppOpsManager.MODE_ALLOWED
     }
 
     fun checkOpUsageStats(context: Context): Boolean =

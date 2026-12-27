@@ -9,7 +9,7 @@ class UnsuspendedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == ACTION_PACKAGE_UNSUSPENDED_MANUALLY) runCatching {
             app.setAutoFreezeService()
-        }
+        }.onFailure(com.aistra.hail.utils.HLog::e)
     }
 
     companion object {

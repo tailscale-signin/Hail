@@ -165,12 +165,17 @@ object PrivacyRuntime {
         if (requested) requestReleaseLockdown(context) else requestActivateLockdown(context)
     }
     suspend fun toggleLockdown(context: Context) {
-        initialize(context)
+        val app = context.applicationContext
+        initialize(app)
         val version = commandVersion.incrementAndGet()
-        perform(context, requestVersion = version) {
-            val enabled = withContext(Dispatchers.IO) { !PrivacyLockdownStore.read(context).requested }
-            if (enabled) PrivacyLockdownController.activate(context) else PrivacyLockdownController.release(context)
-        }
+        // A tile or widget Activity can be recreated while Android is changing an app.
+        // Only its waiter should be cancelled. Finish the operation under the application lock.
+        scope.launch {
+            perform(app, requestVersion = version) {
+                val enabled = withContext(Dispatchers.IO) { !PrivacyLockdownStore.read(app).requested }
+                if (enabled) PrivacyLockdownController.activate(app) else PrivacyLockdownController.release(app)
+            }
+        }.join()
     }
     /** Application-owned completion; a screen may stop waiting without cancelling protection work. */
     fun requestLockdownChange(context: Context, enabled: Boolean): Job {
@@ -279,10 +284,10 @@ object PrivacyRuntime {
         refreshSurfaces(context)
     }
     private fun refreshSurfaces(context: Context, requestTile: Boolean = true) {
-        runCatching { PrivacyLockdownWidget.refresh(context) }
+        runCatching { PrivacyLockdownWidget.refresh(context) }.onFailure(com.aistra.hail.utils.HLog::e)
         if (requestTile && Build.VERSION.SDK_INT >= 24) runCatching {
             android.service.quicksettings.TileService.requestListeningState(context,
                 android.content.ComponentName(context, PrivacyLockdownTileService::class.java))
-        }
+        }.onFailure(com.aistra.hail.utils.HLog::e)
     }
 }

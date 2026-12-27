@@ -93,7 +93,7 @@ object FirewallControlTrace {
         val result = JSONArray()
         for (index in maxOf(0, saved.length() - LIMIT) until saved.length()) {
             val item = saved.optJSONObject(index) ?: continue
-            runCatching {
+            try {
                 val event = Event(item.getLong("requestId").also { require(it > 0) },
                     Source.valueOf(item.getString("source")), Action.valueOf(item.getString("action")),
                     Phase.valueOf(item.getString("phase")), item.getInt("boot").also { require(it >= -1) },
@@ -112,6 +112,9 @@ object FirewallControlTrace {
                     readDetails(item.optJSONArray("targetDetails")),
                     item.optInt("targetDetailsTotal", 0).coerceAtLeast(0))
                 result.put(json(event, includeTargetIdentifiers))
+            } catch (_: Exception) {
+                // A damaged record must not obscure the remaining history.
+                continue
             }
         }
         return result

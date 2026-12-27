@@ -86,18 +86,31 @@ internal object UnifiedPowerEngine {
 
     /** Restore in reverse order. An external change relinquishes ownership without overwriting it. */
     private suspend fun release(context: Context, journal: PowerOwnershipJournal, messages: MutableList<String>,
-                                keys: Set<String>? = null) {
+                                keys: Set<String>? = null, retargetGeneration: Long? = null) {
         val session = ShizukuConnection.state.value
         for (lease in journal.read().asReversed().filter {
             it.key !in AsusModeController.keys && (keys == null || it.key in keys)
         }) {
+            if (!RogPowerControls.available || session != ShizukuConnection.state.value) {
+                messages += "${lease.key}: restoration pending until Shizuku reconnects"
+                continue
+            }
             val observed = try { read(context, lease.key) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
-            when (PowerOwnership.release(lease, observed, Build.FINGERPRINT, session.uid ?: -1)) {
+            if (session != ShizukuConnection.state.value) {
+                messages += "${lease.key}: restoration pending after Shizuku session changed"
+                continue
+            }
+            val decision = PowerOwnership.release(lease, observed, Build.FINGERPRINT, session.uid ?: -1)
+            if (retargetGeneration != null && PowerOwnership.preserveOnRetarget(decision)) {
+                suppressed[lease.key] = retargetGeneration
+            }
+            when (decision) {
                 ReleaseDecision.RESTORE -> try {
                     write(context, lease.key, lease.original)
                     check(read(context, lease.key) == lease.original) { "Restoration readback failed" }
+                    check(ShizukuConnection.state.value == session) { "Shizuku session changed" }
                     journal.save(journal.read().filterNot { it.key == lease.key })
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { messages += "${lease.key}: restoration pending (${error.message})" }
@@ -130,7 +143,7 @@ internal object UnifiedPowerEngine {
         }
         if (!active || !acquire || !stillActive()) return@withLock stop()
         if (!RogPowerControls.available) return@withLock Result(listOf("Shizuku unavailable"), journal.read().size)
-        if (AsusModeController.yieldToXMode()) {
+        if (AsusModeController.observeSelectors()?.xModeSelected == true) {
             messages += "ASUS X Mode takes priority"
             return@withLock stop(xOverride = true)
         }
@@ -150,6 +163,7 @@ internal object UnifiedPowerEngine {
                 if (suppressed[key] == generation) { messages += "$key: external change preserved"; return }
                 val existing = journal.read().firstOrNull { it.key == key }
                 val before = read(context, key)
+                check(ShizukuConnection.state.value == session) { "Shizuku session changed" }
                 if (existing != null) {
                     check(existing.fingerprint == Build.FINGERPRINT && existing.uid == uid) { "Recovery identity changed" }
                     if (before != target) {
@@ -203,7 +217,7 @@ internal object UnifiedPowerEngine {
         val changed = journal.read().filter {
             it.key !in AsusModeController.keys && desired[it.key] != it.requested
         }.map { it.key }.toSet()
-        if (changed.isNotEmpty()) release(context, journal, messages, changed)
+        if (changed.isNotEmpty()) release(context, journal, messages, changed, generation)
         val pendingDisplay = journal.read().any { it.key in changed }
         if (!pendingDisplay) for ((key, target) in desired) {
             if (key == "android_saver") continue
@@ -219,6 +233,23 @@ internal object UnifiedPowerEngine {
             messages += "Reported display mode: ${actual?.let { "$it Hz" } ?: "unknown"}"
             if (requested != null && actual != null && actual > requested + 0.5f) {
                 messages += "Display is above the requested limit; Android or ASUS may override it"
+            }
+        }
+        // Display commands can outlast a foreground switch or a manual ASUS override.
+        // Never publish a stale selector confirmation after those commands complete.
+        if (native.ultraConfirmed) {
+            val current = AsusModeController.observeSelectors()
+            val activeNow = stillActive()
+            val sameSession = ShizukuConnection.state.value == session
+            if (!AsusSelectorPolicy.confirmedNow(activeNow, true, sameSession, current?.mode)) {
+                messages.removeAll(native.messages.toSet())
+                if (current?.xModeSelected == true) {
+                    messages += "ASUS X Mode takes priority"
+                    return@withLock stop(xOverride = true)
+                }
+                if (!activeNow || !sameSession) return@withLock stop()
+                messages += "ASUS selectors changed or became unavailable during display verification"
+                return@withLock Result(messages, journal.read().size)
             }
         }
         Result(messages, journal.read().size, ultraConfirmed = native.ultraConfirmed)

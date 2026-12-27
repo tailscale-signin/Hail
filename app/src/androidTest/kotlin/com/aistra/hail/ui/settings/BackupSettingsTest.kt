@@ -10,7 +10,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
-import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
@@ -40,16 +39,13 @@ class BackupSettingsTest {
         // Backup below the viewport; exercise the user's scroll path before clicking.
         repeat(8) {
             device.wait(Until.findObject(selector), 1_000)?.takeIf { !it.visibleBounds.isEmpty }?.let { return it }
-            val list = requireNotNull(device.wait(Until.findObject(By.pkg(ctx.packageName).scrollable(true)), 2_000)) {
+            check(device.scrollSettingsDown(ctx.packageName, 2_000)) {
                 "Settings list unavailable while locating: $label"
             }
-            if (!list.scroll(Direction.DOWN, 0.65f)) {
-                return requireNotNull(device.wait(Until.findObject(selector), 1_000)) {
-                    "Settings list ended before control: $label"
-                }
-            }
         }
-        error("Settings control was not reachable by scrolling: $label")
+        return requireNotNull(device.wait(Until.findObject(selector), 1_000)) {
+            "Settings control was not reachable by scrolling: $label"
+        }
     }
     private fun install(data: BackupContent) = HailData.restoreBackup(data,
         BackupContent.encodeApps(data.apps).toString(), BackupContent.encodeTags(data.tags).toString())

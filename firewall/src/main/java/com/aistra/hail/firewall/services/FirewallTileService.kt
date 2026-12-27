@@ -42,7 +42,9 @@ class FirewallTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         updateTile()
-        runCatching { sharedPreferences.registerOnSharedPreferenceChangeListener(prefsListener) }
+        runCatching { sharedPreferences.registerOnSharedPreferenceChangeListener(prefsListener) }.onFailure {
+            android.util.Log.w("HailFirewall", "Could not observe tile preferences")
+        }
         updates?.cancel()
         updates = scope.launch { FirewallOperations.state.collect { updateTile() } }
     }
@@ -53,7 +55,13 @@ class FirewallTileService : TileService() {
         updates = null
         rendering?.cancel()
         rendering = null
-        runCatching { sharedPreferences.unregisterOnSharedPreferenceChangeListener(prefsListener) }
+        stopObservingPreferences()
+    }
+
+    private fun stopObservingPreferences() {
+        runCatching { sharedPreferences.unregisterOnSharedPreferenceChangeListener(prefsListener) }.onFailure {
+            android.util.Log.w("HailFirewall", "Could not stop observing tile preferences")
+        }
     }
 
     override fun onClick() {
@@ -65,7 +73,7 @@ class FirewallTileService : TileService() {
 
     override fun onDestroy() {
         super.onDestroy()
-        runCatching { sharedPreferences.unregisterOnSharedPreferenceChangeListener(prefsListener) }
+        stopObservingPreferences()
         job.cancel()
     }
 

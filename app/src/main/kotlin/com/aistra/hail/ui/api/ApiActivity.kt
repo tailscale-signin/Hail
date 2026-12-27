@@ -173,7 +173,7 @@ open class ApiActivity : FragmentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun RedirectBottomSheet(pkg: String) = ModalBottomSheet(
-        onDismissRequest = ::finish, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        onDismissRequest = ::finish, sheetState = com.aistra.hail.ui.rememberActionSheetState()
     ) {
         Column {
             Text(

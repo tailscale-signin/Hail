@@ -66,7 +66,13 @@ object TimedFirewallPauses {
     fun requestRecovery(context: Context) {
         if (runCatching { records(prefs(context)).isEmpty() }.getOrDefault(true)) return
         val app = context.applicationContext
-        scope.launch { runCatching { FirewallOperations.resumeTimedPauses(app).await() } }
+        scope.launch { resumeSavedPauses(app) }
+    }
+
+    private suspend fun resumeSavedPauses(app: Context) {
+        try { FirewallOperations.resumeTimedPauses(app).await() }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { android.util.Log.w("HailTimedPause", "Pause recovery deferred to scheduled work") }
     }
 
     /** Call before accepting a newer explicit app setting. This only cancels old restoration intent. */
@@ -197,7 +203,7 @@ object TimedFirewallPauses {
             timers[record.key] = scope.launch {
                 delay(delayMs)
                 synchronized(timers) { timers.remove(record.key) }
-                runCatching { FirewallOperations.resumeTimedPauses(app).await() }
+                resumeSavedPauses(app)
             }
         }
     }

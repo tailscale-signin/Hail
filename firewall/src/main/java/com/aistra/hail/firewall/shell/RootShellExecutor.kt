@@ -4,6 +4,7 @@ import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.OutputStreamWriter
 import java.util.UUID
+import java.util.concurrent.FutureTask
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -21,17 +22,44 @@ class RootShellExecutor : ShellExecutor {
         @Volatile
         private var session: Session? = null
 
-        fun hasRootAccess(): Boolean {
+        fun hasRootAccess(): Boolean = try {
+            probeIdentity(ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start(), 10_000L)
+        } catch (_: Exception) {
+            false
+        }
+
+        // Process.waitFor(timeout) requires API 26. Bound the complete exchange, including
+        // waiting for EOF, even when a permission prompt leaves the pipe open indefinitely.
+        internal fun probeIdentity(process: Process, timeoutMs: Long): Boolean {
+            val task = FutureTask<Boolean> {
+                val bytes = ByteArray(4097)
+                var count = 0
+                val input = process.inputStream
+                while (count < bytes.size) {
+                    val read = input.read(bytes, count, bytes.size - count)
+                    if (read < 0) break
+                    count += read
+                }
+                if (count == bytes.size) return@FutureTask false
+                val identity = String(bytes, 0, count, Charsets.UTF_8).trim()
+                process.waitFor() == 0 && identity.lineSequence().count() == 1 &&
+                    Regex("""uid=0(?:\([^()\s]+\))?(?:[ \t]+.*)?""").matches(identity) &&
+                    !Regex("""[ \t]uid=""").containsMatchIn(identity)
+            }
             return try {
-                val process = ProcessBuilder("su", "-c", "id")
-                    .redirectErrorStream(true)
-                    .start()
-                process.inputStream.bufferedReader().use { it.readText() }
-                val exitCode = process.waitFor()
-                process.destroy()
-                exitCode == 0
+                process.outputStream.close()
+                Thread(task, "Hail-root-identity").apply { isDaemon = true; start() }
+                task.get(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
             } catch (_: Exception) {
                 false
+            } finally {
+                task.cancel(true)
+                try { process.destroy() } catch (_: Exception) { /* Already released. */ }
+                try { process.inputStream.close() } catch (_: Exception) { /* Already released. */ }
+                try { process.errorStream.close() } catch (_: Exception) { /* Already released. */ }
             }
         }
 

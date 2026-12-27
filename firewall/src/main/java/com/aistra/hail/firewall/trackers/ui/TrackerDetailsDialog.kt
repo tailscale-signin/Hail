@@ -77,7 +77,7 @@ object TrackerDetailsDialog {
         }
         column.addView(trackerButton(context, context.getString(R.string.hail_tracker_open_settings)) {
             if (onOpenSettings != null) onOpenSettings()
-            else if (userId == android.os.Process.myUid() / 100000) runCatching {
+            else if (userId == android.os.Process.myUid() / 100000) launchExternal(context) {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                     .setData(Uri.fromParts("package", packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
@@ -162,6 +162,14 @@ object TrackerDetailsDialog {
         requestScan(refresh = false)
     }
 
+    private fun launchExternal(context: Context, launch: () -> Unit) {
+        try { launch() }
+        catch (_: RuntimeException) {
+            android.widget.Toast.makeText(context, com.aistra.hail.firewall.R.string.hail_fw_cannot_start,
+                android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun showSdk(context: Context, tracker: Tracker, evidence: List<String>, owner: LifecycleOwner?) {
         val column = trackerColumn(context)
         val purposes = categoriesOf(tracker).joinToString(", ") { TrackerPresentation.categoryLabel(context, it) }
@@ -173,7 +181,7 @@ object TrackerDetailsDialog {
         val website = Uri.parse(tracker.website)
         if (website.scheme in setOf("https", "http")) {
             column.addView(trackerButton(context, context.getString(R.string.hail_tracker_sdk_website)) {
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, website).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                launchExternal(context) { context.startActivity(Intent(Intent.ACTION_VIEW, website).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             })
         }
         FirewallDialogBuilder(context, owner).setTitle(tracker.name)

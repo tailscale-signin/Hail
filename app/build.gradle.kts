@@ -5,21 +5,29 @@ plugins {
 
 android {
     val signingProps = file("../signing.properties")
+    val localPreview = providers.gradleProperty("localPreview").map(String::toBoolean).getOrElse(false)
+    val modern = localPreview || providers.gradleProperty("modernLibraries").orNull.toBoolean()
+    sourceSets.getByName("main").kotlin.directories.add(if (modern) "src/modern/kotlin" else "src/legacy/kotlin")
     val officialRelease = providers.gradleProperty("officialRelease").map(String::toBoolean).getOrElse(false)
-    val commitHash = providers.exec {
+    // A local source archive has no Git metadata. Keep its diagnostics distinct from a release.
+    val hasGit = rootProject.file(".git").exists()
+    val commitHash = if (!hasGit) "local" else providers.exec {
         workingDir = rootDir
         commandLine = "git rev-parse --short HEAD".split(" ")
     }.standardOutput.asText.get().trim()
-    val fullCommitHash = providers.exec {
+    val fullCommitHash = if (!hasGit) "local-source" else providers.exec {
         workingDir = rootDir
         commandLine = listOf("git", "rev-parse", "HEAD")
     }.standardOutput.asText.get().trim()
-    val commitSubject = providers.exec {
+    val commitSubject = if (!hasGit) "" else providers.exec {
         workingDir = rootDir
         commandLine = "git log -1 --pretty=%s".split(" ")
     }.standardOutput.asText.get().trim()
 
     namespace = "com.aistra.hail"
+    if (modern) {
+        buildToolsVersion = "37.0.0"
+    }
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
@@ -27,17 +35,25 @@ android {
     defaultConfig {
         applicationId = "com.aistra.hail"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        minSdk = 23
+        minSdk = if (modern) 24 else 23
         targetSdk = 37
-        versionCode = 73
-        versionName = "1.13.36"
+        versionCode = 74
+        versionName = "1.13.37"
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$fullCommitHash\"")
     }
 
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-g$commitHash"
+            versionNameSuffix = if (hasGit) "-g$commitHash" else "-local"
+            // Opt-in non-debuggable build for local use, isolated from the installed release.
+            if (localPreview) {
+                versionNameSuffix = "-preview-$commitHash-r3"
+                isDebuggable = false
+                isMinifyEnabled = true
+                isShrinkResources = true
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            }
         }
         release {
             isMinifyEnabled = true
@@ -92,6 +108,8 @@ java {
 kotlin {
     jvmToolchain(21)
 }
+
+apply(from = rootProject.file("gradle/preview-constraints.gradle.kts"))
 
 dependencies {
     implementation(project(":firewall"))

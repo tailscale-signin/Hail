@@ -9,15 +9,18 @@ plugins { id("com.android.library") }
 
 android {
     namespace = "com.aistra.hail.firewall"
+    if (providers.gradleProperty("localPreview").orNull.toBoolean() ||
+        providers.gradleProperty("modernLibraries").orNull.toBoolean()) {
+        buildToolsVersion = "37.0.0"
+    }
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
-        // Hail still installs on API 23. Entry points are disabled below API 30.
-        minSdk = 23
+        // Normal builds support API 23. Firewall entry points are disabled below API 30.
+        minSdk = if (providers.gradleProperty("localPreview").orNull.toBoolean() ||
+            providers.gradleProperty("modernLibraries").orNull.toBoolean()) 24 else 23
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
         buildConfigField("String", "APPLICATION_ID", "\"com.aistra.hail\"")
-        buildConfigField("String", "VERSION_NAME", "\"1.13.29\"")
-        buildConfigField("int", "VERSION_CODE", "66")
     }
     buildTypes {
         debug { buildConfigField("String", "APPLICATION_ID", "\"com.aistra.hail.debug\"") }
@@ -27,6 +30,8 @@ android {
 }
 java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 kotlin { jvmToolchain(21) }
+
+apply(from = rootProject.file("gradle/preview-constraints.gradle.kts"))
 
 dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
@@ -87,7 +92,10 @@ abstract class CompileDaemonDexTask : DefaultTask() {
     @TaskAction
     fun compile() {
         val sdk = sdkDirectory.get().asFile
-        val d8 = File(sdk, "build-tools/${buildToolsVersion.get()}/d8")
+        val d8 = File(sdk, "build-tools/${buildToolsVersion.get()}/lib/d8.jar")
+        val bin = File(System.getProperty("java.home"), "bin")
+        val javac = File(bin, if (File.separatorChar == '\\') "javac.exe" else "javac")
+        require(javac.isFile) { "Use a full JDK to build Hail. Missing $javac" }
         val androidJar = File(sdk, "platforms/android-${compileSdkVersion.get()}/android.jar")
         require(d8.exists()) { "d8 not found at $d8 (install the matching build-tools)" }
         require(androidJar.exists()) { "android.jar not found at $androidJar" }
@@ -98,7 +106,7 @@ abstract class CompileDaemonDexTask : DefaultTask() {
 
         execOps.exec {
             commandLine(
-                "javac", "--release", "11",
+                javac.absolutePath, "--release", "11",
                 "-d", classesDir.absolutePath,
                 "-classpath", androidJar.absolutePath,
                 javaSource.get().asFile.absolutePath
@@ -112,16 +120,13 @@ abstract class CompileDaemonDexTask : DefaultTask() {
         require(classFiles.isNotEmpty()) { "javac produced no .class files for the daemon" }
 
         val dexZip = File(work, "daemon.zip")
-        execOps.exec {
-            commandLine(
-                buildList {
-                    add(d8.absolutePath)
-                    add("--min-api"); add(minApi.get().toString())
-                    add("--output"); add(dexZip.absolutePath)
-                    addAll(classFiles)
-                    add("--lib"); add(androidJar.absolutePath)
-                }
-            )
+        // The SDK shell wrapper is d8.bat on Windows. Run the same SDK entry point on every OS.
+        execOps.javaexec {
+            classpath(d8)
+            mainClass.set("com.android.tools.r8.D8")
+            args("--min-api", minApi.get().toString(), "--output", dexZip.absolutePath,
+                "--lib", androidJar.absolutePath)
+            args(classFiles)
         }
 
         val out = outputDir.get().asFile

@@ -20,9 +20,8 @@ class PackageChangeReceiver : BroadcastReceiver() {
             Intent.ACTION_PACKAGE_ADDED,
             Intent.ACTION_PACKAGE_REMOVED,
             Intent.ACTION_PACKAGE_REPLACED -> {
-                val packageName = intent?.data?.schemeSpecificPart
-                Log.d(TAG, "Package change detected: $action, package=$packageName")
-                
+                Log.d(TAG, "Package change detected: $action")
+
                 ShizukuPackageResolver.clearCache()
                 Log.d(TAG, "Cleared ShizukuPackageResolver cache due to package change")
             }

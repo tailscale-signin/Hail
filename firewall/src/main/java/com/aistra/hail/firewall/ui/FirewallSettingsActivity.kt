@@ -14,6 +14,8 @@ import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
+import com.aistra.hail.firewall.WorkingMode
 import androidx.core.text.HtmlCompat
 import androidx.core.view.children
 import androidx.core.view.isVisible
@@ -285,10 +287,7 @@ class FirewallSettingsActivity : BaseActivity() {
             updateScreenLockDelaySummary()
         }
 
-        if (mode != FirewallMode.DEFAULT && !switchSkipConfirm.isChecked) {
-            switchSkipConfirm.isChecked = true
-            sharedPreferences.edit().putBoolean(MainActivity.KEY_SKIP_ENABLE_CONFIRM, true).apply()
-        }
+
     }
 
     private fun setupListeners() {
@@ -301,6 +300,25 @@ class FirewallSettingsActivity : BaseActivity() {
             val enabled = FirewallUtils.loadFirewallEnabled(sharedPreferences)
             val locked = enabled && !FirewallTargets.canSwitchWhileEnabled(newMode, FirewallUtils.loadSelectedApps(this, sharedPreferences).isNotEmpty())
             if (locked) Toast.makeText(this, R.string.hail_fw_no_apps_selected, Toast.LENGTH_LONG).show()
+            if (enabled && !locked && WorkingMode.of(this) == WorkingMode.ROOT) {
+                setModeBusy(true)
+                lifecycleScope.launch {
+                    val ready = withContext(Dispatchers.IO) {
+                        FirewallUtils.checkBackendReady(applicationContext, showToast = false)
+                    }
+                    setModeBusy(false)
+                    val current = FirewallUtils.firewallMode(sharedPreferences)
+                    if (!ready || current != oldMode || WorkingMode.of(this@FirewallSettingsActivity) != WorkingMode.ROOT ||
+                        !FirewallUtils.loadFirewallEnabled(sharedPreferences) ||
+                        !FirewallTargets.canSwitchWhileEnabled(newMode,
+                            FirewallUtils.loadSelectedApps(this@FirewallSettingsActivity, sharedPreferences).isNotEmpty())) {
+                        checkModeRadio(current)
+                        if (!ready) Toast.makeText(this@FirewallSettingsActivity, R.string.hail_fw_root_not_found_message,
+                            Toast.LENGTH_SHORT).show()
+                    } else commitFirewallMode(oldMode, newMode)
+                }
+                return@setOnCheckedChangeListener
+            }
             if (locked || (enabled && !FirewallUtils.checkBackendReady(this))) {
                 checkModeRadio(oldMode)
                 return@setOnCheckedChangeListener

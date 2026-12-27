@@ -42,8 +42,12 @@ object PrivacyLockdownController {
 
     suspend fun activate(context: Context, protectedForeground: Set<String>? = null): PrivacyLockdownResult =
         withContext(Dispatchers.IO) { lock.withLock {
-            if (Build.VERSION.SDK_INT < 30) return@withLock publish(PrivacyLockdownResult(false, 0, 0,
-                "Privacy automation requires Android 11 or later; network lockdown requires Android 13 or later."))
+            if (!PrivacyAutomationPolicy.mayToggleLockdown(Build.VERSION.SDK_INT, requested = false)) {
+                val saved = PrivacyLockdownStore.read(context)
+                return@withLock publish(PrivacyLockdownResult(saved.requested, 0,
+                    if (saved.requested) saved.freezeRecovery.size else saved.releaseRecovery.size,
+                    "Starting lockdown requires Android 13 or later."))
+            }
             var record = PrivacyLockdownStore.read(context)
             if (!record.requested) {
                 if (record.releaseRecovery.isNotEmpty() || PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isNotEmpty()) {
@@ -78,9 +82,8 @@ object PrivacyLockdownController {
 
     private suspend fun applyLocked(context: Context, initial: LockdownLedger,
                                     protectedForeground: Set<String>?): PrivacyLockdownResult {
-        val changedIdentity = initial.targets.filterTo(linkedSetOf()) { pkg ->
-            PrivacyAutomationSafety.identity(context, pkg) != initial.identities[pkg]
-        }
+        val review = initial.reviewInstallations(initial.targets) { PrivacyAutomationSafety.installation(context, it) }
+        val changedIdentity = review.changed
         if (changedIdentity.isNotEmpty()) {
             PrivacyEnforcementCoordinator.releaseLockdown(context,
                 changedIdentity.mapTo(linkedSetOf()) { PrivacyAutomationSafety.key(context, it) })
@@ -95,10 +98,10 @@ object PrivacyLockdownController {
         }
         // Attempt network protection first. A failed backend remains visibly partial; freeze can still reduce exposure.
         val network = PrivacyEnforcementCoordinator.acquireLockdown(context,
-            record.targets.mapTo(linkedSetOf()) { PrivacyAutomationSafety.key(context, it) })
+            (record.targets intersect review.matching).mapTo(linkedSetOf()) { PrivacyAutomationSafety.key(context, it) })
         val foreground = protectedForeground ?: ForegroundTaskProbe.query(context)?.let { setOf(AppKey.packageOf(it)) }
         val eligible = if (foreground == null) emptySet()
-            else PrivacyAutomationSafety.eligible(context, record.freezeRecovery, foreground)
+            else PrivacyAutomationSafety.eligible(context, record.freezeRecovery intersect review.matching, foreground)
         if (eligible.isNotEmpty()) {
             val result = AppManager.changeFrozen(eligible, true, includeLabel = false, mode = record.mode,
                 source = SOURCE, trace = null, installedOnly = true,
@@ -132,11 +135,9 @@ object PrivacyLockdownController {
         if (!PrivacyLockdownStore.hasRecord(context) && PrivacyEnforcementCoordinator.trackedLockdownKeys(context).isEmpty())
             return publish(PrivacyLockdownResult(false, 0, 0, null))
         var record = PrivacyLockdownStore.update(context) { it.copy(requested = false) }
-        val changedIdentity = record.releaseRecovery.filterTo(linkedSetOf()) { pkg ->
-            PrivacyAutomationSafety.identity(context, pkg) != record.identities[pkg]
-        }
-        if (changedIdentity.isNotEmpty()) record = PrivacyLockdownStore.update(context) { it.forget(changedIdentity) }
-        val releases = record.releaseRecovery
+        val review = record.reviewInstallations(record.releaseRecovery) { PrivacyAutomationSafety.installation(context, it) }
+        if (review.changed.isNotEmpty()) record = PrivacyLockdownStore.update(context) { it.forget(review.changed) }
+        val releases = record.releaseRecovery intersect review.matching
         if (releases.isNotEmpty()) {
             if (record.mode.endsWith(HailData.STOP)) {
                 // Android clears force-stop only when the user opens an app. Ending lockdown never opens apps.
@@ -146,7 +147,9 @@ object PrivacyLockdownController {
                     source = SOURCE, trace = null, installedOnly = true,
                     admissionCheck = { admitted(context, releases, freezing = false) },
                     beforeApply = { batch, _ -> requireOriginalInstallations(context, batch) })
-                val completed = releases.filterTo(linkedSetOf()) { result.reachedTarget(it) || it in result.missing || it in result.notInstalled }
+                // A backend miss may be transient. Only the identity review above can retire
+                // a missing/replaced installation without affirmative release evidence.
+                val completed = releases.filterTo(linkedSetOf()) { result.reachedTarget(it) }
                 PrivacyLockdownStore.update(context) { it.released(completed) }
             }
         }

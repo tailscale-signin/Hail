@@ -27,9 +27,10 @@ internal object BatteryRecoveryWork {
     }
 
     /** Persist notification actions before the broadcast finishes. */
-    fun enqueueAction(context: Context, pkg: String, pause: Boolean, requestedAt: Long) {
+    fun enqueueAction(context: Context, pkg: String, uid: Int, installed: Long, pause: Boolean, requestedAt: Long) {
         val request = OneTimeWorkRequestBuilder<BatteryActionWorker>()
-            .setInputData(workDataOf("package" to pkg, "pause" to pause, "at" to requestedAt)).build()
+            .setInputData(workDataOf("package" to pkg, "uid" to uid, "installed" to installed,
+                "pause" to pause, "at" to requestedAt)).build()
         WorkManager.getInstance(context).enqueueUniqueWork("$EXPIRY:action:$pkg",
             ExistingWorkPolicy.APPEND_OR_REPLACE, request).result.get(8, TimeUnit.SECONDS)
     }
@@ -72,11 +73,17 @@ class BatteryRecoveryWorker(context: Context, params: WorkerParameters) : Corout
 class BatteryActionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val pkg = inputData.getString("package") ?: return Result.failure()
+        // Discard pre-upgrade work without an installation identity. Returning
+        // success lets any newer actions in the same WorkManager chain run.
+        val uid = inputData.getInt("uid", -1)
+        val installed = inputData.getLong("installed", -1)
+        if (uid < 0 || installed < 0) return Result.success()
+        val target = ManagedApp(pkg, uid, installed, owned = false)
         val at = inputData.getLong("at", 0)
         if (!com.aistra.hail.rog.RogPowerControls.packageName(pkg) || at <= 0) return Result.failure()
         return try {
             BatterySaverRuntime.initialize(applicationContext)
-            BatterySaverRuntime.exempt(applicationContext, pkg, inputData.getBoolean("pause", false), at)
+            BatterySaverRuntime.exempt(applicationContext, target, inputData.getBoolean("pause", false), at)
             Result.success()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

@@ -4,7 +4,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import com.aistra.hail.rog.power.AsusSelectorPolicy
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -57,15 +64,18 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             }
         }
     }
-    LaunchedEffect(owner, connection.generation, connection.uid, connection.ready) {
+    // Cancel a pending observation before a user operation and re-read immediately afterwards.
+    LaunchedEffect(owner, connection, busy) {
+        if (busy) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             // Observe external OEM changes only while the panel is resumed.
             while (true) {
                 if (!busy) {
-                    nativeState = if (!RogPowerControls.nativeProfileAvailable) null else try {
+                    val sample = if (!RogPowerControls.nativeProfileAvailable) null else try {
                         RogPowerControls.nativeModeState()
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { null }
+                    if (!busy && connection == ShizukuConnection.state.value) nativeState = sample
                     observedSaver = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode
                 }
                 delay(5_000L)
@@ -82,12 +92,12 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     var showStatus by remember { mutableStateOf(false) }
     val selected = unified.apps.firstOrNull { it.enabled && it.pkg == unified.foreground }
     val warnings = unified.message.lineSequence().filter { line ->
-        listOf("failed", "unavailable", "pending", "not confirmed", "requires", "could not", "paused", "disagree", "stopped")
+        listOf("failed", "unavailable", "pending", "not confirmed", "requires", "could not", "paused", "disagree", "stopped",
+            "above the requested limit", "permission required", "session changed", "external change")
             .any { line.contains(it, ignoreCase = true) }
     }.distinct().toList()
     RogConsoleCard {
-        RogSectionTitle("POWER CONTROL", "Foreground policies and device state")
-        Text("Hail Battery Saver", style = MaterialTheme.typography.headlineSmall)
+        RogSectionTitle("BATTERY SAVER", "Restores Hail changes when a policy ends. X Mode takes priority.")
         Text(when {
             selected != null && selected.exemptUntil > 0 -> "Paused for this app"
             unified.global -> "Global policy enabled"
@@ -96,20 +106,10 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             unified.apps.none { it.enabled } -> "No apps marked"
             else -> "Waiting for a marked app"
         }, color = RogCyan, style = MaterialTheme.typography.titleMedium)
-        Text("${unified.apps.count { it.enabled }} managed apps · ${unified.pending} saved settings",
-            style = MaterialTheme.typography.bodySmall)
-        Text(if (selected != null) "Foreground policy · ${selected.pkg}"
-            else "Selected apps request Android Battery Saver, the lowest configured display rate and Ultra Durable.",
-            style = MaterialTheme.typography.bodySmall)
-        unified.lastAppResult?.let {
-            Text("Last marked app · $it", style = MaterialTheme.typography.bodyMedium)
-        }
         if (unified.backgroundPending > 0) {
             Text("Background restrictions pending for ${unified.backgroundPending} apps. Foreground saving is independent.",
                 color = RogAmber, style = MaterialTheme.typography.bodySmall)
         }
-        Text("When the app leaves the foreground, Hail restores settings it changed. Manual X Mode takes priority.",
-            style = MaterialTheme.typography.bodySmall)
         if (!RogPowerControls.available) {
             Text("Connect Shizuku to apply or restore power settings.", color = RogAmber,
                 style = MaterialTheme.typography.bodySmall)
@@ -120,58 +120,54 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
                     else "Start Shizuku and grant Hail access to apply power settings."
             } }) { Text("Connect Shizuku") }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Global battery saving", style = MaterialTheme.typography.titleMedium)
-                Text("Apply beyond selected apps", style = MaterialTheme.typography.bodySmall)
-            }
-            Switch(checked = unified.global, enabled = !busy && BatterySaverRuntime.supported && (unified.global || RogPowerControls.available),
-                onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, global = enabled) } })
+        RogSwitch("Global battery saving", unified.global, !busy && BatterySaverRuntime.supported &&
+            (unified.global || RogPowerControls.available), "Apply beyond selected apps") {
+            enabled -> task { BatterySaverRuntime.configure(context, global = enabled) }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Follow Android Battery Saver", style = MaterialTheme.typography.titleMedium)
-                Text("Request Ultra Durable while Android saving is on", style = MaterialTheme.typography.bodySmall)
-            }
-            Switch(checked = unified.followAndroid, enabled = !busy && BatterySaverRuntime.supported,
-                onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, followAndroid = enabled) } })
+        RogSwitch("Follow Android Battery Saver", unified.followAndroid, !busy && BatterySaverRuntime.supported,
+            "Request Ultra Durable when Android saving starts") {
+            enabled -> task { BatterySaverRuntime.configure(context, followAndroid = enabled) }
         }
         HorizontalDivider()
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Android Battery Saver", style = MaterialTheme.typography.titleMedium)
-                Text(when (observedSaver) { true -> "Device reports on"; false -> "Device reports off"; null -> "State unknown" },
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            Switch(checked = observedSaver == true, enabled = !busy && observedSaver != null && RogPowerControls.available,
-                onCheckedChange = { enabled -> task { result = RogPowerControls.setAndroidSaver(context, enabled) } })
+        RogSwitch("Android Battery Saver", observedSaver == true,
+            !busy && observedSaver != null && RogPowerControls.available,
+            when (observedSaver) { true -> "Device reports on"; false -> "Device reports off"; null -> "State unknown" }) {
+            enabled -> task { result = RogPowerControls.setAndroidSaver(context, enabled) }
         }
+        val confirmed = AsusSelectorPolicy.confirmedNow(unified.powerRequested, unified.ultraConfirmed,
+            connection.ready && unified.confirmedSession == connection.generation, nativeState?.mode)
         Text(when {
-            unified.ultraConfirmed -> "Ultra Durable selectors confirmed"
             !RogPowerControls.available -> "Waiting for Shizuku"
             !RogPowerControls.nativeProfileAvailable -> "Automatic Ultra Durable unavailable on this firmware"
-            !nativeAutomatic -> "Automatic ASUS mode is off"
             nativeState?.mode == RogNativeMode.X_MODE -> "X Mode takes priority"
+            !nativeAutomatic -> "Automatic ASUS mode is off"
+            confirmed -> "Ultra Durable selectors confirmed"
             unified.powerRequested -> "Ultra Durable unconfirmed · see policy status"
             else -> "Ready for a marked app"
         }, color = when {
-            unified.ultraConfirmed -> RogGreen
+            confirmed && nativeAutomatic -> RogGreen
             !nativeAutomatic || unified.powerRequested -> RogAmber
             else -> RogCyan
-        },
-            style = MaterialTheme.typography.bodySmall)
+        }, style = MaterialTheme.typography.bodyMedium)
         if (warnings.isNotEmpty()) {
             HorizontalDivider()
             Text("Power policy needs attention", color = RogAmber, style = MaterialTheme.typography.titleSmall)
             Text(warnings.first(), style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { showStatus = true }) { Text("Show status details below") }
+        }
+        TextButton(onClick = { showStatus = !showStatus }) {
+            Text(if (showStatus) "Hide policy status" else "Show policy status")
+        }
+        AnimatedVisibility(visible = showStatus) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${unified.pending} saved settings", style = MaterialTheme.typography.bodySmall)
+                unified.lastAppResult?.let { Text("Last marked app · $it", style = MaterialTheme.typography.bodyMedium) }
+                Text(unified.message.ifBlank { "No status details available" }, style = MaterialTheme.typography.bodySmall)
+                nativeState?.let { Text(it.evidence, style = MaterialTheme.typography.bodySmall) }
+            }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (result.isNotEmpty()) {
-            Text(result, style = MaterialTheme.typography.bodySmall)
+            Text(result, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = { result = "" }) { Text("Dismiss message") }
         }
     }
@@ -223,16 +219,6 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         }
     }
     RogConsoleCard {
-        RogSectionTitle("STATUS", "Observed state and recovery")
-        TextButton(onClick = { showStatus = !showStatus }) {
-            Text(if (showStatus) "Hide policy status" else "Show policy status")
-        }
-        if (showStatus) {
-            Text(unified.message.ifBlank { "No status details available" }, style = MaterialTheme.typography.bodySmall)
-            nativeState?.let { Text(it.evidence, style = MaterialTheme.typography.bodySmall) }
-        }
-    }
-    RogConsoleCard {
         RogSectionTitle("ADVANCED", "Diagnostics and native profile testing")
         TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
             Text(if (showDiagnostics) "Hide diagnostics" else "Show diagnostics")
@@ -240,14 +226,16 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         if (showDiagnostics) {
             OutlinedButton(enabled = !busy, onClick = { task {
                 val report = AsusModeController.diagnosticReport(context)
-                context.getSystemService(android.content.ClipboardManager::class.java)
-                    ?.setPrimaryClip(android.content.ClipData.newPlainText("Hail ASUS mode diagnostics", report))
-                result = "ASUS automation diagnostics copied"
+                result = context.copyEvidence("Hail ASUS mode diagnostics", report, "ASUS automation diagnostics copied")
             } }) { Text("Copy ASUS diagnostics") }
             if (android.os.Build.VERSION.SDK_INT >= 33) {
-                OutlinedButton(onClick = {
-                    runCatching { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }
+                OutlinedButton(enabled = !busy, onClick = {
+                    try {
+                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    } catch (_: RuntimeException) {
+                        result = "Could not open notification settings. Use Android Settings → Apps → Hail."
+                    }
                 }) { Text("Notification settings") }
             }
             if (RogPowerControls.nativeProfileAvailable) {
@@ -309,70 +297,68 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             confirmButton = { TextButton(onClick = { answer.complete(true) }) { Text("Ultra Durable is selected") } },
             dismissButton = { TextButton(onClick = { answer.complete(false) }) { Text("It did not switch") } })
     }
-    if (showDiagnostics) RogConsoleCard {
-        RogSectionTitle("DEVICE EVIDENCE", "Read-only captures and reference data")
-        var showReference by remember { mutableStateOf(false) }
-        val reference = remember(context) {
-            runCatching { context.assets.open("rog/ai2501-power-modes.txt").bufferedReader().use { it.readText() } }.getOrNull()
-        }
-        if (reference != null) {
-            Text("AI2501 power-mode reference", style = MaterialTheme.typography.titleMedium)
-            Text("Supplied capture for firmware 36.0810.1810.96. Reference only; current device settings may differ.",
-                style = MaterialTheme.typography.bodySmall)
-            Text("Dynamic: 9 · X Mode: 5 · Ultra Durable: 11", style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { showReference = !showReference }) {
-                Text(if (showReference) "Hide reference log" else "Show reference log")
+    AnimatedVisibility(showDiagnostics, enter = fadeIn(), exit = fadeOut()) {
+        RogConsoleCard {
+            RogSectionTitle("DEVICE EVIDENCE", "Read-only captures and reference data")
+            var showReference by remember { mutableStateOf(false) }
+            val reference = remember(context) {
+                runCatching { context.assets.open("rog/ai2501-power-modes.txt").bufferedReader().use { it.readText() } }.getOrNull()
             }
-            if (showReference) {
-                Text(reference, style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = {
-                    context.getSystemService(android.content.ClipboardManager::class.java)
-                        ?.setPrimaryClip(android.content.ClipData.newPlainText("ASUS power-mode reference", reference))
-                    result = "Reference log copied"
-                }) { Text("Copy reference log") }
-            }
-        }
-        Text("ASUS mode discovery", style = MaterialTheme.typography.titleMedium)
-        Text("Select each mode in ASUS settings, return here, and capture it. No unknown OEM settings are written.")
-        listOf("Dynamic", "X Mode", "Ultra Durable", "Advanced / other").forEach { mode ->
-            OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
-                onClick = { task {
-                    val snapshot = RogPowerControls.nativeModeSnapshot()
-                    val expected = RogNativeMode.entries.firstOrNull { it.label == mode }
-                    val observed = RogNativeModeProfile.decodeSnapshot(snapshot)
-                    if (RogPowerControls.nativeProfileAvailable && expected != null && expected != observed) {
-                        result = "Capture rejected: expected $mode, observed ${observed?.label ?: "unknown or inconsistent"}. Select the native mode and retry."
-                    } else {
-                        captured = captured + (mode to snapshot)
-                        result = "$mode capture: ${snapshot.size} relevant settings"
-                    }
-                } }) { Text(if (mode in captured) "Recapture $mode" else "Capture $mode") }
-        }
-        if (captured.size >= 2) {
-            val keys = captured.values.flatMap { it.keys }.distinct().sorted().filter { key ->
-                captured.values.mapNotNull { it[key] }.distinct().size > 1
-            }
-            Text("Differential OEM settings: ${keys.size}")
-            keys.take(20).forEach { key ->
-                Text("$key · " + captured.entries.joinToString { (label, values) -> "$label=${values[key] ?: "?"}" },
+            if (reference != null) {
+                Text("AI2501 power-mode reference", style = MaterialTheme.typography.titleMedium)
+                Text("Supplied capture for firmware 36.0810.1810.96. Reference only; current device settings may differ.",
                     style = MaterialTheme.typography.bodySmall)
+                Text("Dynamic: 9 · X Mode: 5 · Ultra Durable: 11", style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = { showReference = !showReference }) {
+                    Text(if (showReference) "Hide reference log" else "Show reference log")
+                }
+                if (showReference) {
+                    Text(reference, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = {
+                        result = context.copyEvidence("ASUS power-mode reference", reference, "Reference log copied")
+                    }) { Text("Copy reference log") }
+                }
             }
-        }
-        OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
-            onClick = { task { tileEvidence = RogPowerControls.nativeTileEvidence() } }) { Text("Discover native power-mode Quick Settings tiles") }
-        if (tileEvidence.isNotEmpty()) Text(tileEvidence, style = MaterialTheme.typography.bodySmall)
-        if (captured.isNotEmpty() || tileEvidence.isNotEmpty()) {
-            TextButton(onClick = {
-                val report = "ASUS power modes · ${android.os.Build.FINGERPRINT}\n" +
-                    captured.entries.joinToString("\n") { (mode, values) ->
-                        "$mode:\n" + values.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}=${it.value}" }
-                    } + "\nNative activity candidates: " + RogPowerControls.nativeModeScreens(context)
-                        .joinToString { it.component.flattenToShortString() } + "\n" + tileEvidence
-                context.getSystemService(android.content.ClipboardManager::class.java)
-                    ?.setPrimaryClip(android.content.ClipData.newPlainText("ASUS power modes", report))
-                result = "Power mode discovery copied"
-            }) { Text("Copy power-mode evidence") }
-            TextButton(onClick = { captured = emptyMap(); tileEvidence = "" }) { Text("Clear captures") }
+            Text("ASUS mode discovery", style = MaterialTheme.typography.titleMedium)
+            Text("Select each mode in ASUS settings, return here, and capture it. No unknown OEM settings are written.")
+            listOf("Dynamic", "X Mode", "Ultra Durable", "Advanced / other").forEach { mode ->
+                OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
+                    onClick = { task {
+                        val snapshot = RogPowerControls.nativeModeSnapshot()
+                        val expected = RogNativeMode.entries.firstOrNull { it.label == mode }
+                        val observed = RogNativeModeProfile.decodeSnapshot(snapshot)
+                        if (RogPowerControls.nativeProfileAvailable && expected != null && expected != observed) {
+                            result = "Capture rejected: expected $mode, observed ${observed?.label ?: "unknown or inconsistent"}. Select the native mode and retry."
+                        } else {
+                            captured = captured + (mode to snapshot)
+                            result = "$mode capture: ${snapshot.size} relevant settings"
+                        }
+                    } }) { Text(if (mode in captured) "Recapture $mode" else "Capture $mode") }
+            }
+            if (captured.size >= 2) {
+                val keys = captured.values.flatMap { it.keys }.distinct().sorted().filter { key ->
+                    captured.values.mapNotNull { it[key] }.distinct().size > 1
+                }
+                Text("Differential OEM settings: ${keys.size}")
+                keys.take(20).forEach { key ->
+                    Text("$key · " + captured.entries.joinToString { (label, values) -> "$label=${values[key] ?: "?"}" },
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            OutlinedButton(enabled = !busy && RogPowerControls.available && connection.ready,
+                onClick = { task { tileEvidence = RogPowerControls.nativeTileEvidence() } }) { Text("Discover native power-mode Quick Settings tiles") }
+            if (tileEvidence.isNotEmpty()) Text(tileEvidence, style = MaterialTheme.typography.bodySmall)
+            if (captured.isNotEmpty() || tileEvidence.isNotEmpty()) {
+                TextButton(onClick = {
+                    val report = "ASUS power modes · ${android.os.Build.FINGERPRINT}\n" +
+                        captured.entries.joinToString("\n") { (mode, values) ->
+                            "$mode:\n" + values.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}=${it.value}" }
+                        } + "\nNative activity candidates: " + RogPowerControls.nativeModeScreens(context)
+                            .joinToString { it.component.flattenToShortString() } + "\n" + tileEvidence
+                    result = context.copyEvidence("ASUS power modes", report, "Power mode discovery copied")
+                }) { Text("Copy power-mode evidence") }
+                TextButton(onClick = { captured = emptyMap(); tileEvidence = "" }) { Text("Clear captures") }
+            }
         }
     }
     Spacer(Modifier.height(4.dp))

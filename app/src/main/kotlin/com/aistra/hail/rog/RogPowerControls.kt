@@ -209,7 +209,7 @@ internal object RogPowerControls {
                 "Shizuku session changed; check ASUS native mode"
             }
         }
-        if (enable) com.aistra.hail.rog.power.AsusPowerProtection.ensureEnabled(com.aistra.hail.HailApp.app)
+        if (enable) com.aistra.hail.rog.power.AsusPowerProtection.requireAvailable(com.aistra.hail.HailApp.app)
         val before = readNativeMode()
         checkSession()
         if (RogNativeModeProfile.confirmed(before.mode, enable))

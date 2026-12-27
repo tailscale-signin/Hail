@@ -5,10 +5,14 @@ import android.graphics.Rect
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.TextView
+import com.aistra.hail.firewall.trackers.ui.TrackerPresentation
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.aistra.hail.firewall.R
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,6 +48,39 @@ class ProtectionTouchTargetTest {
                 for (i in bounds.indices) for (j in i + 1 until bounds.size)
                     assertFalse("neighbor touch bounds overlap", Rect.intersects(bounds[i], bounds[j]))
             }
+        }
+    }
+
+    @Test fun recycledHiddenTrackerLabelLosesItsClickTargetAndOldDescription() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.HailFirewall_Theme_ShizuWall)
+            val label = TextView(context).apply {
+                text = "Earlier row"
+                contentDescription = "Earlier row details"
+                isFocusable = true
+                setOnClickListener { error("Recycled click target") }
+            }
+            TrackerPresentation.bindDetected(label, context, null)
+            assertEquals(View.GONE, label.visibility)
+            assertTrue(label.text.isEmpty())
+            assertNull(label.contentDescription)
+            assertFalse(label.isFocusable)
+            assertFalse(label.isClickable)
+            assertFalse(label.performClick())
+        }
+    }
+
+    @Test fun selectionCounterUsesItsWholeFrameAsASingleTouchTarget() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.HailFirewall_Theme_ShizuWall)
+            val root = LayoutInflater.from(context).inflate(R.layout.hail_fw_activity_main, null)
+            val frame = root.findViewById<View>(R.id.hail_fw_selectedCountContainer)
+            val minimum = (48 * context.resources.displayMetrics.density).toInt()
+            assertTrue(frame.layoutParams.width >= minimum && frame.layoutParams.height >= minimum)
+            assertTrue(frame.isClickable && frame.isFocusable)
+            assertFalse(root.findViewById<View>(R.id.hail_fw_selectedCountText).isClickable)
         }
     }
 }

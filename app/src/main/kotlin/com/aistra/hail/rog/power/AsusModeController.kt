@@ -2,6 +2,7 @@ package com.aistra.hail.rog.power
 
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
 import com.aistra.hail.rog.RogNativeMode
 import com.aistra.hail.rog.RogNativeModeProfile
 import com.aistra.hail.rog.RogPowerControls
@@ -50,7 +51,8 @@ internal object AsusModeController {
 
     private fun qualify(context: Context, enabled: Boolean) {
         val edit = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        if (enabled) edit.putString("fingerprint", Build.FINGERPRINT).putString("version", VERSION).remove("disabled")
+        // A successful manual test is evidence, not permission to override a saved opt-out.
+        if (enabled) edit.putString("fingerprint", Build.FINGERPRINT).putString("version", VERSION)
         else edit.remove("fingerprint").remove("version")
         check(edit.commit()) { "Could not save ASUS qualification" }
     }
@@ -105,11 +107,13 @@ internal object AsusModeController {
 
     /** Bounded evidence for the standard debug export. Never performs a settings write. */
     suspend fun exportEvidence(context: Context, includeIdentifiers: Boolean): org.json.JSONObject {
-        val runtime = BatterySaverRuntime.state.value
         val session = ShizukuConnection.state.value
-        val live = if (!RogPowerControls.nativeProfileAvailable) null else try { read() }
+        val observed = if (!RogPowerControls.nativeProfileAvailable) null else try { read() }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { null }
+        val live = observed?.takeIf { session == ShizukuConnection.state.value }
+        val runtime = BatterySaverRuntime.state.value
+        val androidSaver = runCatching { context.getSystemService(PowerManager::class.java)?.isPowerSaveMode }.getOrNull()
         val trace = AsusModeTrace.read(context).let {
             if (includeIdentifiers) it else it.replace(Regex("""[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+"""), "<redacted>")
         }
@@ -123,10 +127,11 @@ internal object AsusModeController {
             put("automaticAllowed", automaticAllowed(context))
             put("userVerified", qualified(context))
             put("followAndroid", runtime.followAndroid)
-            put("androidSaver", runtime.androidSaver ?: org.json.JSONObject.NULL)
+            put("androidSaver", androidSaver ?: org.json.JSONObject.NULL)
             put("globalPolicy", runtime.global)
             put("powerRequested", runtime.powerRequested)
-            put("ultraSelectorsConfirmed", runtime.ultraConfirmed)
+            put("ultraSelectorsConfirmed", AsusSelectorPolicy.confirmedNow(runtime.powerRequested, runtime.ultraConfirmed,
+                runtime.confirmedSession == session.generation && session.ready, live?.mode))
             put("managedAppCount", runtime.apps.count { it.enabled })
             put("pendingSettings", runtime.pending)
             put("liveSelectors", if (live == null) org.json.JSONObject.NULL else org.json.JSONObject().apply {
@@ -224,7 +229,7 @@ internal object AsusModeController {
                                    preflight: AsusSelectorPolicy.Selectors? = null) {
         check(from in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) &&
             to in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) && from != to)
-        if (preflight == null && to == RogNativeMode.ULTRA_DURABLE) AsusPowerProtection.ensureEnabled(context)
+        if (preflight == null && to == RogNativeMode.ULTRA_DURABLE) AsusPowerProtection.requireAvailable(context)
         val current = preflight ?: read()
         if (current.xModeSelected) throw XModeSelected()
         check(current.mode == from) { "ASUS mode changed before transition" }
@@ -267,6 +272,7 @@ internal object AsusModeController {
             check(original in setOf(9, 11) && requested in setOf(9, 11) &&
                 leases.all { it.original == original.toString() && it.requested == requested.toString() })
             val current = read()
+            check(session == ShizukuConnection.state.value) { "Shizuku session changed" }
             if (current.xModePossible) {
                 if (current.mode == RogNativeMode.X_MODE) {
                     journal.save(journal.read().filterNot { it.key in keys })
@@ -285,6 +291,7 @@ internal object AsusModeController {
                     it.uid == uid && it.generation == session.generation
                 }
             }, restoring = true, preflight = current)
+            check(session == ShizukuConnection.state.value) { "Shizuku session changed" }
             journal.save(journal.read().filterNot { it.key in keys })
             restoreRetryAt = 0L
             AsusModeTrace.record(context, "Restored ${mode.label}")
@@ -299,19 +306,23 @@ internal object AsusModeController {
 
     suspend fun test(context: Context, verifyNative: suspend () -> Boolean): String {
         AsusModeTrace.record(context, "Native selector test requested")
+        val session = ShizukuConnection.state.value
+        val valid = { session == ShizukuConnection.state.value && RogPowerControls.nativeProfileAvailable }
         check(RogPowerControls.nativeProfileAvailable) { "Unsupported firmware or Shizuku session" }
         check(PowerOwnershipJournal(context).read().none { it.key in keys }) {
             "Resolve pending ASUS restoration before testing"
         }
         check(read().mode == RogNativeMode.DYNAMIC) { "Select Dynamic in ASUS settings before testing" }
+        check(valid()) { "Shizuku session changed" }
         qualify(context, false)
         BatteryRecoveryWork.sync(context, true, null, System.currentTimeMillis())
         BatteryRecoveryWork.scheduleSelectorTestRecovery(context)
         try {
-            transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE)
+            transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, valid)
             val verified = withTimeoutOrNull(60_000L) { verifyNative() } == true
             check(verified) { "Native profile verification was not confirmed" }
-            confirm(context, RogNativeMode.ULTRA_DURABLE)
+            check(valid()) { "Shizuku session changed during verification" }
+            confirm(context, RogNativeMode.ULTRA_DURABLE, valid)
         } catch (error: Exception) {
             AsusModeTrace.record(context, "Native selector test failed: ${error.message}")
             throw error
@@ -324,7 +335,8 @@ internal object AsusModeController {
                 }
             }
         }
-        confirm(context, RogNativeMode.DYNAMIC)
+        confirm(context, RogNativeMode.DYNAMIC, valid)
+        check(valid()) { "Shizuku session changed during verification" }
         qualify(context, true)
         activationRetry.reset()
         AsusModeTrace.record(context, "Native selector test verified")
@@ -395,11 +407,12 @@ internal object AsusModeController {
     }
 
     /** Read-only preflight so manually selected X Mode retains priority. */
-    suspend fun yieldToXMode(): Boolean {
-        if (!RogPowerControls.nativeProfileAvailable) return false
-        return try { read().xModeSelected }
+    suspend fun observeSelectors(): AsusSelectorPolicy.Selectors? {
+        val current = try { if (RogPowerControls.nativeProfileAvailable) read() else null }
         catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { false } // Android saving can still work; ASUS writes require a readable pair.
+        catch (_: Exception) { null } // Android saving can still work; ASUS writes require a readable pair.
+        if (current?.mode != RogNativeMode.ULTRA_DURABLE) readback.reset()
+        return current
     }
 
     suspend fun reconcile(context: Context, active: Boolean, acquire: Boolean, generation: Long,
@@ -437,7 +450,7 @@ internal object AsusModeController {
                 else "ASUS Ultra Durable selectors confirmed (externally set)"), ultraConfirmed = true)
         }
         try {
-            AsusPowerProtection.ensureEnabled(context)
+            AsusPowerProtection.requireAvailable(context)
             val current = read()
             val verified = readback.stillConfirmed(session.generation, current)
             if (current.xModeSelected) throw XModeSelected()

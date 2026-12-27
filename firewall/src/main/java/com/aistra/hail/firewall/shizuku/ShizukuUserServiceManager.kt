@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
-import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -82,7 +81,7 @@ object ShizukuUserServiceManager {
             put("managerPackage", manager?.packageName ?: JSONObject.NULL)
             put("managerVersionName", manager?.versionName ?: JSONObject.NULL)
             put("managerVersionCode", manager?.let {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode else it.versionCode.toLong()
+                androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it)
             } ?: JSONObject.NULL)
             put("managerVersionSource", if (manager != null) "INSTALLED_PACKAGE_METADATA" else "UNAVAILABLE")
             put("serviceApi", observedServerApi ?: JSONObject.NULL)
@@ -381,12 +380,19 @@ object ShizukuUserServiceManager {
     private suspend fun retirePreviousLeases(current: IShizuWallUserService?): Boolean = boundedRetirement {
         for (previous in previousServices.toList()) {
             val binder = previous.asBinder()
-            if (binder == current?.asBinder() || !runCatching { binder.pingBinder() }.getOrDefault(false)) {
+            if (binder == current?.asBinder() || !binder.isBinderAlive) {
                 previousServices.remove(previous)
                 continue
             }
-            if (runCatching { previous.finishForegroundLeases() == "OK" }.getOrDefault(false)) {
-                runCatching { previous.stopForegroundWatch() }
+            val retired = try {
+                if (!binder.pingBinder() || previous.finishForegroundLeases() != "OK") false
+                else {
+                    previous.stopForegroundWatch()
+                    true
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            if (retired) {
                 previousServices.remove(previous)
             } else {
                 Log.w(TAG, "Previous helper foreground restoration is pending; new writes are paused")
@@ -468,7 +474,8 @@ object ShizukuUserServiceManager {
         } finally {
             if (!keep) {
                 deferred.cancel()
-                runCatching { Shizuku.unbindUserService(args, connection, false) }
+                try { Shizuku.unbindUserService(args, connection, false) }
+                catch (_: Exception) { Log.w(TAG, "Incomplete helper bind could not be released") }
             }
         }
     }

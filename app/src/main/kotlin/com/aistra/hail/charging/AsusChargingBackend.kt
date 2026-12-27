@@ -50,17 +50,8 @@ internal object AsusChargingBackend {
             v=${'$'}(settings --user 0 get global ${AsusGlobalModeProfile.KEY} 2>/dev/null) || v=unknown
             printf 'global_mode=%s\n' "${'$'}v"
         """.trimIndent()
-        val output = run(script, identity).lineSequence().mapNotNull {
-            val pair = it.split('=', limit = 2)
-            if (pair.size == 2) pair[0] to pair[1].trim() else null
-        }.toMap()
-        fun bit(key: String) = output[key]?.toIntOrNull()?.takeIf { it == 0 || it == 1 }
-        return ChargingObservation(bit("node"), bit("writable") == 1, bit("setting"),
-            bit("exists") == 1, bit("readable") == 1, output["node"], output["setting"],
-            bit("global_mode"), output["global_mode"], bit("listed") == 1)
+        return ChargingObservation.parse(run(script, identity))
     }
-
-
 
     /** Bounded read-only inventory. Discovery never authorizes a new write endpoint. */
     suspend fun discover(identity: Identity): String {

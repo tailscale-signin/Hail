@@ -51,21 +51,28 @@ object TrackerPresentation {
         if (!TrackerPreferences.labelsEnabled(context) || detected.none { tracker ->
                 categoriesOf(tracker).any { it in visible }
             }) {
-            // Clear recycled content and click target as well as visual space.
-            view.text = ""
-            view.contentDescription = null
-            view.setOnClickListener(null)
-            view.isClickable = false
-            view.isFocusable = false
-            view.visibility = View.GONE
+            hideLabels(view)
             return
         }
         bindInternal(view, context, requireNotNull(success).copy(trackers = detected), true, onClick)
     }
 
+    private fun hideLabels(view: TextView) {
+        view.text = ""
+        view.contentDescription = null
+        view.setOnClickListener(null)
+        view.isClickable = false
+        view.isFocusable = false
+        view.visibility = View.GONE
+    }
+
     private fun bindInternal(view: TextView, context: Context, result: ScanResult?,
                              compactDetected: Boolean, onClick: (() -> Unit)?) {
-        view.visibility = if (TrackerPreferences.labelsEnabled(context)) View.VISIBLE else View.GONE
+        if (!TrackerPreferences.labelsEnabled(context)) {
+            hideLabels(view)
+            return
+        }
+        view.visibility = View.VISIBLE
         val text = SpannableStringBuilder()
         fun appendBadge(iconId: Int, color: Int, count: String? = null) {
             if (text.isNotEmpty()) text.append(if (compactDetected) " " else "   ")
@@ -113,11 +120,13 @@ object TrackerPresentation {
             }
         }
         view.text = text
-        view.contentDescription = context.getString(R.string.hail_tracker_tap_details, summary(context, result))
+        val description = summary(context, result)
+        view.contentDescription = if (onClick == null) description
+            else context.getString(R.string.hail_tracker_tap_details, description)
+        view.setOnClickListener(if (onClick == null) null else View.OnClickListener { onClick() })
         view.isClickable = onClick != null
         view.isFocusable = onClick != null
         if (onClick != null) view.minHeight = (48 * view.resources.displayMetrics.density).toInt()
-        view.setOnClickListener(if (onClick == null) null else View.OnClickListener { onClick() })
     }
 
     private fun badgeColor(category: TrackerCategory): Int = when (category) {
