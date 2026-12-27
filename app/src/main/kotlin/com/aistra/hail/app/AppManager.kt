@@ -242,14 +242,10 @@ object AppManager {
             result.firewallFailures.forEach { (pkg, reason) -> trace?.failure(pkg, "NETWORK_TRANSITION", reason) }
             // A launch can share its trace with an inner thaw. Only the outer freeze request is terminal here.
             if (trace?.action == "freeze" || trace?.action == "unfreeze") {
-                val failed = result.failed.size + result.missing.size + result.firewallFailures.size
-                val status = when {
-                    failed == 0 -> "SUCCESS"
-                    result.confirmedInstalledCount > 0 || result.notInstalled.isNotEmpty() -> "PARTIAL"
-                    else -> "FAILED"
-                }
+                val requested = packages.distinct().size
+                val status = result.operationStatus(requested)
                 trace.complete(status, "changed" to result.changed.size, "unchanged" to result.unchanged.size,
-                    "requestedTargets" to packages.distinct().size,
+                    "requestedTargets" to requested,
                     "missing" to result.missing.size, "notInstalled" to result.notInstalled.size,
                     "failed" to result.failed.size, "retainedSettings" to result.retainedSettings.size,
                     "firewallFailures" to result.firewallFailures.size,
@@ -506,7 +502,7 @@ object AppManager {
                                 HailData.MODE_SHIZUKU_SUSPEND -> {
                                     // Persist the recovery route before writing the Android state.
                                     val recoverable = if (frozen && (rebootSafeRequest || HailData.rebootSafeFreezing) && HTarget.Q)
-                                        batch.filter(HailData::isChecked).toSet() else emptySet()
+                                        batch.intersect(HailData.selection.packages) else emptySet()
                                     if (!RebootSafeFreeze.remember(recoverable)) {
                                         batch.forEach { recordFailure(it, IllegalStateException("Could not persist recovery state")) }
                                         emptySet()

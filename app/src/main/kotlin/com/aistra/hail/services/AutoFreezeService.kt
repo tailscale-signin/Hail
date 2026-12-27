@@ -9,6 +9,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import com.aistra.hail.ui.api.InternalActionActivity
+import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
@@ -28,7 +29,7 @@ class AutoFreezeService : NotificationListenerService() {
             .setSmallIcon(R.drawable.ic_round_frozen)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .addAction(R.drawable.ic_round_frozen, getString(R.string.auto_freeze), freezeAuto)
-        if (HailData.checkedList.any { it.whitelisted }) {
+        if (HailData.autoFreezeAfterLock && HailData.selection.whitelisted.isNotEmpty()) {
             val freezeNonWhitelisted = PendingIntent.getActivity(
                 applicationContext,
                 0,
@@ -76,13 +77,20 @@ class AutoFreezeService : NotificationListenerService() {
 
     override fun onDestroy() {
         if (listener === this) listener = null
-        super.onDestroy()
+        app.onAutoFreezeServiceDestroyed()
         unregisterReceiver(lockReceiver)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
     }
 
     companion object {
         @Volatile private var listener: AutoFreezeService? = null
+
+        /** A bound notification listener can outlive stopService and therefore onDestroy. */
+        internal fun removeForegroundNotification() {
+            listener?.let { ServiceCompat.stopForeground(it, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        }
+
         fun notifyingPackages(): Set<String>? = runCatching {
             listener?.activeNotifications?.mapTo(hashSetOf()) { it.packageName }
         }.getOrNull()

@@ -70,7 +70,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.res.ColorStateList
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContracts
@@ -78,7 +77,6 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.view.GestureDetector
-import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -92,7 +90,6 @@ import android.widget.ScrollView
 import androidx.appcompat.widget.TooltipCompat
 import com.aistra.hail.firewall.firewall.NetworkControls
 import com.aistra.hail.firewall.firewall.NetworkScope
-import android.widget.ImageView
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
@@ -117,7 +114,6 @@ import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.chip.Chip
-import com.google.android.material.color.MaterialColors
 import com.google.android.material.snackbar.Snackbar
 import com.aistra.hail.firewall.adapters.AppListAdapter
 import com.aistra.hail.firewall.adapters.SelectedAppsAdapter
@@ -147,7 +143,6 @@ import com.aistra.hail.firewall.WorkingMode
 import com.aistra.hail.firewall.shell.RootShellExecutor
 import com.aistra.hail.firewall.shell.ShellExecutorProvider
 import com.aistra.hail.firewall.shell.ShellResult
-import com.aistra.hail.firewall.receivers.ScreenLockModeReceiver
 import com.aistra.hail.firewall.utils.ShizukuPackageResolver
 import com.aistra.hail.firewall.firewall.ForegroundTaskProbe
 import com.aistra.hail.firewall.firewall.FirewallCommands
@@ -173,11 +168,6 @@ class FirewallFragment : FirewallFragmentHost() {
         private const val FADE_OUT_DURATION_MS = 220L
         private const val PROGRESS_SHOW_DELAY_MS = 250L
         private const val PROGRESS_MIN_VISIBLE_MS = 550L
-        private const val REQUEST_NOTIFICATIONS_TOUR = 1002
-        private const val TOUR_DEMO_APPS = 15
-        private const val TOUR_DEMO_MS = 90L
-        private const val TOUR_DEMO_HOLD_MS = 1200L
-        private const val TOUR_PROGRESS_MS = 2500L
         private const val KEY_APPS_CACHE_JSON = "apps_cache_json_v1"
         private const val KEY_TRACKER_FILTER = "tracker_filter"
     }
@@ -262,7 +252,6 @@ class FirewallFragment : FirewallFragmentHost() {
     private var isEnablingProcess = false
     private var lastSelectedCountToastTime = 0L
     private var selectedCountAnimator: ValueAnimator? = null
-    private var sortFilterRunnable = Runnable {}
 
     private fun observeSharedShizuku() {
         viewLifecycleOwner.lifecycleScope.launch {
@@ -297,7 +286,7 @@ class FirewallFragment : FirewallFragmentHost() {
         val targetPkgs = getTargetPackagesToBlock(selectedPkgs)
         val allowPkgs = getWhitelistAllowPackages(selectedPkgs)
         when {
-            sharedPreferences.getBoolean(KEY_SKIP_ENABLE_CONFIRM, false) -> applyFirewallState(true, targetPkgs, allowPkgs)
+            !FirewallRequestPolicy.needsConfirmation(firewallMode, sharedPreferences.getBoolean(KEY_SKIP_ENABLE_CONFIRM, false)) -> applyFirewallState(true, targetPkgs, allowPkgs)
             viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ->
                 showFirewallConfirmDialog(appList.filter { targetPkgs.contains(it.key) }, targetPkgs, allowPkgs)
             else -> {
@@ -332,7 +321,12 @@ class FirewallFragment : FirewallFragmentHost() {
                     handlePackageRemoved(pkg)
                 }
                 Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REPLACED -> {
-                    handlePackageAdded(pkg)
+                    // Updates also send PACKAGE_REPLACED. Refresh once using the same
+                    // UID, profile, permission and saved-rule lookup as a cold load.
+                    if (action == Intent.ACTION_PACKAGE_ADDED && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+                    if (pkg != context.packageName && !ShizukuPackageResolver.isShizukuPackage(context, pkg)) {
+                        loadInstalledApps(forceProfileRefresh = true)
+                    }
                 }
             }
         }
@@ -376,21 +370,20 @@ class FirewallFragment : FirewallFragmentHost() {
         val firstRun = !prefs.getBoolean("onboarding_complete", false)
         if (firstRun) {
             prefs.edit().putBoolean("onboarding_complete", true).apply()
-            sharedPreferences.edit()
-                .putString(KEY_LAST_SEEN_CHANGELOG, changelogId(firewallContext))
-                .putString(KEY_FIREWALL_MODE, FirewallMode.ADAPTIVE.name)
-                .putBoolean(KEY_SKIP_ENABLE_CONFIRM, true)
-                .apply()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS_TOUR)
-            }
+            // Opening the tab must not overwrite a restored mode or ask for notification access.
+            val defaults = sharedPreferences.edit()
+            if (!sharedPreferences.contains(KEY_LAST_SEEN_CHANGELOG))
+                defaults.putString(KEY_LAST_SEEN_CHANGELOG, changelogId(firewallContext))
+            if (!sharedPreferences.contains(KEY_FIREWALL_MODE))
+                defaults.putString(KEY_FIREWALL_MODE, FirewallMode.ADAPTIVE.name)
+            defaults.apply()
         }
 
         if (sharedPreferences.getBoolean(KEY_AUTO_CHECK_UPDATES, false)) viewLifecycleOwner.lifecycleScope.launch {
             val release = withContext(Dispatchers.IO) { runCatching { UpdateChecker.fetchLatest() }.getOrNull() }
             val fresh = release != null && release.tag != sharedPreferences.getString(KEY_SKIPPED_UPDATE, null)
             val installedVersion = UpdateChecker.installedVersion(firewallContext)
-            if (fresh && installedVersion != null && UpdateChecker.isNewer(release!!.tag, installedVersion)) {
+            if (fresh && installedVersion != null && UpdateChecker.isNewer(release.tag, installedVersion)) {
                 UpdateChecker.showDialog(firewallContext, release)
             }
         }
@@ -478,12 +471,10 @@ class FirewallFragment : FirewallFragmentHost() {
                         updateProtectionStatus(state)
                         syncSelectionFromState(state)
 
-                        appListAdapter.setSelectionEnabled(!state.enabled || firewallMode.allowsDynamicSelection())
                         appListAdapter.setMobileOnlyPackages(state.mobileOnlyApps)
                         applyListInteractionState()
 
                         updateSelectedCount()
-                        updateInteractiveViews()
                         if (lastProtectionError != state.foregroundProtectionError) {
                             lastProtectionError = state.foregroundProtectionError
                             refreshBackendBanner()
@@ -507,7 +498,10 @@ class FirewallFragment : FirewallFragmentHost() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 FirewallOperations.state.collect { operation ->
+                    val justFinished = isFirewallProcessRunning && !operation.busy
                     isFirewallProcessRunning = operation.busy
+                    // Replay preference emissions skipped while a queued operation was busy.
+                    if (justFinished) firewallRepo?.state?.value?.let(::syncSelectionFromState)
                     isEnablingProcess = operation.requestedEnabled ?: loadFirewallEnabled()
                     firewallProgressFader.set(operation.busy)
                     applyListInteractionState()
@@ -550,7 +544,7 @@ class FirewallFragment : FirewallFragmentHost() {
                     }
                 }
             }
-            sortAndFilterApps(preserveScrollPosition = false, scrollToTop = true)
+            sortAndFilterApps(scrollToTop = true, animate = true)
         }
 
         categoryGroup.children.forEach { bindChipMorph(it as Chip) }
@@ -570,12 +564,7 @@ class FirewallFragment : FirewallFragmentHost() {
         activeFirewallPackages.addAll(loadActivePackages())
         setToggleChecked(ManualFirewallState.intent(sharedPreferences))
 
-        appListAdapter.setSelectionEnabled(!isFirewallEnabled || firewallMode.allowsDynamicSelection())
-        updateInteractiveViews()
         applyListInteractionState()
-
-        updateInteractiveViews()
-
 
         if (!prefs.getBoolean("tour_shown", false)) {
             prefs.edit().putBoolean("tour_shown", true).apply()
@@ -683,10 +672,13 @@ class FirewallFragment : FirewallFragmentHost() {
         backendBannerJob = null
         appLoadJob?.cancel()
         selectedCountAnimator?.cancel()
+        selectedCountAnimator = null
+        isAppListLoadingVisible = false
+        profileChipIds.clear()
         profilesBottomSheet?.dismiss()
         profilesBottomSheet = null
         if (recyclerViewRef.isInitialized) {
-            recyclerView.removeCallbacks(sortFilterRunnable)
+            recyclerView.animate().cancel()
             recyclerView.removeCallbacks(trackerRefreshRunnable)
             trackerRefreshPosted = false
             recyclerView.clearOnScrollListeners()
@@ -744,18 +736,39 @@ class FirewallFragment : FirewallFragmentHost() {
         }
         val workingMode = sharedPreferences.getString(KEY_WORKING_MODE, "SHIZUKU") ?: "SHIZUKU"
         if (workingMode == WorkingMode.ROOT.name) {
-            if (RootShellExecutor.hasRootAccess()) return true
-
-            FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
-                .setTitle(firewallContext.getString(R.string.hail_fw_working_mode_root))
-                .setMessage(firewallContext.getString(R.string.hail_fw_root_not_found_message))
-                .setPositiveButton(firewallContext.getString(R.string.hail_fw_ok), null)
-                .setCancelable(true)
-                .show()
+            if (authorizationJob?.isActive == true) return false
+            val owner = viewLifecycleOwner
+            authorizationJob = owner.lifecycleScope.launch {
+                val allowed = withContext(Dispatchers.IO) { RootShellExecutor.hasRootAccess() }
+                if (!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                    currentWorkingMode() != WorkingMode.ROOT) return@launch
+                if (allowed) onAuthorized?.invoke()
+                else FirewallDialogBuilder(firewallContext, owner)
+                    .setTitle(firewallContext.getString(R.string.hail_fw_working_mode_root))
+                    .setMessage(firewallContext.getString(R.string.hail_fw_root_not_found_message))
+                    .setPositiveButton(firewallContext.getString(R.string.hail_fw_ok), null)
+                    .setCancelable(true)
+                    .show()
+            }
             return false
         }
 
-        if (workingMode == WorkingMode.LADB.name) return showLadbDaemonDialog {}
+        if (workingMode == WorkingMode.LADB.name) {
+            if (authorizationJob?.isActive == true) return false
+            val owner = viewLifecycleOwner
+            val app = requireContext().applicationContext
+            authorizationJob = owner.lifecycleScope.launch {
+                val running = withContext(Dispatchers.IO) {
+                    try { PersistentDaemonManager(app).isDaemonRunning() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { false }
+                }
+                if (!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                    currentWorkingMode() != WorkingMode.LADB) return@launch
+                if (running) onAuthorized?.invoke() else showLadbDaemonDialog()
+            }
+            return false
+        }
 
         return when (FirewallShizukuConnection.refresh().status) {
             FirewallShizukuConnection.Status.READY -> true
@@ -801,6 +814,7 @@ class FirewallFragment : FirewallFragmentHost() {
                 val layoutManager = recyclerView.layoutManager
                 if (currentQuery.isEmpty() && !newText.isNullOrEmpty()) preSearchScroll = layoutManager?.onSaveInstanceState()
                 currentQuery = newText ?: ""
+                resetListAlpha()
                 filterApps(currentQuery)
 
                 val restore = preSearchScroll.takeIf { currentQuery.isEmpty() }
@@ -821,59 +835,50 @@ class FirewallFragment : FirewallFragmentHost() {
     private fun setupSelectAllCheckbox() {
         selectedCountText = findViewById(R.id.hail_fw_selectedCountText)
 
+        val counterFrame = selectedCountText.parent as View
+        // The entire 48dp frame is one target for touch, keyboard and accessibility.
+        counterFrame.setOnClickListener {
+            if (!it.isEnabled) return@setOnClickListener
+            showBulkSelectDialog(select = true)
+        }
+        counterFrame.setOnLongClickListener {
+            if (it.isEnabled) showBulkSelectDialog(select = false)
+            true
+        }
         val gestureDetector = GestureDetector(firewallContext, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (!selectedCountText.isEnabled) return true
-                
-                val currentTime = SystemClock.elapsedRealtime()
-                if (currentTime - lastSelectedCountToastTime < 4000) return true
-                lastSelectedCountToastTime = currentTime
-
-                Toast.makeText(
-                    firewallContext,
-                    firewallContext.getString(R.string.hail_fw_double_tap_or_long_press),
-                    Toast.LENGTH_SHORT
-                ).show()
+                if (!counterFrame.isEnabled || !counterFrame.isAttachedToWindow) return true
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastSelectedCountToastTime < 4000) return true
+                lastSelectedCountToastTime = now
+                Toast.makeText(counterFrame.context, R.string.hail_fw_double_tap_or_long_press, Toast.LENGTH_SHORT).show()
                 return true
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (!selectedCountText.isEnabled) return true
-
-                if (firewallMode.allowsDynamicSelection() && isFirewallEnabled
-                    && !checkPermission()
-                ) return true
-
-                selectedCountText.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                showBulkSelectDialog(select = true)
+                if (counterFrame.isEnabled && counterFrame.isAttachedToWindow) counterFrame.performClick()
                 return true
             }
 
             override fun onLongPress(e: MotionEvent) {
-                if (!selectedCountText.isEnabled) return
-                selectedCountText.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                showBulkSelectDialog(select = false)
+                if (counterFrame.isEnabled && counterFrame.isAttachedToWindow) counterFrame.performLongClick()
             }
         })
 
-        val counterFrame = selectedCountText.parent as View
-        selectedCountText.setOnTouchListener { v, event ->
+        counterFrame.setOnTouchListener { target, event ->
+            if (!target.isEnabled) return@setOnTouchListener false
             gestureDetector.onTouchEvent(event)
-            if (selectedCountText.isEnabled) when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    counterFrame.animate().scaleX(0.8f).scaleY(0.8f).setDuration(100L)
-                        .setInterpolator(DecelerateInterpolator()).start()
+            if (UiMotion.enabled(target.context)) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> target.animate().scaleX(0.94f).scaleY(0.94f)
+                        .setDuration(90L).setInterpolator(DecelerateInterpolator()).start()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> target.animate().scaleX(1f).scaleY(1f)
+                        .setDuration(140L).setInterpolator(DecelerateInterpolator()).start()
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    counterFrame.animate().scaleX(1f).scaleY(1f).setDuration(350L)
-                        .setInterpolator(android.view.animation.OvershootInterpolator(4f)).start()
             }
-            if (!selectedCountText.isEnabled) false else {
-                v.performClick()
-                true
-            }
+            true
         }
     }
 
@@ -976,10 +981,6 @@ class FirewallFragment : FirewallFragmentHost() {
             appListAdapter.notifyDataSetChanged()
             return
         }
-        if (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission()) {
-            appListAdapter.notifyDataSetChanged()
-            return
-        }
 
         val wasSelected = appList.any { it.key == appInfo.key && it.isSelected }
         if (appInfo.isSelected && !wasSelected && AppIds.isSystemUid(appInfo.uid)) {
@@ -995,34 +996,39 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     private fun applyAppSelection(appInfo: AppInfo) {
+        val selectedMode = firewallMode
+        if (selectedMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission {
+                if (selectedMode == firewallMode && isFirewallEnabled) commitAppSelection(appInfo)
+            }) {
+            appListAdapter.notifyDataSetChanged()
+            return
+        }
+        commitAppSelection(appInfo)
+    }
+
+    private fun commitAppSelection(appInfo: AppInfo) {
         val current = appList.firstOrNull { it.key == appInfo.key }
-        if (isFirewallProcessRunning || current == null || current.uid != appInfo.uid ||
-            !current.isSelectableIn(firewallMode == FirewallMode.WHITELIST) ||
-            (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission())) {
+        if (isFirewallProcessRunning || listDimmed || current == null || current.uid != appInfo.uid ||
+            !current.isSelectableIn(firewallMode == FirewallMode.WHITELIST)) {
             appListAdapter.notifyDataSetChanged()
             return
         }
         val group = AppSelectionEdits.targets(appList, listOf(appInfo), firewallMode == FirewallMode.WHITELIST)
-        appList.replaceAll { if (it.key in group) it.copy(isSelected = appInfo.isSelected, appFirewallMode = appInfo.appFirewallMode) else it }
+        appList.replaceAll { if (it.key in group) it.copy(isSelected = appInfo.isSelected) else it }
         updateSelectedCount()
         saveSelectedApps(group)
         sortAndFilterApps(preserveScrollPosition = true)
 
-        if (isFirewallEnabled && firewallMode.allowsDynamicSelection()) {
-            val shouldBlock = FirewallTargets.shouldBlockOnToggle(firewallMode, appInfo.isSelected,
-                appInfo.appFirewallMode, ScreenLockModeReceiver.isDeviceLocked(requireContext()))
-            val operation = FirewallOperations.delta(requireContext(), group.toList(), shouldBlock)
-            viewLifecycleOwner.lifecycleScope.launch {
-                showOperationResult(operation.await())
-            }
-        }
+        applySelectionNetworking(group, appInfo.isSelected)
     }
 
     private fun submitInstant(onCommit: () -> Unit) {
-        recyclerView.itemAnimator = null
         val owner = viewLifecycleOwner
         appListAdapter.submitList(filteredAppList.toList()) {
             if (owner.lifecycle.currentState == Lifecycle.State.DESTROYED) return@submitList
+            // A diff can be superseded without ever committing. Disable item motion
+            // for this layout only after we know this submission actually won.
+            recyclerView.itemAnimator = null
             recyclerView.doOnPreDraw {
                 if (owner.lifecycle.currentState != Lifecycle.State.DESTROYED) recyclerView.itemAnimator = defaultItemAnimator
             }
@@ -1041,27 +1047,33 @@ class FirewallFragment : FirewallFragmentHost() {
         }
         val all = if (trackerOnly) filtered else appList.filter { it.isSelected != select && it.isSelectableIn(whitelist) &&
             (showSystemApps || !it.isSystem || it.isSelected) }
-        if (!trackerOnly && currentTrackerFilter != TrackerFilter.ALL && filtered.isEmpty()) {
-            Toast.makeText(firewallContext, R.string.hail_fw_privacy_no_selection_targets, Toast.LENGTH_SHORT).show()
+        val narrowed = trackerOnly || currentQuery.isNotEmpty() || currentCategory != Category.NONE ||
+            currentTrackerFilter != TrackerFilter.ALL
+        val choices = AppSelectionEdits.bulkChoices(all, filtered, narrowed)
+        if (choices.isEmpty()) {
+            val message = if (trackerOnly) R.string.hail_fw_privacy_no_tracker_targets
+                else R.string.hail_fw_privacy_no_selection_targets
+            Toast.makeText(firewallContext, message, Toast.LENGTH_SHORT).show()
             return
         }
-        if (all.isEmpty() && filtered.isEmpty()) {
-            if (trackerOnly) Toast.makeText(firewallContext, R.string.hail_fw_privacy_no_tracker_targets, Toast.LENGTH_SHORT).show()
-            return
-        }
-        val apply = applySelection@{ changed: List<AppInfo> ->
-            if (firewallMode != selectedMode || isFirewallProcessRunning ||
-                (firewallMode.allowsDynamicSelection() && isFirewallEnabled && !checkPermission())) return@applySelection
+        val commit = applySelection@{ changed: List<AppInfo> ->
+            if (firewallMode != selectedMode || isFirewallProcessRunning || listDimmed) return@applySelection
             val currentByKey = appList.associateBy { it.key }
             // Do not apply a dialog to a different UID after package/profile changes.
-            if (changed.any { currentByKey[it.key]?.uid != it.uid }) return@applySelection
+            if (changed.any { choice ->
+                    val row = currentByKey[choice.key]
+                    row == null || row.uid != choice.uid || !row.isSelectableIn(whitelist)
+                }) return@applySelection
             val keys = AppSelectionEdits.targets(appList, changed, whitelist)
             for (i in appList.indices) if (appList[i].key in keys) appList[i] = appList[i].copy(isSelected = select)
             updateSelectedCount()
             saveSelectedApps(keys)
             sortAndFilterApps(preserveScrollPosition = true)
-            applyBulkNetworking(keys.toList(), isSelected = select, revertOnFail = select,
-                failToastRes = if (select) R.string.hail_fw_failed_to_update_rules_count else R.string.hail_fw_failed_to_unblock_count)
+            applySelectionNetworking(keys, select)
+        }
+        val apply = { changed: List<AppInfo> ->
+            if (!firewallMode.allowsDynamicSelection() || !isFirewallEnabled ||
+                checkPermission { if (isFirewallEnabled) commit(changed) }) commit(changed)
         }
         val dialog = FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
             .setTitle(firewallContext.getString(if (trackerOnly) R.string.hail_fw_privacy_select_tracker_apps
@@ -1076,23 +1088,27 @@ class FirewallFragment : FirewallFragmentHost() {
             if (additional.isNotEmpty()) messages.add(getString(R.string.hail_fw_privacy_shared_uid_bulk, additional.size))
         }
         if (messages.isNotEmpty()) dialog.setMessage(messages.joinToString("\n\n"))
-        val narrowed = filtered.isNotEmpty() && (trackerOnly || all.isEmpty() || currentQuery.isNotEmpty() ||
-            currentCategory != Category.NONE || currentTrackerFilter != TrackerFilter.ALL)
         if (narrowed) {
-            dialog.setPositiveButton(firewallContext.getString(R.string.hail_fw_bulk_only_filtered, filtered.size)) { _, _ -> apply(filtered) }
+            dialog.setPositiveButton(firewallContext.getString(R.string.hail_fw_bulk_only_filtered, choices.size)) { _, _ -> apply(choices) }
             if (!trackerOnly && all.size > filtered.size) {
                 dialog.setNeutralButton(firewallContext.getString(R.string.hail_fw_bulk_all_apps, all.size)) { _, _ -> apply(all) }
             }
         } else {
-            dialog.setPositiveButton(firewallContext.getString(R.string.hail_fw_bulk_all_apps, all.size)) { _, _ -> apply(all) }
+            dialog.setPositiveButton(firewallContext.getString(R.string.hail_fw_bulk_all_apps, choices.size)) { _, _ -> apply(choices) }
         }
         dialog.show()
     }
 
-    private fun applyBulkNetworking(keys: List<String>, isSelected: Boolean, revertOnFail: Boolean, failToastRes: Int) {
+    private fun applySelectionNetworking(keys: Set<String>, isSelected: Boolean) {
         if (!isFirewallEnabled || !firewallMode.allowsDynamicSelection() || keys.isEmpty()) return
-        val block = FirewallTargets.shouldBlockOnToggle(firewallMode, isSelected)
-        val operation = FirewallOperations.delta(requireContext(), keys, block)
+        // A Hybrid selection can mix always-on and screen-lock rules, including aliases
+        // of a shared UID. Reuse the queue's full policy calculation for these edits.
+        val operation = if (firewallMode == FirewallMode.HYBRID) {
+            FirewallOperations.refreshPolicy(requireContext())
+        } else {
+            val block = FirewallTargets.shouldBlockOnToggle(firewallMode, isSelected)
+            FirewallOperations.delta(requireContext(), keys.toList(), block)
+        }
         viewLifecycleOwner.lifecycleScope.launch { showOperationResult(operation.await()) }
     }
 
@@ -1203,48 +1219,15 @@ class FirewallFragment : FirewallFragmentHost() {
         sheet.show()
     }
 
-    private fun revertSelection(keys: List<String>, isSelected: Boolean) {
-        for (pkg in keys) {
-            val idx = appList.indexOfFirst { it.key == pkg }
-            if (idx != -1) appList[idx] = appList[idx].copy(isSelected = isSelected)
-        }
-        updateSelectedCount()
-        saveSelectedApps()
-        sortAndFilterApps(preserveScrollPosition = true)
-    }
-
     private fun toggleFavorite(appInfo: AppInfo) {
-        val idx = appList.indexOfFirst { it.key == appInfo.key }
-        if (idx != -1) {
-            val newFavoriteState = !appList[idx].isFavorite
-            appList[idx] = appList[idx].copy(isFavorite = newFavoriteState)
-            
-            saveFavoriteApps()
-            
-            if (currentCategory == Category.FAVORITES && !newFavoriteState) {
-                filteredAppList.removeAll { it.key == appInfo.key }
-            } else if (currentCategory == Category.FAVORITES && newFavoriteState) {
-                val filteredIdx = filteredAppList.indexOfFirst { it.key == appInfo.key }
-                if (filteredIdx != -1) {
-                    filteredAppList[filteredIdx] = appList[idx]
-                }
-            } else {
-                val filteredIdx = filteredAppList.indexOfFirst { it.key == appInfo.key }
-                if (filteredIdx != -1) {
-                    filteredAppList[filteredIdx] = appList[idx]
-                }
-            }
-            
-            appListAdapter.submitList(filteredAppList.toList())
-            updateEmptyState()
-        }
-    }
-
-    private fun saveFavoriteApps() {
-        val favoritePackages = appList.filter { it.isFavorite }.map { it.key }.toSet()
-        sharedPreferences.edit()
-            .putStringSet(KEY_FAVORITE_APPS, favoritePackages)
-            .apply()
+        val idx = appList.indexOfFirst { it.key == appInfo.key && it.uid == appInfo.uid }
+        if (idx == -1) return
+        val favorites = loadFavoriteApps()
+        val key = appInfo.key
+        val updated = if (key in favorites) favorites - key else favorites + key
+        sharedPreferences.edit().putStringSet(KEY_FAVORITE_APPS, updated).apply()
+        appList[idx] = appList[idx].copy(isFavorite = key in updated)
+        sortAndFilterApps(preserveScrollPosition = true)
     }
 
     private fun loadFavoriteApps(): Set<String> {
@@ -1442,16 +1425,7 @@ class FirewallFragment : FirewallFragmentHost() {
         reconcileActiveProfile()
 
         if (!showSystemApps) {
-            val hadSelection = appList.any { it.isSystem && it.isSelected }
-            for (i in appList.indices) {
-                if (appList[i].isSystem && appList[i].isSelected) {
-                    appList[i] = appList[i].copy(isSelected = false)
-                }
-            }
-            if (hadSelection) {
-                saveSelectedApps()
-                updateSelectedCount()
-            }
+            deselectVisibleApps { it.isSystem }
         }
         FirewallUtils.reapply(firewallContext, sharedPreferences)
 
@@ -1465,18 +1439,16 @@ class FirewallFragment : FirewallFragmentHost() {
         MultiUserApps.invalidate()
 
         if (!showOtherProfiles) {
-            val hadSelection = appList.any { it.userId != 0 && it.isSelected }
-            for (i in appList.indices) {
-                if (appList[i].userId != 0 && appList[i].isSelected) {
-                    appList[i] = appList[i].copy(isSelected = false)
-                }
-            }
-            if (hadSelection) {
-                saveSelectedApps()
-                updateSelectedCount()
-            }
-
+            deselectVisibleApps { it.userId != 0 }
         }
+    }
+
+    private fun deselectVisibleApps(matches: (AppInfo) -> Boolean) {
+        val keys = appList.filter { it.isSelected && matches(it) }.mapTo(mutableSetOf()) { it.key }
+        if (keys.isEmpty()) return
+        appList.replaceAll { if (it.key in keys) it.copy(isSelected = false) else it }
+        saveSelectedApps(keys)
+        updateSelectedCount()
     }
 
     private fun syncAppVisibilityPreferences(): Boolean {
@@ -1516,10 +1488,10 @@ class FirewallFragment : FirewallFragmentHost() {
         return false
     }
 
-    private fun sortAndFilterApps(preserveScrollPosition: Boolean = false, scrollToTop: Boolean = false, animate: Boolean = false, smoothTransition: Boolean = false, instant: Boolean = false) {
-        val turkishCollator = java.text.Collator.getInstance(java.util.Locale.forLanguageTag("tr-TR"))
+    private fun sortAndFilterApps(preserveScrollPosition: Boolean = false, scrollToTop: Boolean = false, animate: Boolean = false, instant: Boolean = false) {
+        val collator = java.text.Collator.getInstance()
         
-        val byName = Comparator { o1: AppInfo, o2: AppInfo -> turkishCollator.compare(o1.appName, o2.appName) }
+        val byName = Comparator { o1: AppInfo, o2: AppInfo -> collator.compare(o1.appName, o2.appName) }
         val hybrid = firewallMode == FirewallMode.HYBRID
         var finalComparator: Comparator<AppInfo> = when (currentSortOrder) {
             SortOrder.NAME_ASC -> byName
@@ -1563,43 +1535,23 @@ class FirewallFragment : FirewallFragmentHost() {
             updateSelectedCount()
             updateEmptyState()
 
-            if (animate || smoothTransition) {
-                val fadeInDelay = if (smoothTransition) 0L else 400L
-                val fadeInDuration = if (smoothTransition) 260L else 200L
-                recyclerView.postInView {
-                    val targetAlpha = if (isFirewallProcessRunning) 0.5f else 1f
-                    recyclerView.animate()
-                        .alpha(targetAlpha)
-                        .setStartDelay(fadeInDelay)
-                        .setDuration(fadeInDuration)
-                        .start()
-                }
+            if (animate && !isFirewallProcessRunning && recyclerView.isAttachedToWindow &&
+                UiMotion.enabled(recyclerView.context)) {
+                recyclerView.alpha = 0.78f
+                recyclerView.animate().alpha(1f).setDuration(160L)
+                    .setInterpolator(DecelerateInterpolator()).start()
             }
         }
-        val updateList = {
-            if (instant) submitInstant(onCommit) else appListAdapter.submitList(filteredAppList.toList(), Runnable(onCommit))
-        }
+        // Always submit immediately. Only the winning diff may animate its result.
+        appList.sortWith(finalComparator)
+        filterApps(currentQuery)
+        resetListAlpha()
+        if (instant) submitInstant(onCommit) else appListAdapter.submitList(filteredAppList.toList(), Runnable(onCommit))
+    }
 
-        if (animate || smoothTransition) {
-            appList.sortWith(finalComparator)
-            filterApps(currentQuery)
-            val fadeOutDuration = if (smoothTransition) 180L else 200L
-            recyclerView.removeCallbacks(sortFilterRunnable)
-            sortFilterRunnable = Runnable { updateList() }
-            recyclerView.animate().cancel()
-            recyclerView.animate()
-                .alpha(0f)
-                .setDuration(fadeOutDuration)
-                .start()
-            recyclerView.postDelayed(sortFilterRunnable, fadeOutDuration)
-        } else {
-            appList.sortWith(finalComparator)
-            filterApps(currentQuery)
-            recyclerView.animate().cancel()
-            val targetAlpha = if (isFirewallProcessRunning) 0.5f else 1f
-            recyclerView.alpha = targetAlpha
-            updateList()
-        }
+    private fun resetListAlpha() {
+        recyclerView.animate().cancel()
+        recyclerView.alpha = if (isFirewallProcessRunning) 0.5f else 1f
     }
 
     private fun setupFirewallToggle() {
@@ -1635,10 +1587,11 @@ class FirewallFragment : FirewallFragmentHost() {
                 }
 
                 val requestedMode = firewallMode
-                val requestedKeys = selectedApps.map { it.key }.toSet()
+                val requestedKeys = selectedApps.associate { it.key to it.uid }
                 if (!checkPermission {
                         if (!isFirewallProcessRunning && !loadFirewallEnabled() && firewallMode == requestedMode &&
-                            appList.filter { it.isSelected }.map { it.key }.toSet() == requestedKeys) {
+                            appList.filter { it.isSelected }.associate { it.key to it.uid } == requestedKeys &&
+                            loadSelectedApps() == requestedKeys.keys) {
                             setToggleChecked(true)
                             showFirewallConfirmDialog(selectedApps, targetAppPkgs, whitelistAllowPkgs)
                         }
@@ -1675,12 +1628,7 @@ class FirewallFragment : FirewallFragmentHost() {
         firewallToggle.thumbIconSize = if (workingMode == WorkingMode.SHIZUKU) (28 * firewallContext.resources.displayMetrics.density).toInt() else defaultSize
     }
 
-    private fun showLadbDaemonDialog(onProceed: () -> Unit): Boolean {
-        val daemonManager = PersistentDaemonManager(firewallContext)
-        if (daemonManager.isDaemonRunning()) {
-            onProceed()
-            return true
-        }
+    private fun showLadbDaemonDialog() {
         FirewallDialogBuilder(firewallContext, viewLifecycleOwner)
             .setTitle(firewallContext.getString(R.string.hail_fw_working_mode_ladb))
             .setMessage(firewallContext.getString(R.string.hail_fw_daemon_not_running))
@@ -1689,7 +1637,6 @@ class FirewallFragment : FirewallFragmentHost() {
             }
             .setNegativeButton(firewallContext.getString(R.string.hail_fw_cancel), null)
             .show()
-        return false
     }
 
     private fun showShizukuNotRunningDialog() {
@@ -1704,7 +1651,41 @@ class FirewallFragment : FirewallFragmentHost() {
     }
 
     private fun showFirewallConfirmDialog(selectedApps: List<AppInfo>, blockPkgs: List<String> = selectedApps.map { it.key }, whitelistAllowApps: List<String> = emptyList()) {
-        applyFirewallState(true, blockPkgs, whitelistAllowApps)
+        if (!FirewallRequestPolicy.needsConfirmation(firewallMode,
+                sharedPreferences.getBoolean(KEY_SKIP_ENABLE_CONFIRM, false))) {
+            applyFirewallState(true, blockPkgs, whitelistAllowApps)
+            return
+        }
+        val origin = view ?: return
+        val owner = viewLifecycleOwner
+        val backend = currentWorkingMode()
+        val expected = selectedApps.associate { it.key to it.uid }
+        val names = selectedApps.joinToString("\n") { "${it.appName}  (${it.key})" }
+        var accepted = false
+        FirewallDialogBuilder(firewallContext, owner)
+            .setTitle(R.string.hail_fw_enable_firewall)
+            .setMessage(getString(R.string.hail_fw_enable_firewall_confirm, expected.size) + "\n\n" + names)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.hail_fw_enable) { _, _ ->
+                val current = appList.filter { it.isSelected }.associate { it.key to it.uid }
+                if (view === origin && currentWorkingMode() == backend &&
+                    FirewallUtils.firewallMode(sharedPreferences) == FirewallMode.DEFAULT &&
+                    FirewallRequestPolicy.canEnable(expected, current, loadSelectedApps(),
+                        owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                        isFirewallProcessRunning, loadFirewallEnabled())) {
+                    accepted = true
+                    applyFirewallState(true, blockPkgs, whitelistAllowApps)
+                } else if (view === origin) {
+                    Toast.makeText(firewallContext, R.string.hail_fw_request_changed, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setOnDismissListener {
+                if (!accepted && view === origin) {
+                    profileEnableActive = false
+                    setToggleChecked(ManualFirewallState.intent(sharedPreferences))
+                }
+            }.show()
+
     }
 
     private fun sizeAppList(recycler: RecyclerView, count: Int) {
@@ -1718,15 +1699,12 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private fun startTour() {
         CoachMarks.show(requireActivity(), viewLifecycleOwner, listOfNotNull(
-            CoachMarks.Step({ firewallToggle }, firewallContext.getString(R.string.hail_fw_welcome_title), firewallContext.getString(R.string.hail_fw_welcome_message), onShow = {
-                firewallProgressFader.set(true)
-                firewallProgress.postDelayedInView({ firewallProgressFader.set(false) }, TOUR_PROGRESS_MS)
-            }),
+            CoachMarks.Step({ firewallToggle }, firewallContext.getString(R.string.hail_fw_welcome_title),
+                firewallContext.getString(R.string.hail_fw_welcome_message)),
             CoachMarks.Step(
                 { selectedCountText.parent as View },
                 firewallContext.getString(R.string.hail_fw_select_all),
-                firewallContext.getString(R.string.hail_fw_double_tap_or_long_press),
-                onShow = ::demoSelection
+                firewallContext.getString(R.string.hail_fw_double_tap_or_long_press)
             ),
             CoachMarks.Step(
                 { recyclerView.getChildAt(0)?.findViewById(R.id.hail_fw_appSwitch) },
@@ -1740,26 +1718,6 @@ class FirewallFragment : FirewallFragmentHost() {
                 firewallContext.getString(R.string.hail_fw_settings_category_backend_title) + "\n" + firewallContext.getString(R.string.hail_fw_settings_category_firewall_title)
             )
         ), themedContext = firewallContext)
-    }
-
-    private fun demoSelection() {
-        val base = appList.count { it.isSelected }
-        val total = minOf(TOUR_DEMO_APPS, recyclerView.adapter?.itemCount ?: 0)
-        val on = ColorStateList.valueOf(MaterialColors.getColor(recyclerView, android.R.attr.colorPrimary))
-        val off = ColorStateList.valueOf(MaterialColors.getColor(recyclerView, com.google.android.material.R.attr.colorOnSurfaceVariant))
-        repeat(total) { i ->
-            val switch = recyclerView.getChildAt(i)?.findViewById<ImageView>(R.id.hail_fw_appSwitch)
-            recyclerView.postDelayedInView({ playTick(switch, R.drawable.hail_fw_avd_slash_draw, on, base + i + 1) }, TOUR_DEMO_MS * (i + 1))
-            recyclerView.postDelayedInView({ playTick(switch, R.drawable.hail_fw_avd_slash_erase, off, base + total - i - 1) }, TOUR_DEMO_MS * (total + i) + TOUR_DEMO_HOLD_MS)
-        }
-        recyclerView.postDelayedInView({ recyclerView.adapter?.notifyItemRangeChanged(0, total) }, TOUR_DEMO_MS * total * 2 + TOUR_DEMO_HOLD_MS * 2)
-    }
-
-    private fun playTick(switch: ImageView?, drawable: Int, tint: ColorStateList, count: Int) {
-        switch?.setImageResource(drawable)
-        switch?.imageTintList = tint
-        (switch?.drawable as? android.graphics.drawable.Animatable)?.start()
-        morphSelectedCount(count)
     }
 
     private fun showChangelogDialogIfNeeded() {
@@ -1813,24 +1771,22 @@ class FirewallFragment : FirewallFragmentHost() {
     private fun updateSelectedCount() {
         val count = appList.count { it.isSelected }
         morphSelectedCount(count)
-
-        if (firewallToggleRef.isInitialized) {
-            firewallToggle.isEnabled = isFirewallEnabled || count > 0 || firewallMode.allowsDynamicSelection()
-        }
-        
+        (selectedCountText.parent as View).contentDescription =
+            getString(R.string.hail_fw_selected_apps_label) + " " + count
         updateInteractiveViews()
     }
 
     private fun morphSelectedCount(count: Int) {
         val ring = findViewById<CircularProgressIndicator>(R.id.hail_fw_selectedCountRing)
         ring.max = appList.count { it.isSelectableIn(firewallMode == FirewallMode.WHITELIST) && (showSystemApps || !it.isSystem || it.isSelected) }.coerceAtLeast(1)
-        ring.setProgressCompat(count, true)
+        val motion = UiMotion.enabled(ring.context)
+        ring.setProgressCompat(count, motion)
         val from = selectedCountText.text.toString().toIntOrNull() ?: count
         if (from == count) return
         selectedCountAnimator?.cancel()
         val view = selectedCountText
         view.text = count.toString()
-        if (view.width == 0) return
+        if (view.width == 0 || !motion) return
         fun digits(value: Int) = Path().also {
             val text = value.toString()
             val metrics = view.paint.fontMetrics
@@ -1841,8 +1797,8 @@ class FirewallFragment : FirewallFragmentHost() {
         view.foreground = morph
         view.setTextColor(Color.TRANSPARENT)
         selectedCountAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 320L
-            interpolator = androidx.interpolator.view.animation.FastOutSlowInInterpolator()
+            duration = 200L
+            interpolator = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
             addUpdateListener { morph.progress = it.animatedValue as Float }
             doOnEnd {
                 view.foreground = null
@@ -1850,17 +1806,19 @@ class FirewallFragment : FirewallFragmentHost() {
             }
             start()
         }
-        selectedCountText.scaleX = 0.85f
-        selectedCountText.scaleY = 0.85f
-        selectedCountText.animate().scaleX(1f).scaleY(1f).setDuration(150L)
-            .setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
     }
 
     private fun updateInteractiveViews() {
         val dimmed = listDimmed
         if (selectedCountTextRef.isInitialized) {
-            selectedCountText.isEnabled = !dimmed
-            (selectedCountText.parent as View).alpha = if (dimmed) 0.4f else 1.0f
+            val counter = selectedCountText.parent as View
+            counter.isEnabled = !dimmed && !isFirewallProcessRunning
+            counter.alpha = if (counter.isEnabled) 1f else 0.45f
+            if (!counter.isEnabled) {
+                counter.animate().cancel()
+                counter.scaleX = 1f
+                counter.scaleY = 1f
+            }
         }
         if (firewallToggleRef.isInitialized) {
             firewallToggle.isClickable = !isFirewallProcessRunning
@@ -1903,11 +1861,6 @@ class FirewallFragment : FirewallFragmentHost() {
                     if (MultiUserApps.isEnabled(firewallContext))
                         MultiUserApps.snapshot(firewallContext, forceRefresh = forceProfileRefresh) else MultiUserApps.Snapshot.EMPTY
                 }
-                val favoritePackages = loadFavoriteApps()
-                val modesStr = sharedPreferences.getString(KEY_APP_MODES, "{}")
-                val modesJson = try { JSONObject(modesStr!!) } catch (e: Exception) { JSONObject() }
-                
-                val selectedAtStart = loadSelectedApps()
                 val selfPkg = firewallContext.packageName
                 val chunkSize = 50
                 val chunks = packages.chunked(chunkSize)
@@ -1926,13 +1879,9 @@ class FirewallFragment : FirewallFragmentHost() {
                             if (packageName == selfPkg) continue
 
                             val appName = appInfo.loadLabel(pm).toString()
-                            val isSelected = selectedAtStart.contains(packageName)
-                            val isFavorite = favoritePackages.contains(packageName)
-                            val installTime = packageInfo.firstInstallTime
-                            val appMode = modesJson.optInt(packageName, 0)
-
                             val hasInternet = packageInfo.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
-                            chunkResult.add(AppInfo(appName, packageName, isSelected, isSystemApp, isFavorite, installTime, appMode, uid = appInfo.uid, hasInternet = hasInternet))
+                            chunkResult.add(AppInfo(appName, packageName, isSystem = isSystemApp,
+                                installTime = packageInfo.firstInstallTime, uid = appInfo.uid, hasInternet = hasInternet))
                         }
                         chunkResult
                     }
@@ -1942,13 +1891,12 @@ class FirewallFragment : FirewallFragmentHost() {
                 val installedPackageNames = packages.mapTo(HashSet(packages.size)) { it.packageName }
                 secondarySnapshot.apps.forEach { installedPackageNames.add(it.key) }
 
-                val secondaryScanUsable = secondarySnapshot.apps.isNotEmpty()
+                val scannedProfiles = secondarySnapshot.apps.mapTo(hashSetOf()) { it.userId }
                 val isKnown = { key: String ->
-                    installedPackageNames.contains(key) ||
-                        (AppKey.isSecondary(key) && !secondaryScanUsable)
+                    AppSelectionEdits.retainAfterScan(key, installedPackageNames, scannedProfiles)
                 }
 
-                val savedSelected = com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
+                com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
                     val savedSelected = loadSelectedApps().toMutableSet()
                     val selectedToRemove = if (rememberDisabled) emptyList() else savedSelected.filterNot(isKnown)
                     var selectedChanged = false
@@ -1963,9 +1911,7 @@ class FirewallFragment : FirewallFragmentHost() {
                             .putInt(KEY_SELECTED_COUNT, savedSelected.size)
                             .apply()
                     }
-                    savedSelected
                 }
-
 
                 val internetPackages = packages.asSequence()
                     .filter { it.requestedPermissions?.contains(Manifest.permission.INTERNET) == true }
@@ -1976,16 +1922,14 @@ class FirewallFragment : FirewallFragmentHost() {
                     snapshot = secondarySnapshot,
                     primaryApps = results,
                     internetPackages = internetPackages,
-                    primaryPackageNames = primaryPackageNames,
-                    savedSelected = savedSelected,
-                    favoritePackages = favoritePackages,
-                    modesJson = modesJson
+                    primaryPackageNames = primaryPackageNames
                 )
 
                 Pair(results + secondaryApps, isKnown)
             }
 
-            val builtList = result.first
+            val builtList = AppSelectionEdits.withChoices(result.first, loadSelectedApps(), loadFavoriteApps(),
+                FirewallTargets.parseAppModes(sharedPreferences.getString(KEY_APP_MODES, "{}")))
             val isKnownKey = result.second
 
             var appsWereRemoved = false
@@ -2014,10 +1958,13 @@ class FirewallFragment : FirewallFragmentHost() {
                 }
             }
 
-            if (appList != builtList) {
+            val changed = appList != builtList
+            if (changed) {
                 appList.clear()
                 appList.addAll(builtList)
-                dropUnsupportedSelections()
+            }
+            val invalidated = dropUnsupportedSelections()
+            if (changed || invalidated) {
                 sortAndFilterApps(preserveScrollPosition = false, scrollToTop = !recyclerView.canScrollVertically(-1))
             }
             TrackerRepository.requestAll(requireContext(), builtList.map { it.packageName to it.userId })
@@ -2038,27 +1985,20 @@ class FirewallFragment : FirewallFragmentHost() {
         snapshot: MultiUserApps.Snapshot,
         primaryApps: List<AppInfo>,
         internetPackages: Set<String>,
-        primaryPackageNames: Set<String>,
-        savedSelected: Set<String>,
-        favoritePackages: Set<String>,
-        modesJson: JSONObject
+        primaryPackageNames: Set<String>
     ): List<AppInfo> {
         if (snapshot.apps.isEmpty()) return emptyList()
         val primaryByPackage = primaryApps.associateBy { it.packageName }
 
         return snapshot.apps.map { app ->
             val base = primaryByPackage[app.packageName]
-            val key = app.key
             AppInfo(
                 appName = base?.appName
                     ?: CrossUserAppInfo.label(firewallContext, app.packageName, app.userId)
                     ?: app.packageName,
                 packageName = app.packageName,
-                isSelected = savedSelected.contains(key),
                 isSystem = app.isSystem,
-                isFavorite = favoritePackages.contains(key),
                 installTime = base?.installTime ?: 0L,
-                appFirewallMode = modesJson.optInt(key, 0),
                 userId = app.userId,
                 uid = app.uid,
                 hasInternet = app.packageName in internetPackages || app.packageName !in primaryPackageNames
@@ -2081,6 +2021,9 @@ class FirewallFragment : FirewallFragmentHost() {
                 val packageName = obj.optString("packageName")
                 if (packageName.isBlank()) continue
                 val userId = obj.optInt("userId", 0)
+                if (userId != 0 && !showOtherProfiles) continue
+                if (packageName == firewallContext.packageName ||
+                    ShizukuPackageResolver.isShizukuPackage(firewallContext, packageName)) continue
                 val key = AppKey.of(userId, packageName)
 
                 parsed.add(
@@ -2106,8 +2049,8 @@ class FirewallFragment : FirewallFragmentHost() {
         if (cachedList.isEmpty()) return false
 
         appList.clear()
+        // The display cache can contain stale permissions. Only a fresh scan may remove rules.
         appList.addAll(cachedList)
-        dropUnsupportedSelections()
         updateCategoryChips()
         sortAndFilterApps(preserveScrollPosition = false)
         return true
@@ -2134,6 +2077,7 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private inner class DelayedFader(private val view: View) {
         private var shownAt = 0L
+        private var requested = false
 
         private val showRunnable = Runnable {
             shownAt = SystemClock.uptimeMillis()
@@ -2149,11 +2093,14 @@ class FirewallFragment : FirewallFragmentHost() {
         }
 
         fun set(visible: Boolean) {
+            if (requested == visible) return
+            requested = visible
             view.removeCallbacks(showRunnable)
             view.removeCallbacks(hideRunnable)
             if (visible) {
-                if (view.visibility == View.VISIBLE) return
-                view.postDelayed(showRunnable, PROGRESS_SHOW_DELAY_MS)
+                // A hide animation may still be running even while visibility is VISIBLE.
+                if (view.visibility == View.VISIBLE) showRunnable.run()
+                else view.postDelayed(showRunnable, PROGRESS_SHOW_DELAY_MS)
                 return
             }
             if (view.visibility != View.VISIBLE) return
@@ -2177,41 +2124,26 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private fun fadeVisibility(view: View, visible: Boolean) {
         view.animate().cancel()
+        if (!view.isAttachedToWindow || !UiMotion.enabled(view.context)) {
+            view.visibility = if (visible) View.VISIBLE else View.GONE
+            view.alpha = 1f
+            return
+        }
         if (visible) {
             if (view.visibility != View.VISIBLE) {
                 view.alpha = 0f
-                view.scaleX = 0.7f
-                view.scaleY = 0.7f
                 view.visibility = View.VISIBLE
             }
-            view.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(FADE_IN_DURATION_MS)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-            return
+            if (view.alpha < 1f) view.animate().alpha(1f).setDuration(FADE_IN_DURATION_MS)
+                .setInterpolator(DecelerateInterpolator()).start()
+        } else if (view.visibility == View.VISIBLE) {
+            view.animate().alpha(0f).setDuration(FADE_OUT_DURATION_MS)
+                .setInterpolator(AccelerateInterpolator())
+                .withEndAction {
+                    view.visibility = View.GONE
+                    view.alpha = 1f
+                }.start()
         }
-        if (view.visibility != View.VISIBLE) {
-            view.alpha = 1f
-            view.scaleX = 1f
-            view.scaleY = 1f
-            return
-        }
-        view.animate()
-            .alpha(0f)
-            .scaleX(0.7f)
-            .scaleY(0.7f)
-            .setDuration(FADE_OUT_DURATION_MS)
-            .setInterpolator(AccelerateInterpolator())
-            .withEndAction {
-                view.visibility = View.GONE
-                view.alpha = 1f
-                view.scaleX = 1f
-                view.scaleY = 1f
-            }
-            .start()
     }
 
     private fun setAppListLoadingVisible(visible: Boolean) {
@@ -2338,7 +2270,7 @@ class FirewallFragment : FirewallFragmentHost() {
         sortAndFilterApps(preserveScrollPosition = false, scrollToTop = true, instant = true)
     }
 
-    private fun dropUnsupportedSelections() {
+    private fun dropUnsupportedSelections(): Boolean {
         val dropped = mutableSetOf<String>()
         appList.forEachIndexed { index, app ->
             if (app.isSelected && !app.isSelectable) {
@@ -2346,43 +2278,30 @@ class FirewallFragment : FirewallFragmentHost() {
                 dropped.add(app.key)
             }
         }
-        if (dropped.isEmpty()) return
+        if (dropped.isEmpty()) return false
         com.aistra.hail.firewall.profiles.ProfilesStore.dropPackages(firewallContext, dropped)
-        saveSelectedApps()
+        saveSelectedApps(dropped)
         updateSelectedCount()
+        return true
     }
 
-    private fun saveSelectedApps(changedKeys: Set<String>? = null) {
-        val selectedInList = appList
-            .filter { it.isSelected && !ShizukuPackageResolver.isShizukuPackage(firewallContext, it.packageName) }
+    private fun saveSelectedApps(changedKeys: Set<String>) {
+        val selectedInList = appList.asSequence()
+            .filter { it.key in changedKeys && it.isSelected && !ShizukuPackageResolver.isShizukuPackage(firewallContext, it.packageName) }
             .map { it.key }
             .toSet()
         com.aistra.hail.firewall.utils.TimedFirewallPauses.withSelectionEdit {
-            val oldSelection = loadSelectedApps()
-            // A background tracker rule may have selected another app since the last UI snapshot.
-            // User actions update only their targets, retaining unrelated freshly persisted rules.
-            val selectedPackages = if (changedKeys == null) selectedInList
-                else AppSelectionEdits.merge(loadSelectedApps(), selectedInList, changedKeys)
-            com.aistra.hail.firewall.utils.TimedFirewallPauses.cancelForExplicitEdit(requireContext(),
-                changedKeys ?: ((oldSelection - selectedPackages) + (selectedPackages - oldSelection)))
-            if (changedKeys != null) {
-                appList.replaceAll { app ->
-                    if (app.key !in changedKeys && app.isSelected != (app.key in selectedPackages)) {
-                        app.copy(isSelected = app.key in selectedPackages)
-                    } else app
-                }
+            // Selection writes never replace unrelated profiles, automatic rules or
+            // per-app modes. Mode edits have their own serialized operation.
+            val selectedPackages = AppSelectionEdits.merge(loadSelectedApps(), selectedInList, changedKeys)
+            com.aistra.hail.firewall.utils.TimedFirewallPauses.cancelForExplicitEdit(requireContext(), changedKeys)
+            appList.replaceAll { app ->
+                val selected = app.key in selectedPackages
+                if (app.isSelected == selected) app else app.copy(isSelected = selected)
             }
-
-            val modesJson = try { JSONObject(sharedPreferences.getString(KEY_APP_MODES, "{}") ?: "{}") }
-                catch (_: Exception) { JSONObject() }
-            appList.forEach {
-                if (it.appFirewallMode != 0) modesJson.put(it.key, it.appFirewallMode) else modesJson.remove(it.key)
-            }
-            
             sharedPreferences.edit()
                 .putStringSet(KEY_SELECTED_APPS, selectedPackages)
                 .putInt(KEY_SELECTED_COUNT, selectedPackages.size)
-                .putString(KEY_APP_MODES, modesJson.toString())
                 .apply()
         }
 
@@ -2544,10 +2463,10 @@ class FirewallFragment : FirewallFragmentHost() {
 
     private fun applyListInteractionState() {
         val dimmed = listDimmed
-        recyclerView.alpha = if (isFirewallProcessRunning) 0.5f else 1f
+        resetListAlpha()
         recyclerView.isEnabled = true
         recyclerView.isClickable = true
-        appListAdapter.setSelectionEnabled(!dimmed)
+        appListAdapter.setSelectionEnabled(!dimmed && !isFirewallProcessRunning)
         appListAdapter.setPolicyEditingEnabled(!isFirewallProcessRunning)
         appListAdapter.setFavoriteEnabled(!(dimmed && isFirewallProcessRunning))
         updateInteractiveViews()
@@ -2571,8 +2490,12 @@ class FirewallFragment : FirewallFragmentHost() {
                 val keepSelection = sharedPreferences.getBoolean(KEY_REMEMBER_DISABLED_APPS, true)
 
                 if (!isPackageInstalledIncludingDisabled(pkg)) {
-                    activeFirewallPackages.remove(pkg)
-                    saveActivePackages(activeFirewallPackages)
+                    // An operation may have updated other packages since this view was drawn.
+                    if (!isFirewallProcessRunning) {
+                        activeFirewallPackages.clear()
+                        activeFirewallPackages.addAll(loadActivePackages() - pkg)
+                        saveActivePackages(activeFirewallPackages)
+                    }
                 }
 
                 if (!keepSelection) {
@@ -2601,38 +2524,10 @@ class FirewallFragment : FirewallFragmentHost() {
             PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
         )
         true
-    } catch (e: Exception) {
+    } catch (_: PackageManager.NameNotFoundException) {
         false
-    }
-
-    private fun handlePackageAdded(pkg: String) {
-        viewLifecycleOwner.lifecycleScope.launch {
-            val maybeApp = withContext(Dispatchers.IO) {
-                try {
-                    val pm = requireContext().packageManager
-                    val pi = pm.getPackageInfo(pkg, 0)
-                    val ai = pi.applicationInfo ?: return@withContext null
-                    if (!ai.enabled) return@withContext null
-                    val isSystemApp = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                    val hasInternet = pm.checkPermission(Manifest.permission.INTERNET, pkg) == PackageManager.PERMISSION_GRANTED
-                    val appName = pm.getApplicationLabel(ai).toString()
-                    val isSelected = loadSelectedApps().contains(pkg)
-                    val isFavorite = loadFavoriteApps().contains(pkg)
-                    val installTime = pi.firstInstallTime
-                    AppInfo(appName, pkg, isSelected, isSystemApp, isFavorite, installTime, uid = ai.uid, hasInternet = hasInternet)
-                } catch (e: Exception) {
-                    null
-                }
-            }
-            maybeApp?.let { appInfo ->
-                if (ShizukuPackageResolver.isShizukuPackage(firewallContext, appInfo.packageName)) return@let
-
-                if (appList.any { it.key == appInfo.key }) return@let
-                appList.add(appInfo)
-                sortAndFilterApps(preserveScrollPosition = false, scrollToTop = !recyclerView.canScrollVertically(-1))
-                updateSelectedCount()
-            }
-        }
+    } catch (_: RuntimeException) {
+        true // An unavailable package manager does not confirm removal.
     }
 
     private fun updateCategoryChips() {
@@ -2676,8 +2571,12 @@ class FirewallFragment : FirewallFragmentHost() {
         }
         fun morph(pressed: Boolean) {
             animator?.cancel()
+            if (!UiMotion.enabled(chip.context) || !chip.isAttachedToWindow) {
+                setRadius(radius(pressed))
+                return
+            }
             animator = ValueAnimator.ofFloat(current, radius(pressed)).apply {
-                duration = 250L
+                duration = 150L
                 addUpdateListener { setRadius(it.animatedValue as Float) }
                 start()
             }
@@ -2687,8 +2586,7 @@ class FirewallFragment : FirewallFragmentHost() {
         chip.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> morph(true)
-                MotionEvent.ACTION_UP -> if (e.x !in 0f..chip.width.toFloat() || e.y !in 0f..chip.height.toFloat()) morph(false)
-                MotionEvent.ACTION_CANCEL -> morph(false)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> morph(false)
             }
             false
         }
@@ -2717,6 +2615,7 @@ class FirewallFragment : FirewallFragmentHost() {
 
         val checkedUserId = profileChipIds.entries
             .firstOrNull { it.value == categoryGroup.checkedChipId }?.key
+            ?: currentProfileUserId.takeIf { currentCategory == Category.PROFILE }
 
         profileChipIds.values.forEach { chipId ->
             categoryGroup.findViewById<Chip?>(chipId)?.let { categoryGroup.removeView(it) }
@@ -2850,7 +2749,7 @@ class FirewallFragment : FirewallFragmentHost() {
     private var profilesBottomSheet: ProfilesBottomSheet? = null
 
     private fun updateProfileButtonIcon() {
-        val button = findViewById<com.google.android.material.button.MaterialButton>(R.id.hail_fw_profileButton) ?: return
+        val button = view?.findViewById<MaterialButton>(R.id.hail_fw_profileButton) ?: return
         val active = com.aistra.hail.firewall.profiles.ProfilesStore.activeProfile(firewallContext)
         button.setIconResource(
             if (active == null) R.drawable.hail_fw_ic_profiles_24px
@@ -2902,7 +2801,7 @@ class FirewallFragment : FirewallFragmentHost() {
                 profileEnableRequested = true
                 firewallToggle.isChecked = true
             }
-            sortAndFilterApps(preserveScrollPosition = false, scrollToTop = true, smoothTransition = true)
+            sortAndFilterApps(preserveScrollPosition = false, scrollToTop = true, animate = true)
             return
         }
 

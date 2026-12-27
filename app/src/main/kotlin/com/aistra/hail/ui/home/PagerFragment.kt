@@ -78,7 +78,11 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     MenuProvider {
     private val battery = BatterySaverActions(this)
     private var batteryMenu: MenuItem? = null
-    private var query: String = String()
+    private var query = ""
+    private var requestedQuery = ""
+    private var renderedQuery: String? = null
+    private var submittedRows: List<HomeRow> = emptyList()
+    private var submittedQuery: String? = null
     private var _binding: FragmentPagerBinding? = null
     private val binding get() = _binding!!
     private lateinit var pagerAdapter: PagerAdapter
@@ -92,6 +96,11 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     private var operations = 0
     private var observedActionCompletions = 0L
     private val fabOwner = Any()
+    private val revealFreeze = Runnable {
+        val host = getActivity() as? MainActivity ?: return@Runnable
+        if (isResumed && host.homeActionOwner === fabOwner && host.fab.tag == true &&
+            _binding?.recyclerView?.scrollState == RecyclerView.SCROLL_STATE_IDLE) host.fab.show()
+    }
     private val activeOperations get() = operations + activity.homeActions.state.value.active
     private var multiselect: Boolean
         set(value) {
@@ -101,7 +110,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     private val selectedList get() = (parentFragment as HomeFragment).selectedList
     private val tabs: TabLayout? get() = (parentFragment as? HomeFragment)?.binding?.tabs
     private val adapter: HomeAdapter? get() = (parentFragment as? HomeFragment)?.binding?.pager?.adapter as? HomeAdapter
-    private val tag: Pair<String, Int>? get() = tabs?.let { HailData.tags.getOrNull(it.selectedTabPosition) }
+    private val tag: Pair<String, Int>? get() {
+        val id = arguments?.getInt(HomeAdapter.TAG_ID) ?: return null
+        return HailData.tags.firstOrNull { it.second == id }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -127,11 +139,10 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     super.onScrollStateChanged(recyclerView, newState)
+                    if (!isResumed || activity.homeActionOwner !== fabOwner) return
+                    activity.fab.removeCallbacks(revealFreeze)
                     when (newState) {
-                        RecyclerView.SCROLL_STATE_IDLE -> activity.fab.run {
-                            postDelayed({ if (tag != null) show() }, 1000)
-                        }
-
+                        RecyclerView.SCROLL_STATE_IDLE -> activity.fab.postDelayed(revealFreeze, 260L)
                         RecyclerView.SCROLL_STATE_DRAGGING -> activity.fab.hide()
                     }
                 }
@@ -220,7 +231,9 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             }
         }
         activity.homeActionOwner = fabOwner
+        if (activity.fab.tag == true) activity.fab.show()
         activity.fab.setOnClickListener {
+            if (!resultsReady()) return@setOnClickListener
             setListFrozen(true, currentApps(), skipWhitelisted = true, source = "home_freeze_button")
         }
         activity.fab.setOnLongClickListener {
@@ -348,10 +361,11 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             trace?.event("list_prepared", null, "managedInView" to members.size, "visible" to rows.size,
                 "unavailable" to rows.count { it.state == AppInfo.State.NOT_FOUND },
                 "notInstalled" to rows.count { it.state == AppInfo.State.NOT_INSTALLED })
-            binding.empty.isVisible = rows.isEmpty()
+            submittedRows = rows
+            submittedQuery = query
             val renderedBinding = binding
             val renderedAdapter = pagerAdapter
-            showSelection(rows) {
+            showSelection {
                 if (_binding !== renderedBinding || pagerAdapter !== renderedAdapter) return@showSelection
                 lastLoggedView = loggingView
                 updateActionControls()
@@ -368,12 +382,15 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         } catch (error: Exception) {
             trace?.error("refresh_failed", null, error)
             HLog.e(error)
+            renderedQuery = null
+            _binding?.root?.showActionFeedback(getString(R.string.apps_load_failed))
             _binding?.refresh?.isRefreshing = activeOperations > 0
             return false
         }
     }
 
     private fun postQuery(text: String, immediate: Boolean = false) {
+        requestedQuery = text
         queryJob?.cancel()
         queryJob = viewLifecycleOwner.lifecycleScope.launch {
             if (!immediate && text.isNotEmpty()) delay(150)
@@ -384,16 +401,42 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }
     }
 
-    private fun showSelection(rows: List<HomeRow> = pagerAdapter.currentList, onCommitted: (() -> Unit)? = null) {
+    private fun showSelection(onCommitted: (() -> Unit)? = null) {
+        val owner = _binding ?: return
         val selected = selectedList.toHashSet()
+        val rows = submittedRows
+        val term = submittedQuery
         pagerAdapter.submitList(rows.map { row ->
             val isSelected = row.info in selected
             if (row.selected == isSelected) row else row.copy(selected = isSelected)
-        }) { onCommitted?.invoke() }
+        }) {
+            if (_binding !== owner) return@submitList
+            renderedQuery = term
+            owner.empty.setText(if (term.isNullOrEmpty() && HailData.checkedList.isEmpty())
+                R.string.home_empty_setup else R.string.nothing_here)
+            owner.empty.isVisible = rows.isEmpty()
+            onCommitted?.invoke()
+        }
+    }
+
+    private fun resultsReady(): Boolean {
+        val tagId = tag?.second
+        if (requestedQuery == query && renderedQuery == query && tagId != null) {
+            val searching = query.isNotEmpty()
+            val current = HailData.checkedList.filter { searching || tagId in it.tagIdList }
+                .mapTo(hashSetOf()) { it.packageName }
+            if (HomeLibrary.matches(pagerAdapter.apps.map { it.packageName }, current, searching)) return true
+            updateCurrentList()
+        }
+        binding.root.showActionFeedback(getString(R.string.apps_wait_for_results))
+        return false
     }
 
     private fun currentApps(): List<AppInfo> {
-        if (query.isNotEmpty()) return pagerAdapter.apps
+        if (query.isNotEmpty()) {
+            val shown = pagerAdapter.apps.mapTo(hashSetOf()) { it.packageName }
+            return HailData.checkedList.filter { it.packageName in shown }
+        }
         val id = tag?.second ?: return emptyList()
         return HailData.checkedList.filter { id in it.tagIdList }
     }
@@ -497,8 +540,11 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
                         entries[i] = resources.getQuantityString(R.plurals.deferred_task_entry, it, it)
                     }
                     PrivateDialogBuilder(activity).setTitle(R.string.action_deferred_task)
-                        .setItems(entries) { _, i ->
-                            HWork.setDeferredFrozen(pkg, !frozen, values[i].toLong())
+                        .setItems(entries) schedule@{ _, i ->
+                            if (!HWork.setDeferredFrozen(pkg, !frozen, values[i].toLong())) {
+                                HUI.showToast(R.string.operation_failed, getString(R.string.action_deferred_task))
+                                return@schedule
+                            }
                             Snackbar.make(
                                 activity.fab, resources.getQuantityString(
                                     R.plurals.msg_deferred_task, values[i], values[i], action, info.name
@@ -608,7 +654,12 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     }
 
     private fun reviewBatterySelection() {
-        battery.review(selectedList.map { it.packageName }) { deselect() }
+        val owner = _binding ?: return
+        val reviewed = selectedList.mapTo(linkedSetOf()) { it.packageName }
+        battery.review(reviewed) {
+            if (_binding === owner && multiselect &&
+                selectedList.mapTo(hashSetOf()) { it.packageName } == reviewed) deselect()
+        }
     }
 
     private fun onMultiSelect() {
@@ -657,6 +708,7 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         }.setNegativeButton(R.string.action_deselect) { _, _ ->
             deselect()
         }.setNeutralButton(R.string.action_select_all) { _, _ ->
+            if (!resultsReady()) return@setNeutralButton
             selectedList.addAll(pagerAdapter.apps.filterNot { it in selectedList })
             updateCurrentList()
             updateBarTitle()
@@ -847,21 +899,28 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         val targets = (if (multiselect) selectedList.toList() else currentApps()).toList()
         val skipWhitelist = !multiselect
         viewLifecycleOwner.lifecycleScope.launch {
-            val snapshot = AppMetadataRepository.snapshot()
-            val summary = withContext(Dispatchers.Default) {
-                val uidCounts = snapshot.entries.values.filter { it.record.installed }
-                    .groupingBy { it.info.uid }.eachCount()
-                BulkFreezePreview.summarize(targets.map { info ->
-                    val entry = snapshot.entries[info.packageName]
-                    BulkFreezePreview.Target(info.packageName, when {
-                        entry == null || entry.state.unavailable -> BulkFreezePreview.State.ABSENT
-                        entry.state == AppInfo.State.FROZEN -> BulkFreezePreview.State.ALREADY_FROZEN
-                        else -> BulkFreezePreview.State.READY
-                    }, entry?.info?.uid, info.packageName == requireContext().packageName || (skipWhitelist && info.whitelisted))
-                }, uidCounts)
+            try {
+                val snapshot = AppMetadataRepository.snapshot()
+                val summary = withContext(Dispatchers.Default) {
+                    val uidCounts = snapshot.entries.values.filter { it.record.installed }
+                        .groupingBy { it.info.uid }.eachCount()
+                    BulkFreezePreview.summarize(targets.map { info ->
+                        val entry = snapshot.entries[info.packageName]
+                        BulkFreezePreview.Target(info.packageName, when {
+                            entry == null || entry.state.unavailable -> BulkFreezePreview.State.ABSENT
+                            entry.state == AppInfo.State.FROZEN -> BulkFreezePreview.State.ALREADY_FROZEN
+                            else -> BulkFreezePreview.State.READY
+                        }, entry?.info?.uid, info.packageName == app.packageName || (skipWhitelist && info.whitelisted))
+                    }, uidCounts)
+                }
+                (parentFragment as? HomeFragment)?.showBulkPreview(getString(R.string.home_bulk_preview_summary,
+                    summary.ready, summary.settled, summary.absent, summary.excluded, summary.sharedUid))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                HLog.e(error)
+                _binding?.root?.showActionFeedback(getString(R.string.apps_load_failed))
             }
-            (parentFragment as? HomeFragment)?.showBulkPreview(getString(R.string.home_bulk_preview_summary,
-                summary.ready, summary.settled, summary.absent, summary.excluded, summary.sharedUid))
         }
     }
 
@@ -874,31 +933,26 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         list ?: binding.editText.setText(tag?.first ?: "")
         PrivateDialogBuilder(activity).setTitle(if (list != null) R.string.action_tag_add else R.string.action_tag_set)
             .setView(binding.root).setPositiveButton(android.R.string.ok) { _, _ ->
-                val tagName = binding.editText.text.toString()
-                val tagId = tagName.hashCode()
-                if (HailData.tags.any { it.first == tagName || it.second == tagId }) return@setPositiveButton
+                val tagName = binding.editText.text.toString().trim()
+                if (tagName.isEmpty()) return@setPositiveButton
+                if (HailData.tags.any { it.first == tagName }) return@setPositiveButton
                 if (list != null) { // Add tag
+                    val tagId = HomeLibrary.freshTagId(tagName, HailData.tags.mapTo(hashSetOf()) { it.second })
                     HailData.tags.add(tagName to tagId)
                     homeAdapter.notifyItemInserted(homeAdapter.itemCount - 1)
                     if (query.isEmpty() && tabLayout.tabCount == 2) tabLayout.isVisible = true
                     if (list == selectedList) triStateTagDialog() else tagDialog(list.first())
                 } else { // Rename tag
                     val position = tabLayout.selectedTabPosition
-                    val defaultTab = position == 0
-                    val oldTagId = HailData.tags[position].second
-                    HailData.tags[position] = tagName to if (defaultTab) 0 else tagId
-                    if (!defaultTab) {
-                        HailData.checkedList.forEach {
-                            val index = it.tagIdList.indexOf(oldTagId)
-                            if (index != -1) it.tagIdList[index] = tagId
-                        }
-                    }
+                    if (position !in HailData.tags.indices) return@setPositiveButton
+                    // The retained page and managed apps both refer to this stable ID.
+                    HailData.tags[position] = tagName to HailData.tags[position].second
                     homeAdapter.notifyItemChanged(position)
                 }
                 HailData.saveTags()
             }.apply {
                 val position = tabLayout.selectedTabPosition
-                if (list != null || position == 0) return@apply
+                if (list != null || position <= 0 || position !in HailData.tags.indices) return@apply
                 setNeutralButton(R.string.action_tag_remove) { _, _ ->
                     val tagIdToRemove = HailData.tags[position].second
                     HailData.checkedList.toList().forEach {
@@ -922,34 +976,45 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         } else list[0].packageName)
     }
 
-    private fun importFromClipboard() = runCatching {
-        val str = HUI.pasteText() ?: throw IllegalArgumentException()
-        val json = if (str.contains('[')) JSONArray(
-            str.substring(
-                str.indexOf('[')..str.indexOf(']', str.indexOf('['))
-            )
-        )
-        else JSONArray().put(str)
-        var i = 0
-        for (index in 0 until json.length()) {
-            val pkg = json.getString(index)
-            if (HPackages.getApplicationInfoOrNull(pkg) != null && !HailData.isChecked(pkg)) {
-                HailData.addCheckedApp(pkg, tag?.second ?: 0, false)
-                i++
+    private fun importFromClipboard() = viewLifecycleOwner.lifecycleScope.launch {
+        val tagId = tag?.second ?: return@launch
+        try {
+            val text = requireNotNull(HUI.pasteText())
+            val installed = withContext(Dispatchers.IO) {
+                require(text.length <= 1_048_576)
+                val start = text.indexOf('[')
+                val values = if (start < 0) listOf(text) else {
+                    val array = JSONArray(text.substring(start..text.lastIndexOf(']')))
+                    List(array.length()) { array.get(it) }
+                }
+                HomeLibrary.packages(values).filter {
+                    ensureActive()
+                    HPackages.getApplicationInfoOrNull(it) != null
+                }
             }
+            if (tag?.second != tagId) return@launch
+            val added = installed.filterNot(HailData::isChecked)
+            if (added.isNotEmpty()) {
+                added.forEach { HailData.addCheckedApp(it, tagId, false) }
+                HailData.saveApps()
+                updateCurrentList()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // JSON errors may quote the user's clipboard. Do not copy them into a toast or log.
+            _binding?.root?.showActionFeedback(getString(R.string.operation_failed,
+                getString(R.string.action_import_clipboard)))
         }
-        if (i > 0) {
-            HailData.saveApps()
-            updateCurrentList()
-        }
-    }.onFailure { _binding?.root?.showActionFeedback(getString(R.string.operation_failed, it.localizedMessage ?: "Unknown")) }
+    }
 
     private suspend fun importFrozenApp(): Int {
-        val tagId = tag?.second ?: 0
+        val tagId = tag?.second ?: return 0
         val mode = HailData.workingMode
         val packages = withContext(Dispatchers.IO) {
             PackageLookup(mode).all().filterValues { AppManager.state(it, mode) == AppInfo.State.FROZEN }.keys
         }
+        if (tag?.second != tagId || mode != HailData.workingMode) return 0
         val added = packages.filterNot(HailData::isChecked)
         added.forEach { HailData.addCheckedApp(it, tagId, false) }
         return added.size
@@ -968,6 +1033,9 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
     )
 
     override fun onMenuItemSelected(item: MenuItem): Boolean {
+        if ((item.itemId == R.id.action_freeze_current || item.itemId == R.id.action_unfreeze_current ||
+                item.itemId == R.id.action_export_current || (item.itemId == R.id.action_bulk_preview && !multiselect))
+            && !resultsReady()) return true
         when (item.itemId) {
             R.id.action_selected_battery -> {
                 reviewBatterySelection()
@@ -991,18 +1059,25 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             R.id.action_freeze_non_whitelisted -> setListFrozen(true, skipWhitelisted = true, source = "home_non_whitelisted")
 
             R.id.action_import_clipboard -> importFromClipboard()
-            R.id.action_import_frozen -> lifecycleScope.launch {
-                val size = importFrozenApp()
-                if (size > 0) {
-                    HailData.saveApps()
-                    updateCurrentList()
+            R.id.action_import_frozen -> viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    if (importFrozenApp() > 0) {
+                        HailData.saveApps()
+                        updateCurrentList()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    HLog.e(error)
+                    _binding?.root?.showActionFeedback(getString(R.string.apps_load_failed))
                 }
             }
 
             R.id.action_export_current -> exportToClipboard(currentApps())
             R.id.action_export_all -> exportToClipboard(HailData.checkedList)
+            else -> return false
         }
-        return false
+        return true
     }
 
     override fun onCreateMenu(menu: Menu, inflater: MenuInflater) {
@@ -1012,12 +1087,14 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
             val editText = searchView.findViewById<EditText>(androidx.appcompat.R.id.search_src_text)
             editText.inputType = InputType.TYPE_CLASS_PHONE
         }
+        if (requestedQuery.isNotEmpty()) {
+            menu.findItem(R.id.action_search).expandActionView()
+            searchView.setQuery(requestedQuery, false)
+            searchView.clearFocus()
+        }
         searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
-            private var inited = false
             override fun onQueryTextChange(newText: String): Boolean {
-                if (inited) {
-                    postQuery(newText)
-                } else inited = true
+                postQuery(newText)
                 return true
             }
 
@@ -1031,8 +1108,18 @@ class PagerFragment : MainFragment(), PagerAdapter.OnItemClickListener, PagerAda
         updateBatteryMenu()
     }
 
+    override fun onPause() {
+        (getActivity() as? MainActivity)?.fab?.removeCallbacks(revealFreeze)
+        super.onPause()
+    }
+
     override fun onDestroyView() {
         batteryMenu = null
+        submittedRows = emptyList()
+        renderedQuery = null
+        submittedQuery = null
+        requestedQuery = ""
+        query = ""
         launchingPackages.clear()
         queryJob?.cancel()
         listJob?.cancel()

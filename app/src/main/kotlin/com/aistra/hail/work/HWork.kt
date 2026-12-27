@@ -9,29 +9,37 @@ import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.app.HailApi
 import com.aistra.hail.app.HailData
 import com.aistra.hail.utils.DecisionLog
+import com.aistra.hail.utils.HPackages
 import java.util.concurrent.TimeUnit
 
 object HWork {
+    internal const val TARGET_UID = "target_uid"
+    internal const val TARGET_INSTALLED_AT = "target_installed_at"
     internal const val SCREEN_OFF_WALL = "screen_off_wall"
     internal const val SCREEN_OFF_ELAPSED = "screen_off_elapsed"
     private const val SCREEN_OFF_WORK = HailApi.ACTION_FREEZE_ALL + ".screen_off"
 
-    fun cancelScreenOffAutoFreeze() = cancelWork(SCREEN_OFF_WORK).also {
+    fun cancelScreenOffAutoFreeze(disabled: Boolean = false) = cancelWork(SCREEN_OFF_WORK).also {
         // WorkManager returns before cancellation completes; only report the request.
-        DecisionLog.begin("screen_on", "cancel_work")?.event("work_cancel_requested", null,
-            "workName" to SCREEN_OFF_WORK, "status" to "REQUESTED", "reason" to "Screen-on broadcast received")
+        DecisionLog.begin(if (disabled) "auto_freeze_disabled" else "screen_on", "cancel_work")?.event("work_cancel_requested", null,
+            "workName" to SCREEN_OFF_WORK, "status" to "REQUESTED", "reason" to if (disabled) "Auto-freeze disabled" else "Screen-on broadcast received")
     }
 
     fun cancelWork(name: String) =
         WorkManager.getInstance(app).cancelUniqueWork(name)
 
-    fun setDeferredFrozen(packageName: String, frozen: Boolean = true, minutes: Long) {
+    fun setDeferredFrozen(packageName: String, frozen: Boolean = true, minutes: Long): Boolean {
+        if (packageName == app.packageName || packageName !in HailData.selection.packages) return false
+        val target = DeferredTarget.read(packageName) ?: return false
+        if (!target.validFor(HPackages.myUserId)) return false
         val request = OneTimeWorkRequestBuilder<FrozenWorker>().setInputData(
-            workDataOf(HailData.KEY_PACKAGE to packageName, HailData.KEY_FROZEN to frozen)
+            workDataOf(HailData.KEY_PACKAGE to packageName, HailData.KEY_FROZEN to frozen,
+                TARGET_UID to target.uid, TARGET_INSTALLED_AT to target.installedAt)
         ).setInitialDelay(minutes, TimeUnit.MINUTES).build()
         WorkManager.getInstance(app).enqueueUniqueWork(packageName, ExistingWorkPolicy.REPLACE, request)
         DecisionLog.change("home_schedule", frozen, pkg = packageName)?.event("work_enqueued", packageName,
             "workId" to request.id.toString(), "delayMinutes" to minutes, "policy" to "replace")
+        return true
     }
 
     fun setAutoFreeze(screenOff: Boolean, source: String = "screen_off"): java.util.UUID {

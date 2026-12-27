@@ -17,7 +17,8 @@ import androidx.fragment.app.viewModels
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.navigation.fragment.findNavController
+import androidx.core.view.isVisible
+import com.aistra.hail.ui.reveal
 import androidx.recyclerview.widget.GridLayoutManager
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
@@ -79,19 +80,35 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
     private var contextTargetDisabled = false
 
 
+    private var expanded = false
     private var exportApkPkg: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        exportApkPkg = savedInstanceState?.getString("pending-apk")
+        expanded = savedInstanceState?.getBoolean("expanded-options") == true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pending-apk", exportApkPkg)
+        outState.putBoolean("expanded-options", expanded)
+        super.onSaveInstanceState(outState)
+    }
+
     private val exportApk =
         registerForActivityResult(CreateDocument("application/vnd.android.package-archive")) { uri ->
             val exportApkPkg = exportApkPkg
             this.exportApkPkg = null
             if (exportApkPkg == null || uri == null) return@registerForActivityResult
             lifecycleScope.launch {
-                val applicationInfo = HPackages.getApplicationInfoOrNull(exportApkPkg) ?: return@launch
                 _binding?.root?.showActionFeedback(null)
                 runCatching {
                     withContext(Dispatchers.IO) {
+                        val applicationInfo = requireNotNull(HPackages.getApplicationInfoOrNull(exportApkPkg)) {
+                            app.getString(R.string.app_not_installed)
+                        }
                         FileInputStream(applicationInfo.sourceDir).use { source ->
-                            activity.contentResolver.openOutputStream(uri, "rwt").use { target ->
+                            app.contentResolver.openOutputStream(uri, "rwt").use { target ->
                                 HFiles.copy(source, requireNotNull(target) { "Could not open the selected document" })
                             }
                         }
@@ -135,13 +152,33 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         configureRiskFilterControls()
         configurePrivacyControls()
 
-        model.isRefreshing.observe(viewLifecycleOwner) {
-            binding.refresh.isRefreshing = it
+        binding.appsOptionsPanel.isVisible = expanded
+        renderOptions()
+        binding.appsOptions.setOnClickListener {
+            expanded = !expanded
+            renderOptions()
+            binding.appsOptionsPanel.reveal(expanded)
         }
-        model.displayApps.observe(viewLifecycleOwner) {
-            appsAdapter.submitList(it)
-            binding.appsPrivacyCount.text = getString(R.string.app_tracker_visible_count, it.size,
-                it.count { row -> (row.trackerResult as? TrackerScanner.ScanResult.Success)?.complete == true })
+        binding.appsEmpty.setOnClickListener { resetFilters() }
+        model.message.observe(viewLifecycleOwner) { message ->
+            if (message != null) {
+                binding.root.showActionFeedback(getString(message))
+                model.message.value = null
+            }
+        }
+        model.isRefreshing.observe(viewLifecycleOwner) { refreshing ->
+            binding.refresh.isRefreshing = refreshing
+            if (refreshing) binding.appsEmpty.isVisible = false
+        }
+        model.displayApps.observe(viewLifecycleOwner) { rows ->
+            val owner = binding
+            appsAdapter.submitList(rows) {
+                if (_binding !== owner) return@submitList
+                owner.appsPrivacyCount.text = getString(R.string.app_tracker_visible_count, rows.size,
+                    rows.count { (it.trackerResult as? TrackerScanner.ScanResult.Success)?.complete == true })
+                owner.appsEmpty.isVisible = rows.isEmpty()
+                renderOptions()
+            }
         }
         childFragmentManager.setFragmentResultListener(PackageStatusDialog.RESULT, viewLifecycleOwner) { _, result ->
             result.getString(PackageStatusDialog.REMOVE)?.let { HailData.removeCheckedApp(it) }
@@ -181,6 +218,38 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         return binding.root
     }
 
+    private fun renderOptions() {
+        val count = listOf(HailData.appRiskFilter != AppRiskFilter.ALL, model.trackerFilter != TrackerFilter.ALL,
+            !HailData.filterFrozenApps || !HailData.filterUnfrozenApps, HailData.filterSystemApps).count { it }
+        androidx.core.view.ViewCompat.setStateDescription(binding.appsOptions, getString(if (expanded)
+            R.string.app_guidance_expanded else R.string.app_guidance_collapsed))
+        binding.appsOptions.text = when {
+            expanded -> getString(R.string.apps_hide_options)
+            count > 0 -> getString(R.string.apps_options_active, count)
+            else -> getString(R.string.apps_options)
+        }
+    }
+
+    private fun resetFilters() {
+        HailData.changeAppsFilter(HailData.FILTER_USER_APPS, true)
+        HailData.changeAppsFilter(HailData.FILTER_SYSTEM_APPS, false)
+        HailData.changeAppsFilter(HailData.FILTER_FROZEN_APPS, true)
+        HailData.changeAppsFilter(HailData.FILTER_UNFROZEN_APPS, true)
+        HailData.changeAppsRiskFilter(AppRiskFilter.ALL)
+        model.setTrackerFilter(TrackerFilter.ALL)
+        model.postQuery("", 0L)
+        binding.appsPrivacyFilter.setSelection(TrackerFilter.ALL.ordinal, false)
+        syncRiskFilterControl()
+        requireActivity().invalidateOptionsMenu()
+        updateDisplayAppList()
+    }
+
+    private fun visiblePackages(): List<String>? {
+        val rows = model.visibleRows(appsAdapter.currentList)
+        if (rows == null) binding.root.showActionFeedback(getString(R.string.apps_wait_for_results))
+        return rows?.map { it.info.packageName }?.distinct()
+    }
+
     private fun configureSortControls() {
         binding.appsSortControls.applyDefaultInsetter { marginRelative(isRtl, start = !isLandscape, end = true) }
         binding.appRiskHelp.applyDefaultInsetter { marginRelative(isRtl, start = !isLandscape, end = true) }
@@ -201,7 +270,11 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
         binding.appRiskInfo.setOnClickListener {
-            binding.appRiskHelp.visibility = if (binding.appRiskHelp.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            it.isSelected = !it.isSelected
+            binding.appRiskHelp.reveal(it.isSelected)
+            if (it.isSelected) binding.appsOptionsPanel.post {
+                _binding?.appsOptionsPanel?.fullScroll(View.FOCUS_DOWN)
+            }
         }
         binding.appRiskSource.setOnClickListener {
             if (!HUI.openLink(AppRisks.SOURCE_URL)) {
@@ -269,12 +342,12 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
     private fun showPrivacyDetails(row: InstalledRow) {
         TrackerDetailsDialog.show(requireContext(), row.info.packageName, HPackages.myUserId, row.label,
             onFreeze = { addToHome(listOf(row.info.packageName)) },
-            onFirewall = { findNavController().navigate(R.id.nav_firewall) }, owner = viewLifecycleOwner)
+            onFirewall = { activity.openTab(R.id.nav_firewall) }, owner = viewLifecycleOwner)
     }
 
     private fun selectFilteredApps() {
         // Capture the visible set once; scans or package updates cannot broaden an accepted selection.
-        val packages = appsAdapter.currentList.map { it.info.packageName }.distinct()
+        val packages = visiblePackages() ?: return
         if (packages.isEmpty()) {
             binding.root.showActionFeedback(getString(R.string.app_tracker_empty_selection))
             return
@@ -289,7 +362,7 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
         packages.forEach { HailData.addCheckedApp(it, saveApps = false) }
         HailData.saveApps()
         model.updateDisplayAppList()
-        findNavController().navigate(R.id.nav_home)
+        activity.openTab(R.id.nav_home)
     }
 
     override fun onItemClick(buttonView: CompoundButton) {
@@ -440,6 +513,11 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             val editText = searchView.findViewById<EditText>(androidx.appcompat.R.id.search_src_text)
             editText.inputType = InputType.TYPE_CLASS_PHONE
         }
+        if (model.requestedQuery.isNotEmpty()) {
+            menu.findItem(R.id.action_search).expandActionView()
+            searchView.setQuery(model.requestedQuery, false)
+            searchView.clearFocus()
+        }
         searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextChange(newText: String): Boolean {
                 model.postQuery(newText, if (newText.isEmpty()) 0L else 150L)
@@ -485,12 +563,11 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             R.id.action_tracker_settings -> showPrivacySettings()
             R.id.action_tracker_scan -> {
                 model.scanApps()
-                binding.root.showActionFeedback(getString(R.string.app_tracker_scan_requested))
             }
             R.id.action_tracker_select_filtered -> selectFilteredApps()
             R.id.action_checked_battery -> {
                 val checked = HailData.checkedList.mapTo(hashSetOf()) { it.packageName }
-                val selected = appsAdapter.currentList.map { it.info.packageName }.filter { it in checked }
+                val selected = (visiblePackages() ?: return true).filter { it in checked }
                 if (selected.isEmpty()) {
                     Snackbar.make(binding.root, R.string.rog_battery_empty, Snackbar.LENGTH_LONG).show()
                 } else battery.review(selected)
@@ -528,6 +605,11 @@ class AppsFragment : MainFragment(), AppsAdapter.OnItemClickListener, AppsAdapte
             }
 
             else -> {
+                if (!ListAdmission.stateAllowed(filter == HailData.FILTER_FROZEN_APPS, !item.isChecked,
+                        HailData.filterFrozenApps, HailData.filterUnfrozenApps)) {
+                    binding.root.showActionFeedback(getString(R.string.apps_keep_one_state))
+                    return
+                }
                 item.isChecked = !item.isChecked
                 HailData.changeAppsFilter(filter, item.isChecked)
             }

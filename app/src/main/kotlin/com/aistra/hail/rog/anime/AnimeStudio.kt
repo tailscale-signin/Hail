@@ -1,7 +1,8 @@
 package com.aistra.hail.rog.anime
 
-import android.content.ClipData
-import android.content.ClipboardManager
+import com.aistra.hail.ui.HailSlider
+import com.aistra.hail.ui.motionEnabled
+import com.aistra.hail.rog.copyEvidence
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
@@ -129,7 +130,7 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
         }
     }
     LaunchedEffect(owner, config, preview, adaptive, busy, editing) {
-        frame = AnimeRenderer.frame(config, 0)
+        frame = withContext(Dispatchers.Default) { AnimeRenderer.frame(config, 0) }
         if (!preview || busy || editing) {
             previewStatus = if (busy) "Paused during file operation" else if (editing) "Editing logical artwork" else "Preview paused"
             return@LaunchedEffect
@@ -139,6 +140,11 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
             val start = SystemClock.elapsedRealtime()
             try {
                 while (true) {
+                    if (!app.motionEnabled()) {
+                        previewStatus = "Preview paused by system animation settings"
+                        delay(1000)
+                        continue
+                    }
                     val thermal = if (Build.VERSION.SDK_INT >= 29) power?.currentThermalStatus else null
                     val severe = thermal != null && thermal >= PowerManager.THERMAL_STATUS_SEVERE
                     val moderate = thermal != null && thermal >= PowerManager.THERMAL_STATUS_MODERATE
@@ -203,7 +209,7 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
     }
     if (editing) {
         Text("Brush brightness: $brush / 15 (0 = erase)")
-        Slider(value = brush.toFloat(), onValueChange = { brush = it.roundToInt().coerceIn(0, 15) },
+        HailSlider(label = "Brush brightness", value = brush.toFloat(), onValueChange = { brush = it.roundToInt().coerceIn(0, 15) },
             valueRange = 0f..15f, steps = 14, enabled = !busy)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Mirror horizontally", Modifier.weight(1f))
@@ -230,7 +236,7 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
     }
     Text("GIF frame rate: $fps FPS · ${config.frames} frames · $duration-second loop")
     Text("Loop duration: $duration seconds")
-    Slider(value = duration.toFloat(), onValueChange = { duration = it.roundToInt().coerceIn(1, 4) },
+    HailSlider(label = "Loop duration in seconds", value = duration.toFloat(), onValueChange = { duration = it.roundToInt().coerceIn(1, 4) },
         valueRange = 1f..4f, steps = 2, enabled = !busy)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         AnimeConfig.FPS.forEach { rate ->
@@ -238,18 +244,18 @@ private fun AnimeStudioControls(context: Context, owner: LifecycleOwner) {
         }
     }
     Text("Animation cycles per loop: $cycles")
-    Slider(value = cycles.toFloat(), onValueChange = { cycles = it.roundToInt().coerceIn(1, 4) },
+    HailSlider(label = "Animation cycles per loop", value = cycles.toFloat(), onValueChange = { cycles = it.roundToInt().coerceIn(1, 4) },
         valueRange = 1f..4f, steps = 2, enabled = !busy)
     Text("Artwork brightness: $brightness%")
-    Slider(value = brightness.toFloat(), onValueChange = { brightness = it.roundToInt().coerceIn(10, 100) },
+    HailSlider(label = "Artwork brightness in percent", value = brightness.toFloat(), onValueChange = { brightness = it.roundToInt().coerceIn(10, 100) },
         valueRange = 10f..100f, enabled = !busy)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("Animate preview", Modifier.weight(1f))
-        Switch(checked = preview, onCheckedChange = { preview = it })
+        Switch(checked = preview, enabled = !busy && !editing, onCheckedChange = { preview = it })
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("Adaptive preview frame rate", Modifier.weight(1f))
-        Switch(checked = adaptive, onCheckedChange = { adaptive = it })
+        Switch(checked = adaptive, enabled = preview && !busy && !editing, onCheckedChange = { adaptive = it })
     }
     Text("Thermal pause is always enabled. GIF FPS and artwork brightness do not set physical LED timing or brightness.")
     OutlinedButton(enabled = !busy, onClick = {
@@ -386,9 +392,7 @@ private fun AnimeDiscoveryControls(context: Context) {
         }
         TextButton(onClick = { details = !details }) { Text(if (details) "Hide candidate names" else "Show candidate names") }
         OutlinedButton(onClick = {
-            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
-                ClipData.newPlainText("AniMe Vision discovery", result.text()))
-            status = "Local report copied — review before sharing"
+            status = context.copyEvidence("AniMe Vision discovery", result.text(), "Local report copied. Review before sharing.")
         }) { Text("Copy hardware discovery report") }
     }
     HorizontalDivider()

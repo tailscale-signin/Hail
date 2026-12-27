@@ -18,6 +18,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.aistra.hail.R
 import com.aistra.hail.ui.captureResultToastTextElements
+import com.aistra.hail.ui.settings.scrollSettingsDown
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -184,13 +185,8 @@ class ReleaseSystemAppsTest {
         // Recheck after each gesture instead of trusting scrollIntoView's end-of-list result.
         for (page in 1..12) {
             if (device.hasObject(selector)) break
-            val bounds = await(By.pkg(target).scrollable(true)).visibleBounds
-            assertTrue("Settings list must be visible", bounds.width() > 0 && bounds.height() > 0)
-            assertTrue("Could not scroll Settings to ${context.getString(id)}", device.swipe(
-                bounds.centerX(), bounds.top + bounds.height() * 3 / 4,
-                bounds.centerX(), bounds.top + bounds.height() / 4, 30
-            ))
-            device.waitForIdle(1_000)
+            assertTrue("Could not scroll Settings to ${context.getString(id)}",
+                device.scrollSettingsDown(target, 12_000))
         }
         await(selector)
         // The label can be a non-clickable child or partly clipped at the viewport edge.

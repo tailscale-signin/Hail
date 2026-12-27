@@ -1,5 +1,7 @@
 package com.aistra.hail.rog
 
+import com.aistra.hail.ui.HailSlider
+import kotlin.math.roundToInt
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -13,6 +15,9 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -66,6 +71,8 @@ class RogFragment : MainFragment() {
         ShizukuConnection.refreshAsync()
     }
 }
+
+private const val HISTORY_LIMIT = 90
 
 private data class RogSample(
     val battery: BatteryReading,
@@ -158,7 +165,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                     }
                 }
                 latest = next
-                history = (history + next).takeLast(90)
+                history = (history + next).takeLast(HISTORY_LIMIT)
                 delay(10_000)
             }
         }
@@ -175,27 +182,30 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
     }
     val s = latest
     val battery = s?.battery ?: initial
-    val labels = listOf("CONSOLE", "BATTERY", "GEAR", "DIAGNOSTICS")
+    val labels = listOf("Console", "Battery", "Gear", "Diagnostics")
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             RogConsoleHeader(Build.MODEL, connection.ready, connection.status.name)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 labels.forEachIndexed { index, label ->
-                    if (page == index) Button(onClick = { page = index }) { Text(label) }
-                    else TextButton(onClick = { page = index }) { Text(label) }
+                    FilterChip(selected = page == index, onClick = { page = index }, label = { Text(label) })
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            if (page == 1) {
-                Box(Modifier.weight(1f)) { ChargingScreen(context, battery) {} }
-            } else {
-                key(page) {
-                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            // Dispose the outgoing page immediately. Keeping it alive for a crossfade
+            // would leave hardware monitors running. Compose respects system motion scale.
+            key(page) {
+                val opacity = remember { Animatable(0f) }
+                LaunchedEffect(Unit) { opacity.animateTo(1f, tween(160)) }
+                Box(Modifier.weight(1f).fillMaxWidth().graphicsLayer { alpha = opacity.value }) {
+                    if (page == 1) ChargingScreen(context, battery) {}
+                    else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         when (page) {
                             0 -> {
                                 RogUnifiedSummary(context, s?.powerSaver, nativeMode) { page = it }
+                                RogPowerPanel(context, s?.powerSaver, owner) { nativeMode = it }
                                 RogSectionTitle("SYSTEM MONITOR", "Live device telemetry · 10 s sample interval")
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     RogMetric("CPU", s?.cpuPeakMhz?.let { "$it MHz" } ?: "—", "Highest observed core clock", RogCyan, Modifier.weight(1f))
@@ -209,10 +219,6 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                                     "Battery temperature: ${battery.temperature ?: "Unknown"} °C · Display: ${s?.refresh?.let { String.format(Locale.US, "%.1f Hz", it) } ?: "Unknown"}", RogAmber)
                                 RogConsoleCard {
                                     RogTelemetryHistory(history) { history = emptyList() }
-                                }
-                                RogSectionTitle("SYSTEM MODES", "Native ASUS profile control")
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    RogPowerPanel(context, s?.powerSaver, owner) { nativeMode = it }
                                 }
                                 RogSectionTitle("CPU / GPU TUNING", "Device-supported frequency capabilities")
                                 RogConsoleCard { RogClockPanel(context) { native("com.asus.gamecenter", "com.asus.armourycrate") } }
@@ -234,7 +240,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                                 RogConsoleCard { com.aistra.hail.rog.anime.AnimeStudio(context, owner) }
                             }
                             else -> {
-                                RogSectionTitle("HARDWARE DIAGNOSTICS", "Measured values, not simulated data")
+                                RogSectionTitle("HARDWARE DIAGNOSTICS", "Device readings · updated every 10 seconds")
                                 RogConsoleCard {
                                     Text("CPU cores: ${s?.cpu ?: "Reading…"}")
                                     Text("GPU: ${s?.gpu ?: "Reading…"}")
@@ -245,7 +251,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                                     Text("Current is battery current, not USB input power.")
                                     RogTrend("BATTERY CURRENT (mA)", history.map { it.battery.currentMa?.toFloat() }, RogCyan)
                                     RogTrend("BATTERY TEMPERATURE (°C)", history.map { it.battery.temperature }, RogAmber)
-                                    Text("Session history: ${history.size}/30 samples")
+                                    Text("Session history: ${history.size}/$HISTORY_LIMIT samples")
                                     OutlinedButton(onClick = { history = emptyList() }) { Text("Clear session history") }
                                 }
                                 RogConsoleCard {
@@ -307,7 +313,7 @@ private fun RogTelemetryHistory(history: List<RogSample>, clear: () -> Unit) {
             else -> sample.battery.percent?.toFloat()
         }
     }
-    val index = (position * (values.size - 1).coerceAtLeast(0)).toInt().coerceIn(0, (values.size - 1).coerceAtLeast(0))
+    val index = (position * (values.size - 1).coerceAtLeast(0)).roundToInt().coerceIn(0, (values.size - 1).coerceAtLeast(0))
     RogSectionTitle("RESOURCE HISTORY", "Up to 15 minutes · 10 s samples")
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         labels.forEachIndexed { i, label ->
@@ -316,10 +322,11 @@ private fun RogTelemetryHistory(history: List<RogSample>, clear: () -> Unit) {
     }
     RogTrend(labels[selected].uppercase(), values, colors[selected], index)
     if (values.size >= 2) {
-        Slider(value = position, onValueChange = { position = it }, valueRange = 0f..1f)
-        val value = values[index]?.toInt()?.toString() ?: "Unavailable"
-        Text("Sample ${index + 1}/${values.size} · $value ${units[selected]}",
-            style = MaterialTheme.typography.bodySmall)
+        HailSlider(label = "${labels[selected]} history sample", value = position,
+            onValueChange = { position = it }, valueRange = 0f..1f, steps = values.size - 2)
     }
-    TextButton(onClick = { position = 1f; clear() }) { Text("Clear history") }
+    val reading = values.getOrNull(index)?.toInt()?.let { "$it ${units[selected]}" } ?: "Unavailable"
+    Text(if (values.isEmpty()) "Waiting for the first sample" else "Sample ${index + 1}/${values.size} · $reading",
+        style = MaterialTheme.typography.bodySmall)
+    TextButton(enabled = values.isNotEmpty(), onClick = { position = 1f; clear() }) { Text("Clear history") }
 }

@@ -16,8 +16,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Checkbox
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ManageSearch
@@ -52,6 +50,7 @@ import androidx.lifecycle.lifecycleScope
 import com.aistra.hail.HailApp.Companion.app
 import com.aistra.hail.R
 import com.aistra.hail.app.HailApi
+import com.aistra.hail.app.ModeRequests
 import com.aistra.hail.app.HailData
 import com.aistra.hail.ui.main.MainActivity
 import com.aistra.hail.ui.main.MainFragment
@@ -74,6 +73,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.zhanghai.compose.preference.*
 
 class SettingsFragment : MainFragment(), MenuProvider {
@@ -89,10 +89,16 @@ class SettingsFragment : MainFragment(), MenuProvider {
         if (uri != null) app.exportDebugLog(uri)
     }
 
-    private val requestPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    private var shizukuPermissionJob: Job? = null
+    private val savePreviewEvidence = registerForActivityResult(ActivityResultContracts.CreateDocument("application/x-ndjson")) { uri ->
+        if (uri != null) app.exportDebugLog(uri, powerOnly = true)
+    }
+
+    private val requests = ModeRequests()
+    private val requestPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        requests.finishIsland(it)
+    }
+    private var modePermissionJob: Job? = null
     private var homeSurfaceRepairJob: Job? = null
-    private var modeRequestGeneration = 0L
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val menuHost = requireActivity() as MenuHost
@@ -131,351 +137,398 @@ class SettingsFragment : MainFragment(), MenuProvider {
         }
         val autoFreezeAfterLock = rememberPreferenceState(HailData.AUTO_FREEZE_AFTER_LOCK, false)
         val shizuku by ShizukuConnection.state.collectAsState()
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            preference(key = "about_hail", title = { Text(stringResource(R.string.title_about)) },
-                icon = { Icon(Icons.Outlined.Info, contentDescription = null) },
-                onClick = { androidx.navigation.fragment.NavHostFragment.findNavController(this@SettingsFragment)
-                    .navigate(R.id.nav_about) })
-            listPreference(
-                key = HailData.WORKING_MODE,
-                defaultValue = HailData.MODE_DEFAULT,
-                onValueChange = ::onWorkingModeChange,
-                values = HailData.WORKING_MODE_VALUES,
-                valueToText = { it.toEntry(HailData.WORKING_MODE_VALUES, R.array.working_mode_entries) },
-                summary = { mode ->
-                    val name = mode.toEntry(HailData.WORKING_MODE_VALUES, R.array.working_mode_entries)
-                    val detail = when (mode.substringAfterLast('_')) {
-                        HailData.DISABLE -> R.string.privacy_disable
-                        HailData.HIDE -> R.string.privacy_hide
-                        HailData.SUSPEND -> R.string.privacy_suspend
-                        HailData.STOP -> R.string.privacy_stop
-                        else -> null
-                    }
-                    if (detail == null) name else "$name\n${stringResource(detail)}"
-                },
-                titleId = R.string.working_mode,
-                icon = Icons.Outlined.Adb,
-                type = ListPreferenceType.ALERT_DIALOG
-            )
-            item(key = HailData.REBOOT_SAFE_FREEZING) {
-                val state = rememberPreferenceState(HailData.REBOOT_SAFE_FREEZING, false)
-                SwitchPreference(
-                    value = state.value,
-                    onValueChange = {
-                        state.value = it
-                        com.aistra.hail.app.AppManager.backendChanged()
-                        app.setAutoFreezeService()
+        SettingsSections { area ->
+            if (area.shows(SettingsArea.SETUP)) {
+                preference(key = "about_hail", title = { Text(stringResource(R.string.title_about)) },
+                    icon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                    onClick = { androidx.navigation.fragment.NavHostFragment.findNavController(this@SettingsFragment)
+                        .navigate(R.id.nav_about) })
+                listPreference(
+                    key = HailData.WORKING_MODE,
+                    defaultValue = HailData.MODE_DEFAULT,
+                    onValueChange = ::onWorkingModeChange,
+                    values = HailData.WORKING_MODE_VALUES,
+                    valueToText = { it.toEntry(HailData.WORKING_MODE_VALUES, R.array.working_mode_entries) },
+                    summary = { mode ->
+                        val name = mode.toEntry(HailData.WORKING_MODE_VALUES, R.array.working_mode_entries)
+                        val detail = when (mode.substringAfterLast('_')) {
+                            HailData.DISABLE -> R.string.privacy_disable
+                            HailData.HIDE -> R.string.privacy_hide
+                            HailData.SUSPEND -> R.string.privacy_suspend
+                            HailData.STOP -> R.string.privacy_stop
+                            else -> null
+                        }
+                        if (detail == null) name else "$name\n${stringResource(detail)}"
                     },
-                    title = { Text(stringResource(R.string.reboot_safe_freezing)) },
-                    summary = { Text(stringResource(R.string.reboot_safe_freezing_summary)) },
-                    enabled = HTarget.Q,
-                    icon = { Icon(Icons.Outlined.Restore, contentDescription = null) }
+                    titleId = R.string.working_mode,
+                    icon = Icons.Outlined.Adb,
+                    type = ListPreferenceType.ALERT_DIALOG
+                )
+                item(key = HailData.REBOOT_SAFE_FREEZING) {
+                    val state = rememberPreferenceState(HailData.REBOOT_SAFE_FREEZING, false)
+                    SwitchPreference(
+                        value = state.value,
+                        onValueChange = {
+                            state.value = it
+                            com.aistra.hail.app.AppManager.backendChanged()
+                            app.setAutoFreezeService()
+                        },
+                        title = { Text(stringResource(R.string.reboot_safe_freezing)) },
+                        summary = { Text(stringResource(R.string.reboot_safe_freezing_summary)) },
+                        enabled = HTarget.Q,
+                        icon = { Icon(Icons.Outlined.Restore, contentDescription = null) }
+                    )
+                }
+                preference(key = "shizuku_connection", title = { Text(stringResource(R.string.shizuku_connection)) },
+                    summary = { Text(stringResource(shizukuSummary(shizuku))) },
+                    icon = { Icon(Icons.Outlined.Link, contentDescription = null) },
+                    onClick = {
+                        if (shizuku.status == ShizukuConnection.Status.PERMISSION_REQUIRED) {
+                            requestShizukuAuthorization(null) {}
+                        } else {
+                            val intent = requireContext().packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                            if (intent != null) openExternal(intent)
+                            else if (!shizuku.ready) HUI.showToast(R.string.shizuku_missing)
+                        }
+                    })
+                switchPreference(
+                    key = HailData.BIOMETRIC_LOGIN,
+                    defaultValue = false,
+                    onValueChange = { _, value ->
+                        if (value && !com.aistra.hail.ui.DeviceUnlock.available(requireContext())) {
+                            HUI.showToast(R.string.unlock_unavailable)
+                            false
+                        } else {
+                            if (value) resetDynamicShortcuts()
+                            true
+                        }
+                    },
+                    titleId = R.string.action_biometric,
+                    icon = Icons.Outlined.Fingerprint
                 )
             }
-            preference(key = "shizuku_connection", title = { Text(stringResource(R.string.shizuku_connection)) },
-                summary = { Text(stringResource(shizukuSummary(shizuku))) },
-                icon = { Icon(Icons.Outlined.Link, contentDescription = null) },
-                onClick = {
-                    if (shizuku.status == ShizukuConnection.Status.PERMISSION_REQUIRED) {
-                        requestShizukuAuthorization(null) {}
-                    } else {
-                        val intent = requireContext().packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                        if (intent != null) startActivity(intent)
-                        else if (!shizuku.ready) HUI.showToast(R.string.shizuku_missing)
-                    }
-                })
-            switchPreference(
-                key = HailData.BIOMETRIC_LOGIN,
-                defaultValue = false,
-                onValueChange = { _, value ->
-                    if (value && !com.aistra.hail.ui.DeviceUnlock.available(requireContext())) {
-                        HUI.showToast(R.string.unlock_unavailable)
-                        false
-                    } else {
-                        if (value) resetDynamicShortcuts()
-                        true
-                    }
-                },
-                titleId = R.string.action_biometric,
-                icon = Icons.Outlined.Fingerprint
-            )
-            horizontalDivider()
-            preferenceCategory(key = "backup", title = { Text(stringResource(R.string.backup_title)) })
-            preference(key = "backup_save", title = { Text(stringResource(R.string.backup_save)) },
-                summary = { Text(stringResource(R.string.backup_file_contents)) },
-                icon = { Icon(Icons.Outlined.Save, contentDescription = null) },
-                onClick = { saveBackup.launch("Hail-backup.json") })
-            preference(key = "backup_restore", title = { Text(stringResource(R.string.backup_restore)) },
-                icon = { Icon(Icons.Outlined.Restore, contentDescription = null) },
-                onClick = { loadBackup.launch(arrayOf("application/json", "text/*", "application/octet-stream")) })
-            horizontalDivider()
-            preferenceCategory(key = "debug", title = { Text(stringResource(R.string.debug_mode)) })
-            item(key = DecisionLog.PREF) {
-                val recording = remember { mutableStateOf(DecisionLog.enabled) }
-                SwitchPreference(value = recording.value, onValueChange = {
-                    DecisionLog.setEnabled(it)
-                    recording.value = it
-                }, title = { Text(stringResource(R.string.debug_logging)) },
-                    summary = { Text(stringResource(R.string.debug_logging_summary)) },
-                    icon = { Icon(Icons.Outlined.BugReport, contentDescription = null) })
+            if (area.shows(SettingsArea.BACKUP)) {
+                if (area == SettingsArea.ALL) horizontalDivider()
+                preferenceCategory(key = "backup", title = { Text(stringResource(R.string.backup_title)) })
+                preference(key = "backup_save", title = { Text(stringResource(R.string.backup_save)) },
+                    summary = { Text(stringResource(R.string.backup_file_contents)) },
+                    icon = { Icon(Icons.Outlined.Save, contentDescription = null) },
+                    onClick = { saveBackup.launch("Hail-backup.json") })
+                preference(key = "backup_restore", title = { Text(stringResource(R.string.backup_restore)) },
+                    icon = { Icon(Icons.Outlined.Restore, contentDescription = null) },
+                    onClick = { loadBackup.launch(arrayOf("application/json", "text/*", "application/octet-stream")) })
             }
-            item(key = "diagnostic_detail") {
-                val detail = remember { mutableStateOf(DecisionLog.verbosity) }
-                ListPreference(value = detail.value, onValueChange = {
-                    DecisionLog.setVerbosity(it)
-                    detail.value = it
-                }, values = DecisionLog.Verbosity.entries,
-                    title = { Text(stringResource(R.string.debug_verbosity)) },
-                    summary = { Text(stringResource(R.string.debug_verbosity_help)) },
-                    icon = { Icon(Icons.AutoMirrored.Outlined.ManageSearch, contentDescription = null) },
-                    type = ListPreferenceType.ALERT_DIALOG,
-                    valueToText = { AnnotatedString(getString(if (it == DecisionLog.Verbosity.SUMMARY)
-                        R.string.debug_verbosity_summary else R.string.debug_verbosity_verbose)) })
-            }
-            preference(key = "erase_debug_log", title = { Text(stringResource(R.string.erase_debug_log)) },
-                icon = { Icon(Icons.Outlined.CleaningServices, contentDescription = null) },
-                onClick = {
-                    PrivateDialogBuilder(requireContext()).setMessage(R.string.erase_debug_confirm)
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(R.string.erase_debug_log) { _, _ ->
-                            lifecycleScope.launch {
-                                runCatching { DecisionLog.clear() }
-                                    .onSuccess { HUI.showToast(R.string.debug_log_cleared) }
-                                    .onFailure { HUI.showToast(R.string.debug_clear_failed) }
-                            }
-                        }.show()
-                })
-            preference(key = "export_debug_log", title = { Text(stringResource(R.string.debug_export)) },
-                summary = { Text(stringResource(R.string.debug_file_contents)) },
-                icon = { Icon(Icons.Outlined.SaveAlt, contentDescription = null) },
-                onClick = { saveDebugLog.launch(DecisionLog.suggestedName()) })
-            horizontalDivider()
-            preferenceCategory(key = "customize", title = { Text(text = stringResource(R.string.title_customize)) })
-            preference(
-                key = HailData.APP_THEME,
-                title = { Text(stringResource(R.string.app_theme)) },
-                summary = { Text(stringResource(R.string.theme_dark_grey)) },
-                icon = { Icon(Icons.Outlined.DarkMode, contentDescription = null) }
-            )
-            listPreference(
-                key = HailData.ICON_PACK,
-                defaultValue = HailData.ACTION_NONE,
-                onValueChange = { _, _ ->
-                    AppIconCache.clear()
-                    true
-                },
-                values = mutableListOf(HailData.ACTION_NONE).apply {
-                    addAll(Intent(Intent.ACTION_MAIN).addCategory("com.anddoes.launcher.THEME").let {
-                        if (HTarget.T) app.packageManager.queryIntentActivities(
-                            it, PackageManager.ResolveInfoFlags.of(0)
-                        ) else app.packageManager.queryIntentActivities(it, 0)
-                    }.map { it.activityInfo.packageName })
-                },
-                titleId = R.string.icon_pack,
-                icon = Icons.Outlined.Palette,
-                summary = { iconPackName(it) },
-                valueToText = ::iconPackName
-            )
-            switchPreference(
-                key = HailData.GRAYSCALE_ICON,
-                defaultValue = true,
-                titleId = R.string.grayscale_icon,
-                icon = Icons.Outlined.FilterBAndW
-            )
-            switchPreference(
-                key = HailData.COMPACT_ICON,
-                defaultValue = false,
-                titleId = R.string.compact_icon,
-                icon = Icons.Outlined.Apps
-            )
-            switchPreference(
-                key = HailData.SYNTHESIZE_ADAPTIVE_ICONS,
-                defaultValue = false,
-                titleId = R.string.synthesize_adaptive_icons,
-                icon = Icons.Outlined.Layers
-            )
-            sliderPreference(
-                key = HailData.HOME_FONT_SIZE,
-                defaultValue = 14f,
-                title = { Text(text = stringResource(R.string.home_font_size)) },
-                valueRange = 11f..16f,
-                valueSteps = 4,
-                icon = { Icon(imageVector = Icons.Outlined.TextFields, contentDescription = null) },
-                valueText = { Text(text = "%.0f".format(it)) },
-            )
-            switchPreference(
-                key = HailData.FUZZY_SEARCH,
-                defaultValue = false,
-                titleId = R.string.fuzzy_search,
-                icon = Icons.AutoMirrored.Outlined.ManageSearch
-            )
-            switchPreference(
-                key = HailData.NINE_KEY_SEARCH,
-                defaultValue = false,
-                titleId = R.string.nine_key,
-                icon = Icons.Outlined.Dialpad
-            )
-            listPreference(
-                key = HailData.TILE_ACTION,
-                defaultValue = HailData.tileAction,
-                values = HailData.TILE_ACTION_VALUES,
-                entriesId = R.array.tile_action_entries,
-                titleId = R.string.tile_action,
-                icon = Icons.Outlined.DashboardCustomize
-            )
-            horizontalDivider()
-            preferenceCategory(key = "auto_freeze", title = { Text(text = stringResource(R.string.auto_freeze)) })
-            switchPreference(
-                rememberState = { autoFreezeAfterLock },
-                onValueChange = { _, value ->
-                    if (value && !HSystem.checkOpUsageStats(requireContext())) {
-                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        false
-                    } else {
-                        app.setAutoFreezeService(value)
-                        true
-                    }
-                },
-                titleId = R.string.auto_freeze_after_lock,
-                icon = Icons.Outlined.ScreenLockPortrait
-            )
-            sliderPreference(
-                key = HailData.AUTO_FREEZE_DELAY,
-                defaultValue = 0f,
-                title = { Text(text = stringResource(R.string.auto_freeze_delay)) },
-                valueRange = 0f..30f,
-                valueSteps = 29,
-                enabled = { autoFreezeAfterLock.value },
-                icon = { Icon(imageVector = Icons.Outlined.LockClock, contentDescription = null) },
-                valueText = { Text(text = "%.0f".format(it)) },
-            )
-            switchPreference(
-                key = HailData.SKIP_WHILE_CHARGING,
-                defaultValue = false,
-                titleId = R.string.skip_while_charging,
-                enabled = autoFreezeAfterLock.value,
-                icon = Icons.Outlined.BatteryChargingFull
-            )
-            preference(
-                key = "screen_off_foreground_protection",
-                title = { Text(stringResource(R.string.screen_off_foreground_protection)) },
-                summary = { Text(stringResource(if (usageAccessGranted.value)
-                    R.string.screen_off_foreground_protection_ready else R.string.screen_off_foreground_protection_setup)) },
-                icon = { Icon(imageVector = Icons.Outlined.Android, contentDescription = null) },
-                onClick = {
-                    startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (area.shows(SettingsArea.DIAGNOSTICS)) {
+                if (area == SettingsArea.ALL) horizontalDivider()
+                preferenceCategory(key = "debug", title = { Text(stringResource(R.string.debug_mode)) })
+                item(key = DecisionLog.PREF) {
+                    val recording = remember { mutableStateOf(DecisionLog.enabled) }
+                    SwitchPreference(value = recording.value, onValueChange = {
+                        DecisionLog.setEnabled(it)
+                        recording.value = it
+                    }, title = { Text(stringResource(R.string.debug_logging)) },
+                        summary = { Text(stringResource(R.string.debug_logging_summary)) },
+                        icon = { Icon(Icons.Outlined.BugReport, contentDescription = null) })
                 }
-            )
-            switchPreference(
-                key = HailData.SKIP_FOREGROUND_APP,
-                defaultValue = false,
-                onValueChange = { _, value ->
-                    if (value && !HSystem.checkOpUsageStats(requireContext())) {
-                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        false
-                    } else true
-                },
-                titleId = R.string.skip_foreground_manual,
-                icon = Icons.Outlined.Android
-            )
-            switchPreference(
-                key = HailData.SKIP_NOTIFYING_APP,
-                defaultValue = false,
-                onValueChange = { _, value ->
-                    val isGranted = NotificationManagerCompat.getEnabledListenerPackages(requireContext())
-                        .contains(requireContext().packageName)
-                    if (value && !isGranted) {
-                        app.setAutoFreezeServiceEnabled(true)
-                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        false
-                    } else true
-                },
-                titleId = R.string.skip_notifying_app,
-                enabled = autoFreezeAfterLock.value,
-                icon = Icons.Outlined.NotificationsActive
-            )
-            horizontalDivider()
-            preferenceCategory(key = "shortcuts", title = { Text(text = stringResource(R.string.title_shortcuts)) })
-            switchPreference(key = HailData.RECENT_SHORTCUTS, defaultValue = false,
-                titleId = R.string.recent_shortcuts, icon = Icons.Outlined.AppShortcut,
-                onValueChange = { _, enabled ->
-                    if (!enabled) app.clearRecentShortcuts()
-                    true
-                })
-            preference(
-                key = "add_pin_shortcut",
-                title = { Text(text = stringResource(R.string.action_add_pin_shortcut)) },
-                icon = { Icon(imageVector = Icons.AutoMirrored.Outlined.Shortcut, contentDescription = null) },
-                onClick = ::addPinShortcut
-            )
-            preference(
-                key = "add_all_app_shortcuts",
-                title = { Text(stringResource(R.string.add_all_app_shortcuts)) },
-                summary = { Text(stringResource(R.string.add_all_app_shortcuts_summary)) },
-                icon = { Icon(Icons.Outlined.Apps, contentDescription = null) },
-                onClick = { ShortcutBatchActivity.launch(requireContext()) }
-            )
-            preference(
-                key = "shortcut_assistant",
-                title = { Text(stringResource(R.string.shortcut_assistant_settings_title)) },
-                summary = {
-                    Text(stringResource(if (shortcutAssistantEnabled.value)
-                        R.string.shortcut_assistant_settings_ready else R.string.shortcut_assistant_settings_setup))
-                },
-                icon = { Icon(Icons.Outlined.AccessibilityNew, contentDescription = null) },
-                onClick = { ShortcutPinAccessibilityService.openSettings(requireContext()) }
-            )
-            preference(
-                key = "refresh_home_surfaces",
-                title = { Text(stringResource(R.string.home_surfaces_repair)) },
-                summary = { Text(stringResource(repairMessage.value)) },
-                icon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
-                onClick = {
-                    if (homeSurfaceRepairJob?.isActive != true) {
-                        homeSurfaceRepairJob = viewLifecycleOwner.lifecycleScope.launch {
-                            repairMessage.value = R.string.home_surfaces_refreshing
-                            val refreshed = try {
-                                withContext(Dispatchers.IO) {
-                                    AllAppsWidget.refresh(app)
-                                    HShortcuts.refreshPinnedAppShortcuts(regenerateIcons = true)
+                item(key = "diagnostic_detail") {
+                    val detail = remember { mutableStateOf(DecisionLog.verbosity) }
+                    ListPreference(value = detail.value, onValueChange = {
+                        DecisionLog.setVerbosity(it)
+                        detail.value = it
+                    }, values = DecisionLog.Verbosity.entries,
+                        title = { Text(stringResource(R.string.debug_verbosity)) },
+                        summary = { Text(stringResource(R.string.debug_verbosity_help)) },
+                        icon = { Icon(Icons.AutoMirrored.Outlined.ManageSearch, contentDescription = null) },
+                        type = ListPreferenceType.ALERT_DIALOG,
+                        valueToText = { AnnotatedString(getString(if (it == DecisionLog.Verbosity.SUMMARY)
+                            R.string.debug_verbosity_summary else R.string.debug_verbosity_verbose)) })
+                }
+                preference(key = "erase_debug_log", title = { Text(stringResource(R.string.erase_debug_log)) },
+                    icon = { Icon(Icons.Outlined.CleaningServices, contentDescription = null) },
+                    onClick = {
+                        PrivateDialogBuilder(requireContext()).setMessage(R.string.erase_debug_confirm)
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .setPositiveButton(R.string.erase_debug_log) { _, _ ->
+                                lifecycleScope.launch {
+                                    runCatching { DecisionLog.clear() }
+                                        .onSuccess { HUI.showToast(R.string.debug_log_cleared) }
+                                        .onFailure { HUI.showToast(R.string.debug_clear_failed) }
                                 }
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (error: Exception) {
-                                HLog.e(error)
-                                false
+                            }.show()
+                    })
+                if (com.aistra.hail.BuildConfig.APPLICATION_ID == "com.aistra.hail.debug" &&
+                    com.aistra.hail.rog.RogDevice.isAsus) {
+                    preference(key = "preview_live_power", title = { Text(stringResource(R.string.preview_live_power)) },
+                        summary = { Text(stringResource(R.string.preview_live_summary)) },
+                        icon = { Icon(Icons.Outlined.BugReport, contentDescription = null) },
+                        onClick = {
+                            val gate = (activity as? com.aistra.hail.ui.main.MainActivity)?.liveReading
+                            if (gate != null) {
+                                if (com.aistra.hail.utils.DiagnosticPrivacy.enabled(app)) {
+                                    gate.revoke()
+                                    HUI.showToast(R.string.preview_power_private)
+                                } else {
+                                    val active = gate.allowed(android.os.SystemClock.elapsedRealtime())
+                                    PrivateDialogBuilder(requireContext()).setTitle(R.string.preview_live_power)
+                                        .setMessage(if (active) R.string.preview_live_active else R.string.preview_live_notice)
+                                        .setPositiveButton(if (active) R.string.preview_live_revoke else R.string.preview_live_allow) { _, _ ->
+                                            if (active) gate.revoke() else gate.allow(android.os.SystemClock.elapsedRealtime())
+                                            HUI.showToast(if (active) R.string.preview_live_off else R.string.preview_live_on)
+                                        }.setNegativeButton(android.R.string.cancel, null).show()
+                                }
                             }
-                            repairMessage.value = if (refreshed) R.string.home_surfaces_refreshed
-                                else R.string.home_surfaces_refresh_failed
+                        })
+                    preference(key = "preview_power_export", title = { Text(stringResource(R.string.preview_power_export)) },
+                        summary = { Text(stringResource(R.string.preview_power_summary)) },
+                        icon = { Icon(Icons.Outlined.SaveAlt, contentDescription = null) },
+                        onClick = {
+                            if (com.aistra.hail.utils.DiagnosticPrivacy.enabled(app)) {
+                                HUI.showToast(R.string.preview_power_private)
+                            } else {
+                                val phases = arrayOf("Unavailable", "Before", "Offline", "After", "Final")
+                                PrivateDialogBuilder(requireContext()).setTitle(R.string.preview_power_phase)
+                                    .setItems(phases) { _, index ->
+                                        savePreviewEvidence.launch("Hail-Preview-${phases[index]}.jsonl")
+                                    }.setNegativeButton(android.R.string.cancel, null).show()
+                            }
+                        })
+                }
+                preference(key = "export_debug_log", title = { Text(stringResource(R.string.debug_export)) },
+                    summary = { Text(stringResource(R.string.debug_file_contents)) },
+                    icon = { Icon(Icons.Outlined.SaveAlt, contentDescription = null) },
+                    onClick = { saveDebugLog.launch(DecisionLog.suggestedName()) })
+            }
+            if (area.shows(SettingsArea.DISPLAY)) {
+                if (area == SettingsArea.ALL) horizontalDivider()
+                preferenceCategory(key = "customize", title = { Text(text = stringResource(R.string.title_customize)) })
+                preference(
+                    key = HailData.APP_THEME,
+                    title = { Text(stringResource(R.string.app_theme)) },
+                    summary = { Text(stringResource(R.string.theme_dark_grey)) },
+                    icon = { Icon(Icons.Outlined.DarkMode, contentDescription = null) }
+                )
+                listPreference(
+                    key = HailData.ICON_PACK,
+                    defaultValue = HailData.ACTION_NONE,
+                    onValueChange = { _, _ ->
+                        AppIconCache.clear()
+                        true
+                    },
+                    values = mutableListOf(HailData.ACTION_NONE).apply {
+                        addAll(Intent(Intent.ACTION_MAIN).addCategory("com.anddoes.launcher.THEME").let {
+                            if (HTarget.T) app.packageManager.queryIntentActivities(
+                                it, PackageManager.ResolveInfoFlags.of(0)
+                            ) else app.packageManager.queryIntentActivities(it, 0)
+                        }.map { it.activityInfo.packageName })
+                    },
+                    titleId = R.string.icon_pack,
+                    icon = Icons.Outlined.Palette,
+                    summary = { iconPackName(it) },
+                    valueToText = ::iconPackName
+                )
+                switchPreference(
+                    key = HailData.GRAYSCALE_ICON,
+                    defaultValue = true,
+                    titleId = R.string.grayscale_icon,
+                    icon = Icons.Outlined.FilterBAndW
+                )
+                switchPreference(
+                    key = HailData.COMPACT_ICON,
+                    defaultValue = false,
+                    titleId = R.string.compact_icon,
+                    icon = Icons.Outlined.Apps
+                )
+                switchPreference(
+                    key = HailData.SYNTHESIZE_ADAPTIVE_ICONS,
+                    defaultValue = false,
+                    titleId = R.string.synthesize_adaptive_icons,
+                    icon = Icons.Outlined.Layers
+                )
+                sliderPreference(
+                    key = HailData.HOME_FONT_SIZE,
+                    defaultValue = 14f,
+                    title = { Text(text = stringResource(R.string.home_font_size)) },
+                    valueRange = 11f..16f,
+                    valueSteps = 4,
+                    icon = { Icon(imageVector = Icons.Outlined.TextFields, contentDescription = null) },
+                    valueText = { Text(text = "%.0f".format(it)) },
+                )
+                switchPreference(
+                    key = HailData.FUZZY_SEARCH,
+                    defaultValue = false,
+                    titleId = R.string.fuzzy_search,
+                    icon = Icons.AutoMirrored.Outlined.ManageSearch
+                )
+                switchPreference(
+                    key = HailData.NINE_KEY_SEARCH,
+                    defaultValue = false,
+                    titleId = R.string.nine_key,
+                    icon = Icons.Outlined.Dialpad
+                )
+                listPreference(
+                    key = HailData.TILE_ACTION,
+                    defaultValue = HailData.tileAction,
+                    values = HailData.TILE_ACTION_VALUES,
+                    entriesId = R.array.tile_action_entries,
+                    titleId = R.string.tile_action,
+                    icon = Icons.Outlined.DashboardCustomize
+                )
+            }
+            if (area.shows(SettingsArea.FREEZE)) {
+                if (area == SettingsArea.ALL) horizontalDivider()
+                preferenceCategory(key = "auto_freeze", title = { Text(text = stringResource(R.string.auto_freeze)) })
+                switchPreference(
+                    rememberState = { autoFreezeAfterLock },
+                    onValueChange = { _, value ->
+                        if (value && !HSystem.checkOpUsageStats(requireContext())) {
+                            openExternal(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            false
+                        } else {
+                            app.setAutoFreezeService(value)
+                            true
+                        }
+                    },
+                    titleId = R.string.auto_freeze_after_lock,
+                    icon = Icons.Outlined.ScreenLockPortrait
+                )
+                sliderPreference(
+                    key = HailData.AUTO_FREEZE_DELAY,
+                    defaultValue = 0f,
+                    title = { Text(text = stringResource(R.string.auto_freeze_delay)) },
+                    valueRange = 0f..30f,
+                    valueSteps = 29,
+                    enabled = { autoFreezeAfterLock.value },
+                    icon = { Icon(imageVector = Icons.Outlined.LockClock, contentDescription = null) },
+                    valueText = { Text(text = "%.0f".format(it)) },
+                )
+                switchPreference(
+                    key = HailData.SKIP_WHILE_CHARGING,
+                    defaultValue = false,
+                    titleId = R.string.skip_while_charging,
+                    icon = Icons.Outlined.BatteryChargingFull
+                )
+                preference(
+                    key = "screen_off_foreground_protection",
+                    title = { Text(stringResource(R.string.screen_off_foreground_protection)) },
+                    summary = { Text(stringResource(if (usageAccessGranted.value)
+                        R.string.screen_off_foreground_protection_ready else R.string.screen_off_foreground_protection_setup)) },
+                    icon = { Icon(imageVector = Icons.Outlined.Android, contentDescription = null) },
+                    onClick = {
+                        openExternal(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                )
+                switchPreference(
+                    key = HailData.SKIP_FOREGROUND_APP,
+                    defaultValue = false,
+                    onValueChange = { _, value ->
+                        if (value && !HSystem.checkOpUsageStats(requireContext())) {
+                            openExternal(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            false
+                        } else true
+                    },
+                    titleId = R.string.skip_foreground_manual,
+                    icon = Icons.Outlined.Android
+                )
+                switchPreference(
+                    key = HailData.SKIP_NOTIFYING_APP,
+                    defaultValue = false,
+                    onValueChange = { _, value ->
+                        val isGranted = NotificationManagerCompat.getEnabledListenerPackages(requireContext())
+                            .contains(requireContext().packageName)
+                        if (value && !isGranted) {
+                            app.setAutoFreezeServiceEnabled(true)
+                            openExternal(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            false
+                        } else true
+                    },
+                    titleId = R.string.skip_notifying_app,
+                    icon = Icons.Outlined.NotificationsActive
+                )
+            }
+            if (area.shows(SettingsArea.SHORTCUTS)) {
+                if (area == SettingsArea.ALL) horizontalDivider()
+                preferenceCategory(key = "shortcuts", title = { Text(text = stringResource(R.string.title_shortcuts)) })
+                switchPreference(key = HailData.RECENT_SHORTCUTS, defaultValue = false,
+                    titleId = R.string.recent_shortcuts, icon = Icons.Outlined.AppShortcut,
+                    onValueChange = { _, enabled ->
+                        if (!enabled) app.clearRecentShortcuts()
+                        true
+                    })
+                preference(
+                    key = "add_pin_shortcut",
+                    title = { Text(text = stringResource(R.string.action_add_pin_shortcut)) },
+                    icon = { Icon(imageVector = Icons.AutoMirrored.Outlined.Shortcut, contentDescription = null) },
+                    onClick = ::addPinShortcut
+                )
+                preference(
+                    key = "add_all_app_shortcuts",
+                    title = { Text(stringResource(R.string.add_all_app_shortcuts)) },
+                    summary = { Text(stringResource(R.string.add_all_app_shortcuts_summary)) },
+                    icon = { Icon(Icons.Outlined.Apps, contentDescription = null) },
+                    onClick = { ShortcutBatchActivity.launch(requireContext()) }
+                )
+                preference(
+                    key = "shortcut_assistant",
+                    title = { Text(stringResource(R.string.shortcut_assistant_settings_title)) },
+                    summary = {
+                        Text(stringResource(if (shortcutAssistantEnabled.value)
+                            R.string.shortcut_assistant_settings_ready else R.string.shortcut_assistant_settings_setup))
+                    },
+                    icon = { Icon(Icons.Outlined.AccessibilityNew, contentDescription = null) },
+                    onClick = { ShortcutPinAccessibilityService.openSettings(requireContext()) }
+                )
+                preference(
+                    key = "refresh_home_surfaces",
+                    title = { Text(stringResource(R.string.home_surfaces_repair)) },
+                    summary = { Text(stringResource(repairMessage.value)) },
+                    icon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
+                    onClick = {
+                        if (homeSurfaceRepairJob?.isActive != true) {
+                            homeSurfaceRepairJob = viewLifecycleOwner.lifecycleScope.launch {
+                                repairMessage.value = R.string.home_surfaces_refreshing
+                                val refreshed = try {
+                                    withContext(Dispatchers.IO) {
+                                        AllAppsWidget.refresh(app)
+                                        HShortcuts.refreshPinnedAppShortcuts(regenerateIcons = true)
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    HLog.e(error)
+                                    false
+                                }
+                                repairMessage.value = if (refreshed) R.string.home_surfaces_refreshed
+                                    else R.string.home_surfaces_refresh_failed
+                            }
                         }
                     }
-                }
-            )
-            preference(key = "launcher_backup_restore_help",
-                title = { Text(stringResource(R.string.launcher_backup_restore_title)) },
-                summary = { Text(stringResource(if (showLauncherRestoreHelp.value)
-                    R.string.launcher_backup_restore_steps else R.string.launcher_backup_restore_summary)) },
-                icon = { Icon(Icons.Outlined.Restore, contentDescription = null) },
-                onClick = { showLauncherRestoreHelp.value = !showLauncherRestoreHelp.value })
-            listPreference(
-                key = HailData.DYNAMIC_SHORTCUT_ACTION,
-                defaultValue = HailData.ACTION_NONE,
-                onValueChange = { _, action ->
-                    HShortcuts.removeAllDynamicShortcuts()
-                    HShortcuts.addDynamicShortcutAction(action)
-                    true
-                },
-                values = HailData.DYNAMIC_SHORTCUT_ACTIONS,
-                entriesId = R.array.dynamic_shortcut_entries,
-                titleId = R.string.dynamic_shortcut_action,
-                icon = Icons.Outlined.AppShortcut
-            )
-            preference(
-                key = "clear_dynamic_shortcuts",
-                title = { Text(text = stringResource(R.string.action_clear_dynamic_shortcuts)) },
-                icon = { Icon(imageVector = Icons.Outlined.CleaningServices, contentDescription = null) },
-                onClick = ::resetDynamicShortcuts
-            )
+                )
+                preference(key = "launcher_backup_restore_help",
+                    title = { Text(stringResource(R.string.launcher_backup_restore_title)) },
+                    summary = { Text(stringResource(if (showLauncherRestoreHelp.value)
+                        R.string.launcher_backup_restore_steps else R.string.launcher_backup_restore_summary)) },
+                    icon = { Icon(Icons.Outlined.Restore, contentDescription = null) },
+                    onClick = { showLauncherRestoreHelp.value = !showLauncherRestoreHelp.value })
+                listPreference(
+                    key = HailData.DYNAMIC_SHORTCUT_ACTION,
+                    defaultValue = HailData.ACTION_NONE,
+                    onValueChange = { _, action ->
+                        HShortcuts.removeAllDynamicShortcuts()
+                        HShortcuts.addDynamicShortcutAction(action)
+                        true
+                    },
+                    values = HailData.DYNAMIC_SHORTCUT_ACTIONS,
+                    entriesId = R.array.dynamic_shortcut_entries,
+                    titleId = R.string.dynamic_shortcut_action,
+                    icon = Icons.Outlined.AppShortcut
+                )
+                preference(
+                    key = "clear_dynamic_shortcuts",
+                    title = { Text(text = stringResource(R.string.action_clear_dynamic_shortcuts)) },
+                    icon = { Icon(imageVector = Icons.Outlined.CleaningServices, contentDescription = null) },
+                    onClick = ::resetDynamicShortcuts
+                )
+            }
         }
     }
 
@@ -508,7 +561,14 @@ class SettingsFragment : MainFragment(), MenuProvider {
                     }
                     BackupViewModel.State.Busy -> CircularProgressIndicator()
                     BackupViewModel.State.Saved -> Text(stringResource(R.string.backup_saved))
-                    is BackupViewModel.State.Restored -> Text(stringResource(R.string.backup_restored))
+                    is BackupViewModel.State.Restored -> Column {
+                        Text(stringResource(if (current.partial) R.string.backup_partial_restore else R.string.backup_restored))
+                        current.changed?.let { changed ->
+                            Text(stringResource(R.string.backup_state_results, changed, current.unchanged,
+                                current.unavailable, current.notInstalled, current.failed))
+                        }
+                        if (current.shortcutsFailed) Text(stringResource(R.string.backup_shortcut_failure))
+                    }
                     else -> Text(stringResource(R.string.backup_failed))
                 }
             },
@@ -604,7 +664,17 @@ class SettingsFragment : MainFragment(), MenuProvider {
         valueToText = { it.toEntry(values, entriesId) })
 
     private fun String.toEntry(values: List<String>, @ArrayRes entriesId: Int): String =
-        resources.getStringArray(entriesId)[values.indexOf(this)]
+        resources.getStringArray(entriesId).getOrNull(values.indexOf(this)) ?: this
+
+    private fun openExternal(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (error: android.content.ActivityNotFoundException) {
+            HUI.showToast(R.string.activity_not_found)
+        } catch (error: SecurityException) {
+            HUI.showToast(R.string.activity_not_found)
+        }
+    }
 
     private fun resetDynamicShortcuts() {
         HShortcuts.removeAllDynamicShortcuts()
@@ -691,8 +761,8 @@ class SettingsFragment : MainFragment(), MenuProvider {
 
     fun onWorkingModeChange(rememberState: MutableState<String>, mode: String): Boolean {
         // A delayed grant must not overwrite a different mode selected while the dialog was open.
-        modeRequestGeneration++
-        shizukuPermissionJob?.cancel()
+        val ticket = requests.next()
+        modePermissionJob?.cancel()
         val trace = DecisionLog.begin("settings", "select_mode", mode)
         trace?.event("mode_requested", null, "previousMode" to HailData.workingMode)
         fun decision(accepted: Boolean, reason: String): Boolean {
@@ -711,13 +781,17 @@ class SettingsFragment : MainFragment(), MenuProvider {
                 return decision(false, "Device owner is inactive")
             }
 
-            mode.startsWith(HailData.DHIZUKU) -> return runCatching {
-                Dhizuku.init(app)
-                when {
-                    Dhizuku.isPermissionGranted() -> decision(true, "Dhizuku permission granted")
-                    else -> {
-                        lifecycleScope.launch {
-                            val result = callbackFlow {
+            mode.startsWith(HailData.DHIZUKU) -> {
+                if (!HTarget.O) {
+                    HUI.showToast(R.string.dhizuku_android_requirement)
+                    return decision(false, "Package delegation requires Android 8 or later")
+                }
+                modePermissionJob = viewLifecycleOwner.lifecycleScope.launch {
+                    try {
+                        val ready = withContext(Dispatchers.IO) { Dhizuku.init(app) }
+                        if (!requests.current(ticket)) return@launch
+                        val granted = ready && (Dhizuku.isPermissionGranted() || withTimeoutOrNull(60_000) {
+                            callbackFlow {
                                 Dhizuku.requestPermission(object : DhizukuRequestPermissionListener() {
                                     override fun onRequestPermission(grantResult: Int) {
                                         trySendBlocking(grantResult == PackageManager.PERMISSION_GRANTED)
@@ -725,20 +799,20 @@ class SettingsFragment : MainFragment(), MenuProvider {
                                 })
                                 awaitClose()
                             }.first()
-                            decision(result, "Dhizuku permission response")
-                            if (result) {
-                                rememberState.value = mode
-                                if (HTarget.O) HDhizuku.setDelegatedScopes()
-                            }
-                        }
-                        decision(false, "Waiting for Dhizuku permission")
+                        } == true)
+                        if (!requests.current(ticket)) return@launch
+                        val allowed = granted && Dhizuku.isPermissionGranted() && HDhizuku.setDelegatedScopes()
+                        decision(allowed, "Dhizuku permission and package delegation response")
+                        if (allowed) rememberState.value = mode else HUI.showToast(R.string.permission_denied)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        trace?.error("mode_check_failed", null, error)
+                        HLog.e(error)
+                        if (requests.current(ticket)) HUI.showToast(R.string.permission_denied)
                     }
                 }
-            }.getOrElse {
-                trace?.error("mode_check_failed", null, it)
-                HLog.e(it)
-                HUI.showToast(R.string.permission_denied)
-                false
+                return decision(false, "Checking Dhizuku permissions")
             }
 
             mode.startsWith(HailData.SU) -> if (!HShell.checkSU) {
@@ -765,29 +839,29 @@ class SettingsFragment : MainFragment(), MenuProvider {
                 return decision(false, "Checking Shizuku connection and permission")
             }
 
-            mode.startsWith(HailData.ISLAND) -> return runCatching {
-                when {
-                    mode == HailData.MODE_ISLAND_HIDE && HIsland.freezePermissionGranted() -> decision(true, "Island freeze permission granted")
-                    mode == HailData.MODE_ISLAND_SUSPEND && HIsland.suspendPermissionGranted() -> decision(true, "Island suspend permission granted")
-                    else -> {
-                        lifecycleScope.launch {
-                            requestPermissionLauncher.launch(
-                                if (mode == HailData.MODE_ISLAND_HIDE) HIsland.PERMISSION_FREEZE_PACKAGE
-                                else HIsland.PERMISSION_SUSPEND_PACKAGE
-                            )
-                        }
-                        decision(false, "Waiting for Island permission")
-                    }
+            mode.startsWith(HailData.ISLAND) -> {
+                val hide = mode == HailData.MODE_ISLAND_HIDE
+                fun granted() = if (hide) HIsland.freezePermissionGranted() else HIsland.suspendPermissionGranted()
+                if (!HTarget.N || !HIsland.checkOwnerApp()) {
+                    HUI.showToast(R.string.island_owner_required)
+                    return decision(false, "Island profile owner unavailable")
                 }
-            }.getOrElse {
-                trace?.error("mode_check_failed", null, it)
-                HLog.e(it)
-                HUI.showToast(R.string.permission_denied)
-                false
-            }.also {
-                if (it) {
-                    HIsland.checkOwnerApp()
+                if (granted()) return decision(true, "Island permission already granted")
+                if (!requests.beginIsland(ticket) { accepted ->
+                        val authorized = accepted && granted() && HIsland.checkOwnerApp()
+                        decision(authorized, "Island permission and profile owner response")
+                        if (authorized) rememberState.value = mode else HUI.showToast(R.string.permission_denied)
+                    }) return decision(false, "Another Island request is pending")
+                try {
+                    requestPermissionLauncher.launch(if (hide) HIsland.PERMISSION_FREEZE_PACKAGE
+                        else HIsland.PERMISSION_SUSPEND_PACKAGE)
+                } catch (error: RuntimeException) {
+                    trace?.error("mode_check_failed", null, error)
+                    HLog.e(error)
+                    requests.finishIsland(false)
+                    return false
                 }
+                return decision(false, "Waiting for Island permission")
             }
 
             mode.startsWith(HailData.PRIVAPP) -> {
@@ -817,12 +891,12 @@ class SettingsFragment : MainFragment(), MenuProvider {
     }
 
     private fun requestShizukuAuthorization(trace: DecisionTrace?, onAuthorized: () -> Unit) {
-        shizukuPermissionJob?.cancel()
-        val request = ++modeRequestGeneration
-        shizukuPermissionJob = viewLifecycleOwner.lifecycleScope.launch {
+        modePermissionJob?.cancel()
+        val request = requests.next()
+        modePermissionJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
                 val allowed = ShizukuConnection.requestPermission()
-                if (request != modeRequestGeneration) return@launch
+                if (!requests.current(request)) return@launch
                 trace?.event("mode_decision", null, "accepted" to allowed,
                     "reason" to "Shizuku connection and permission response")
                 if (allowed) onAuthorized() else {
@@ -842,9 +916,9 @@ class SettingsFragment : MainFragment(), MenuProvider {
     }
 
     override fun onDestroyView() {
-        modeRequestGeneration++
-        shizukuPermissionJob?.cancel()
-        shizukuPermissionJob = null
+        requests.stop()
+        modePermissionJob?.cancel()
+        modePermissionJob = null
         homeSurfaceRepairJob?.cancel()
         homeSurfaceRepairJob = null
         super.onDestroyView()
@@ -853,9 +927,10 @@ class SettingsFragment : MainFragment(), MenuProvider {
     override fun onMenuItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_remove_owner -> (requireActivity() as MainActivity).ownerRemoveDialog()
-            R.id.action_help -> HUI.openLink(HailData.URL_README)
+            R.id.action_help -> if (!HUI.openLink(HailData.URL_README)) HUI.showToast(R.string.activity_not_found)
+            else -> return false
         }
-        return false
+        return true
     }
 
     override fun onCreateMenu(menu: Menu, inflater: MenuInflater) {

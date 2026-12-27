@@ -1,0 +1,53 @@
+// Preview-only lower bounds. A constraint does not introduce an absent dependency,
+// force a downgrade, or change the dependency graph of the API 23 release.
+if (providers.gradleProperty("localPreview").orNull.toBoolean() ||
+    providers.gradleProperty("modernLibraries").orNull.toBoolean()) {
+    dependencies {
+        constraints {
+            add("androidTestImplementation", "org.hamcrest:hamcrest-core:3.0")
+            add("implementation", "androidx.annotation:annotation-experimental:1.6.0")
+            add("implementation", "androidx.annotation:annotation:1.11.0")
+            add("implementation", "androidx.autofill:autofill:1.3.0")
+            add("implementation", "androidx.collection:collection-ktx:1.7.0")
+            add("implementation", "androidx.collection:collection:1.7.0")
+            add("implementation", "androidx.compose.runtime:runtime-annotation:1.13.1")
+            add("implementation", "androidx.concurrent:concurrent-futures-ktx:1.3.0")
+            add("implementation", "androidx.concurrent:concurrent-futures:1.3.0")
+            add("implementation", "androidx.coordinatorlayout:coordinatorlayout:1.4.0")
+            add("implementation", "androidx.customview:customview-poolingcontainer:1.1.0")
+            add("implementation", "androidx.drawerlayout:drawerlayout:1.2.0")
+            add("implementation", "androidx.emoji2:emoji2-views-helper:1.7.0")
+            add("implementation", "androidx.emoji2:emoji2:1.7.0")
+            add("implementation", "androidx.fragment:fragment-ktx:1.9.2")
+            add("implementation", "androidx.fragment:fragment:1.9.2")
+            add("implementation", "androidx.graphics:graphics-shapes:1.1.0")
+            add("implementation", "androidx.loader:loader:1.2.0")
+            add("implementation", "androidx.navigationevent:navigationevent-compose:1.2.0")
+            add("implementation", "androidx.navigationevent:navigationevent:1.2.0")
+            add("implementation", "androidx.profileinstaller:profileinstaller:1.4.1")
+            add("implementation", "androidx.recyclerview:recyclerview:1.4.0")
+            add("implementation", "androidx.room:room-common:2.8.5")
+            add("implementation", "androidx.room:room-runtime:2.8.5")
+            add("implementation", "androidx.savedstate:savedstate-ktx:1.5.0")
+            add("implementation", "androidx.savedstate:savedstate:1.5.0")
+            add("implementation", "androidx.sqlite:sqlite-framework:2.7.1")
+            add("implementation", "androidx.sqlite:sqlite:2.7.1")
+            add("implementation", "androidx.startup:startup-runtime:1.2.0")
+            add("implementation", "androidx.tracing:tracing-ktx:2.0.5")
+            add("implementation", "androidx.tracing:tracing:2.0.5")
+            add("implementation", "androidx.transition:transition:1.7.2")
+            add("implementation", "androidx.vectordrawable:vectordrawable-animated:1.2.0")
+            add("implementation", "androidx.vectordrawable:vectordrawable:1.2.0")
+            add("implementation", "androidx.versionedparcelable:versionedparcelable:1.2.1")
+            add("implementation", "androidx.viewpager2:viewpager2:1.1.0")
+            add("implementation", "androidx.viewpager:viewpager:1.1.0")
+            add("implementation", "androidx.window:window-core:1.5.1")
+            add("implementation", "androidx.window:window:1.5.1")
+            add("implementation", "com.google.errorprone:error_prone_annotations:2.54.0")
+            add("implementation", "org.jetbrains.kotlinx:kotlinx-serialization-core:1.13.0")
+            add("implementation", "org.jetbrains:annotations:26.1.0")
+            add("implementation", "org.jspecify:jspecify:1.0.1")
+            add("testImplementation", "org.hamcrest:hamcrest-core:3.0")
+        }
+    }
+}

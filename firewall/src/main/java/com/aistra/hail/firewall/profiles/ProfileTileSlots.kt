@@ -69,6 +69,8 @@ object ProfileTileSlots {
                     PackageManager.DONT_KILL_APP
                 )
             }
+        }.onFailure {
+            android.util.Log.w("HailFirewall", "Could not update the profile tile component")
         }
     }
 
@@ -77,7 +79,9 @@ object ProfileTileSlots {
         val claimed = ProfilesStore.getProfiles(appContext).map { it.tileSlot }.toSet()
         for (slot in 0 until slotCount) {
             if (slot !in claimed) continue
-            runCatching { TileService.requestListeningState(appContext, componentFor(appContext, slot)) }
+            runCatching { TileService.requestListeningState(appContext, componentFor(appContext, slot)) }.onFailure {
+                android.util.Log.w("HailFirewall", "Could not refresh a profile tile")
+            }
         }
     }
 
@@ -92,6 +96,8 @@ object ProfileTileSlots {
                 { runnable -> runnable.run() },
                 { }
             )
+        }.onFailure {
+            android.util.Log.w("HailFirewall", "Could not request a profile tile")
         }
     }
 }

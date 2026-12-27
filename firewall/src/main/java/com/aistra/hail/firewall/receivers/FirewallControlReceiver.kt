@@ -27,6 +27,11 @@ class FirewallControlReceiver : BroadcastReceiver() {
         const val EXTRA_REAPPLY_PACKAGE = "com.aistra.hail.firewall.EXTRA_REAPPLY_PACKAGE"
     }
 
+    private fun finishDelivery(delivery: BroadcastReceiver.PendingResult) {
+        try { delivery.finish() }
+        catch (_: RuntimeException) { android.util.Log.w(TAG, "Broadcast completion failed") }
+    }
+
     private suspend fun waitForShizukuBinder() {
         repeat(SHIZUKU_WAIT_MAX_ATTEMPTS) { attempt ->
             if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) return
@@ -54,7 +59,7 @@ class FirewallControlReceiver : BroadcastReceiver() {
                     withTimeoutOrNull(8_000) { command.await() }
                 } catch (_: Exception) {
                     android.util.Log.w(TAG, "Accepted control did not complete during broadcast delivery")
-                } finally { runCatching { delivery.finish() } }
+                } finally { finishDelivery(delivery) }
             }
             return
         }
@@ -74,7 +79,13 @@ class FirewallControlReceiver : BroadcastReceiver() {
                     else FirewallUtils.toggle(context, prefs, enabled, onlyIfRequested = automationEvent)
                     return@launch
                 }
-                val ready = withContext(Dispatchers.Main) {
+                val ready = if (prefs.getString(MainActivity.KEY_WORKING_MODE, "SHIZUKU") == "ROOT") {
+                    val allowed = FirewallUtils.checkBackendReady(context, showToast = false)
+                    if (!allowed && !automationEvent) withContext(Dispatchers.Main) {
+                        Toast.makeText(context, R.string.hail_fw_root_not_found_message, Toast.LENGTH_SHORT).show()
+                    }
+                    allowed
+                } else withContext(Dispatchers.Main) {
                     FirewallUtils.checkBackendReady(context, showToast = !automationEvent)
                 }
                 if (!ready) return@launch
@@ -88,7 +99,7 @@ class FirewallControlReceiver : BroadcastReceiver() {
                     Toast.makeText(context, context.getString(R.string.hail_fw_error_format, t.message), Toast.LENGTH_SHORT).show()
                 }
             } finally {
-                runCatching { pending.finish() }
+                finishDelivery(pending)
             }
         }
     }

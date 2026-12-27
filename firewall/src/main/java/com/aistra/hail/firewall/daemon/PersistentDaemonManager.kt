@@ -143,7 +143,7 @@ class PersistentDaemonManager(private val context: Context) {
             output.flush()
             return socket
         } catch (failure: Exception) {
-            runCatching { socket.close() }
+            runCatching { socket.close() }.onFailure { if (it !== failure) failure.addSuppressed(it) }
             throw failure
         }
     }

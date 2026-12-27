@@ -3,6 +3,8 @@ package com.aistra.hail.widget
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.aistra.hail.HailApp.Companion.app
+import com.aistra.hail.app.HailData
 import com.aistra.hail.utils.HLog
 import com.aistra.hail.utils.HShortcuts
 import com.aistra.hail.utils.AppIconCache
@@ -18,6 +20,9 @@ import kotlinx.coroutines.launch
 /** Rebind existing surfaces after boot, an app upgrade, or a current-profile package change. */
 class HomeSurfaceReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val restart = intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+        // Screen broadcasts use a runtime receiver. Restore it without waiting for the next UI launch.
+        if (restart && (HailData.autoFreezeAfterLock || HailData.skipNotifyingApp)) app.setAutoFreezeService()
         val pkg = intent.data?.schemeSpecificPart
         val metadataChanged = intent.action in setOf(Intent.ACTION_PACKAGE_ADDED, Intent.ACTION_PACKAGE_REMOVED,
             Intent.ACTION_PACKAGE_REPLACED)
@@ -30,7 +35,7 @@ class HomeSurfaceReceiver : BroadcastReceiver() {
         val changed = if (pkg != null && intent.action in setOf(Intent.ACTION_PACKAGE_ADDED,
                 Intent.ACTION_PACKAGE_REPLACED)) setOf(pkg) else emptySet()
         HomeSurfaceRefresh.schedule(context.applicationContext,
-            repairPins = intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED,
+            repairPins = restart,
             changedPackages = changed,
             completion = goAsync())
     }

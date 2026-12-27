@@ -58,8 +58,12 @@ internal object FirewallControlRequests {
             // SharedPreferences commits memory before disk and may return false afterward.
             // Restore the previous admission in memory as well as attempting the disk rollback;
             // otherwise an unqueued candidate can keep the controller alive indefinitely.
-            runCatching {
-                (previous?.let { write(prefs.edit(), it) } ?: clear(prefs.edit())).commit()
+            try {
+                check((previous?.let { write(prefs.edit(), it) } ?: clear(prefs.edit())).commit()) {
+                    "Could not restore the previous firewall request [POLICY_STORE_FAILED]"
+                }
+            } catch (rollback: Exception) {
+                if (rollback !== failure) failure.addSuppressed(rollback)
             }
             throw failure
         }

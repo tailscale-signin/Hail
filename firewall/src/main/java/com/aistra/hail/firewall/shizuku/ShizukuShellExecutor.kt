@@ -94,7 +94,8 @@ class ShizukuShellExecutor : ShellExecutor {
                         normalized
                     } finally {
                         // Only the read-only subprocess created by this attempt is destroyed.
-                        runCatching { child?.destroy() }
+                        try { child?.destroy() }
+                        catch (_: Exception) { android.util.Log.w("HailSnapshot", "Snapshot process cleanup failed") }
                     }
                 }
                 worker = task

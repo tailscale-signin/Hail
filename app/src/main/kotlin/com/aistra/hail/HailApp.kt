@@ -23,6 +23,7 @@ import com.aistra.hail.app.LauncherChangeSignals
 import com.aistra.hail.privacy.PrivacyRuntime
 import com.aistra.hail.rog.power.BatterySaverRuntime
 import com.aistra.hail.services.AutoFreezeService
+import com.aistra.hail.services.AutoFreezeState
 import com.aistra.hail.shortcut.ShortcutBatchController
 import com.aistra.hail.shortcut.ShortcutPinStaging
 import com.aistra.hail.utils.HDhizuku
@@ -210,7 +211,7 @@ class HailApp : Application() {
     private val resumeFirewallRecheck = com.aistra.hail.app.ResumeFirewallRecheck()
     private var shortcutIconRepairRequested = false
     private var startupWidgetsChecked = false
-    private var lastServiceState: Pair<Boolean, Boolean>? = null
+    private var lastServiceState: AutoFreezeState? = null
 
     private fun scheduleFreezeFirewallReconcile(packages: Set<String>? = null) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
@@ -250,10 +251,10 @@ class HailApp : Application() {
         PrivacyRuntime.requestRecovery(this)
     }
 
-    fun exportDebugLog(uri: Uri) {
+    fun exportDebugLog(uri: Uri, powerOnly: Boolean = false) {
         appScope.launch {
             try {
-                DecisionLog.export(uri)
+                if (powerOnly) DecisionLog.exportPreviewPower(uri) else DecisionLog.export(uri)
                 HUI.showToast(R.string.debug_export_saved)
             } catch (e: CancellationException) {
                 throw e
@@ -390,16 +391,17 @@ class HailApp : Application() {
                             !AppManager.isAppFrozen(it, mode)
                     } == true }
                 })
-                val desired = start to (start && whitelisted)
+                val desired = AutoFreezeState.resolve(start, whitelisted, HailData.skipNotifyingApp)
                 if (desired == lastServiceState) return@update
                 val intent = Intent(app, AutoFreezeService::class.java)
                 try {
-                    if (start) {
+                    if (desired.foreground) {
                         setAutoFreezeServiceEnabled(true)
                         ContextCompat.startForegroundService(context, intent)
                     } else {
                         stopService(intent)
-                        setAutoFreezeServiceEnabled(false)
+                        AutoFreezeService.removeForegroundNotification()
+                        setAutoFreezeServiceEnabled(desired.componentEnabled)
                     }
                     lastServiceState = desired
                 } catch (e: RuntimeException) {
@@ -408,6 +410,10 @@ class HailApp : Application() {
                 }
             }
         }
+    }
+
+    internal fun onAutoFreezeServiceDestroyed() {
+        if (lastServiceState?.foreground == true) lastServiceState = null
     }
 
     fun setAutoFreezeServiceEnabled(enabled: Boolean) {

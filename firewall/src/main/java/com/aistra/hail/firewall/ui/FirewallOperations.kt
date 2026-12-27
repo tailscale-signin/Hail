@@ -77,7 +77,9 @@ object FirewallOperations {
             }
             source?.let { FirewallControlTrace.begin(app, it, enable).failed(false) }
             Log.w("FirewallControl", "Could not admit control [POLICY_STORE_FAILED]")
-            runCatching { Toast.makeText(app, R.string.hail_fw_control_action_failed, Toast.LENGTH_SHORT).show() }
+            runCatching { Toast.makeText(app, R.string.hail_fw_control_action_failed, Toast.LENGTH_SHORT).show() }.onFailure {
+                android.util.Log.w("HailFirewall", "Could not show firewall status")
+            }
             CompletableDeferred<FirewallOperationReceipt>().also { it.completeExceptionally(failure) }
         }
     }
@@ -126,6 +128,8 @@ object FirewallOperations {
                     val message = listOf(profileMessage, FirewallControlPresentation.title(app, presentation),
                         FirewallControlPresentation.detail(app, presentation)).filter(String::isNotBlank).joinToString(" · ")
                     Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    android.util.Log.w("HailFirewall", "Could not show firewall status")
                 }
                 receipt
             } catch (cancelled: CancellationException) {
@@ -135,7 +139,9 @@ object FirewallOperations {
             } catch (failure: Exception) {
                 synchronized(this) { interrupted.add(request.id) }
                 trace?.failed(false)
-                runCatching { Toast.makeText(app, R.string.hail_fw_control_action_failed, Toast.LENGTH_SHORT).show() }
+                runCatching { Toast.makeText(app, R.string.hail_fw_control_action_failed, Toast.LENGTH_SHORT).show() }.onFailure {
+                    android.util.Log.w("HailFirewall", "Could not show firewall status")
+                }
                 throw failure
             } finally {
                 synchronized(this) { admitted.remove(request.id) }

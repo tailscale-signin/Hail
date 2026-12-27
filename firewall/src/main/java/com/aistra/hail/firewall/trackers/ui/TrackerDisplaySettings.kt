@@ -72,15 +72,28 @@ object TrackerDisplaySettings {
         }
         refreshRules()
         column.addView(rulesButton)
+        // Preserve saved choices while their prerequisites are off.
+        fun syncControls() {
+            visibilityButton.isEnabled = enabled.isChecked
+            autoFirewall.isEnabled = automatic.isChecked
+            rulesButton.isEnabled = automatic.isChecked && autoFirewall.isChecked
+        }
+        listOf(enabled, automatic, autoFirewall).forEach {
+            it.setOnCheckedChangeListener { _, _ -> syncControls() }
+        }
+        syncControls()
         val dialog = FirewallDialogBuilder(context)
             .setTitle(R.string.hail_tracker_display_settings)
             .setView(trackerScroll(context, column))
             .setPositiveButton(R.string.hail_tracker_save) { _, _ ->
                 TrackerPreferences.setLabelsEnabled(context, enabled.isChecked)
                 TrackerPreferences.setVisibleCategories(context, visible)
-                TrackerPreferences.setAutomaticScanning(context, automatic.isChecked)
+                // Stop pending work first. On resume, publish the saved rule choices
+                // before scheduling the first inventory.
+                if (!automatic.isChecked) TrackerPreferences.setAutomaticScanning(context, false)
                 TrackerPreferences.setAutoFirewallCategories(context, ruleCategories)
                 TrackerPreferences.setAutoFirewallEnabled(context, autoFirewall.isChecked)
+                if (automatic.isChecked) TrackerPreferences.setAutomaticScanning(context, true)
                 onChanged?.invoke()
             }
             .setNegativeButton(android.R.string.cancel, null)

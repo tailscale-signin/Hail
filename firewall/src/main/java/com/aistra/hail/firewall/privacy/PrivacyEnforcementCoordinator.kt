@@ -85,12 +85,14 @@ object PrivacyEnforcementCoordinator {
                     MainActivity.KEY_APP_MODES, MainActivity.KEY_MOBILE_ONLY_APPS,
                     ManualFirewallState.KEY_INTENT, MainActivity.KEY_FIREWALL_ENABLED)) invalidate()
         }.also { prefs(app).registerOnSharedPreferenceChangeListener(it) }
-        runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) runCatching {
             app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) { invalidate(); requestRecovery(app) }
                 override fun onLost(network: Network) { invalidate() }
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { invalidate() }
             })
+        }.onFailure {
+            android.util.Log.w("HailFirewall", "Default network monitoring unavailable")
         }
         scope.launch {
             FirewallShizukuConnection.states().map { it.ready to it.generation }.distinctUntilChanged()

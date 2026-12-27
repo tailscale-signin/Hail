@@ -9,7 +9,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateInterpolator
-import android.view.animation.OvershootInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.content.res.ColorStateList
 import androidx.appcompat.widget.TooltipCompat
@@ -198,6 +198,7 @@ class AppListAdapter(
         private var boundFavorite: Boolean? = null
         private var boundSelected: Boolean? = null
         private var boundScope: Int? = null
+        private var expandedKey: String? = null
         private var cardColorAnimator: ValueAnimator? = null
 
         fun bind(appInfo: AppInfo) {
@@ -416,15 +417,31 @@ class AppListAdapter(
 
         private fun bindExpandedControls(app: AppInfo) {
             val isExpanded = app.key in expanded
+            val animate = expandedKey == app.key && isExpanded != (expandedControls.visibility == View.VISIBLE) &&
+                itemView.isAttachedToWindow && UiMotion.enabled(itemView.context)
+            expandedKey = app.key
+            expandedControls.animate().cancel()
+            expandButton.animate().cancel()
             expandedControls.visibility = if (isExpanded) View.VISIBLE else View.GONE
-            expandButton.rotation = if (isExpanded) 90f else 0f
+            expandedControls.alpha = 1f
+            val rotation = if (isExpanded) 90f else 0f
+            if (animate) {
+                expandButton.animate().rotation(rotation).setDuration(160L)
+                    .setInterpolator(DecelerateInterpolator()).start()
+                if (isExpanded) {
+                    expandedControls.alpha = 0.45f
+                    expandedControls.animate().alpha(1f).setDuration(160L)
+                        .setInterpolator(DecelerateInterpolator()).start()
+                }
+            } else {
+                expandButton.rotation = rotation
+            }
             expandButton.contentDescription = itemView.context.getString(
                 if (isExpanded) R.string.hail_fw_collapse_rules else R.string.hail_fw_expand_rules, app.appName)
             expandButton.imageTintList = ColorStateList.valueOf(MaterialColors.getColor(itemView,
                 com.google.android.material.R.attr.colorOnSurfaceVariant))
             expandButton.setOnClickListener {
-                setExpanded(app.key, !isExpanded)
-                bindExpandedControls(app)
+                setExpanded(app.key, app.key !in expanded)
             }
             val overridden = currentMode == FirewallMode.WHITELIST || currentMode == FirewallMode.FOCUS_TRACKER
             globalPolicy.visibility = if (overridden) View.VISIBLE else View.GONE
@@ -550,7 +567,7 @@ class AppListAdapter(
                     .scaleX(1f)
                     .scaleY(1f)
                     .setDuration(FAVORITE_FADE_IN_MS)
-                    .setInterpolator(OvershootInterpolator())
+                    .setInterpolator(DecelerateInterpolator())
                     .start()
             } else {
                 favoriteBadge.animate()
@@ -573,7 +590,6 @@ class AppListAdapter(
                 itemView.isClickable = true
                 itemView.setOnClickListener {
                     setExpanded(appInfo.key, appInfo.key !in expanded)
-                    bindExpandedControls(appInfo)
                 }
                 appSwitch.setOnClickListener {
                     if (toggled.isSelected) setExpanded(appInfo.key, true)
@@ -584,6 +600,7 @@ class AppListAdapter(
             }
 
             appSwitch.isEnabled = false
+            appSwitch.setOnClickListener(null)
             appSwitch.setOnLongClickListener(null)
             appSwitch.alpha = 0.4f
 
@@ -604,7 +621,6 @@ class AppListAdapter(
             } else {
                 itemView.setOnClickListener {
                     setExpanded(appInfo.key, appInfo.key !in expanded)
-                    bindExpandedControls(appInfo)
                 }
                 itemView.isClickable = true
             }
@@ -633,9 +649,9 @@ class AppListAdapter(
     private companion object {
         const val TRACKER_PAYLOAD = "tracker_labels"
         const val PROTECTION_PAYLOAD = "protection_state"
-        const val FAVORITE_FADE_IN_MS = 260L
+        const val FAVORITE_FADE_IN_MS = 180L
         const val FAVORITE_FADE_OUT_MS = 160L
-        const val FAVORITE_SCALE_FROM = 0.4f
+        const val FAVORITE_SCALE_FROM = 0.8f
         const val SELECTION_ANIM_MS = 220L
         val SWITCH_ICONS = listOf(
             intArrayOf(R.drawable.hail_fw_circle_block_24dp, R.drawable.hail_fw_circle_24dp, R.drawable.hail_fw_avd_slash_draw, R.drawable.hail_fw_avd_slash_erase),

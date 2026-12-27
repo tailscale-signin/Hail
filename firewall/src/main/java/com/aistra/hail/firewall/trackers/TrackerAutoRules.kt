@@ -40,7 +40,7 @@ internal object TrackerAutoRules {
                 // Re-resolve installation identity. A stale cross-profile display cache is insufficient.
                 if (PerUidFirewall.resolveUidChecked(context, key) != expectedUid) return@withLock false
                 val peers = context.packageManager.getPackagesForUid(expectedUid)?.toSet()
-                val singlePackageUid = peers == setOf(packageName) && result.inspection?.sharedUserId == null
+                val singlePackageUid = peers == setOf(packageName) && result.inspection.sharedUserId == null
                 if (TrackerScanner.installationStamp(context, packageName, userId) != result.installationStamp)
                     return@withLock false
                 // UI selection edits are synchronous on Main. Re-read and merge with no suspension
@@ -50,7 +50,7 @@ internal object TrackerAutoRules {
                         val cached = TrackerRepository.results.value[key] as? TrackerScanner.ScanResult.Success
                         if (!eligible(singlePackageUid) ||
                             cached?.installationStamp != result.installationStamp ||
-                            cached?.databaseStamp != result.databaseStamp ||
+                            cached.databaseStamp != result.databaseStamp ||
                             TrackerRegistry.stampIfLoaded() != result.databaseStamp
                         ) return@edit false
                         val before = preferences.getStringSet(MainActivity.KEY_SELECTED_APPS, emptySet()).orEmpty().toSet()

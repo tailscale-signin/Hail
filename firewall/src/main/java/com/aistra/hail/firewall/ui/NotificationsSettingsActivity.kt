@@ -9,6 +9,10 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.services.AppMonitorService
 import com.aistra.hail.firewall.services.FloatingButtonService
@@ -22,6 +26,21 @@ class NotificationsSettingsActivity : BaseActivity() {
     private lateinit var switchAppMonitor: androidx.appcompat.widget.SwitchCompat
     private lateinit var switchFirewallStatusNotification: androidx.appcompat.widget.SwitchCompat
     private lateinit var switchFloatingButton: androidx.appcompat.widget.SwitchCompat
+
+    // Keep the requested setting distinct from the system activity. Recreating a view or
+    // returning from a denied permission must never enable something merely because it exists.
+    private var pendingKey: String? = null
+    private var waiting = false
+    private var updating = false
+    private val notificationGrant = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        finishPermission(granted && notificationsAllowed())
+    }
+    private val notificationSettings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        finishPermission(notificationsAllowed())
+    }
+    private val overlaySettings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        finishPermission(Settings.canDrawOverlays(this))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,91 +60,131 @@ class NotificationsSettingsActivity : BaseActivity() {
             startActivity(Intent(this, FloatingButtonSettingsActivity::class.java))
         }
 
+        pendingKey = savedInstanceState?.getString("pending_notification_setting")
+        waiting = pendingKey != null && savedInstanceState?.getBoolean("waiting_for_system") == true
+        switchAppMonitor.isSaveEnabled = false
+        switchFirewallStatusNotification.isSaveEnabled = false
+        switchFloatingButton.isSaveEnabled = false
         loadSettings()
         setupListeners()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pending_notification_setting", pendingKey)
+        outState.putBoolean("waiting_for_system", waiting)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onResume() {
         super.onResume()
-        val wantEnabled = sharedPreferences.getBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, false)
-        if (wantEnabled && !Settings.canDrawOverlays(this)) {
-            switchFloatingButton.isChecked = false
-            sharedPreferences.edit().putBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, false).apply()
-            FloatingButtonService.stop(this)
-        } else if (Settings.canDrawOverlays(this) && !switchFloatingButton.isChecked) {
-            val prefEnabled = sharedPreferences.getBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, false)
-            switchFloatingButton.isChecked = prefEnabled
-        }
+        loadSettings()
+        if (!waiting) continueRequest()
     }
+
+    private fun notificationsAllowed(): Boolean =
+        (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED) &&
+            NotificationManagerCompat.from(this).areNotificationsEnabled()
 
     private fun loadSettings() {
-        switchAppMonitor.isChecked = sharedPreferences.getBoolean(MainActivity.KEY_APP_MONITOR_ENABLED, false)
-        switchFirewallStatusNotification.isChecked = sharedPreferences.getBoolean(MainActivity.KEY_SHOW_FIREWALL_STATUS_NOTIFICATION, false)
-        switchFloatingButton.isChecked = sharedPreferences.getBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, false)
+        updating = true
+        try {
+            switchAppMonitor.isChecked = sharedPreferences.getBoolean(MainActivity.KEY_APP_MONITOR_ENABLED, false)
+            switchFirewallStatusNotification.isChecked =
+                sharedPreferences.getBoolean(MainActivity.KEY_SHOW_FIREWALL_STATUS_NOTIFICATION, false)
+            switchFloatingButton.isChecked =
+                sharedPreferences.getBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, false)
+        } finally { updating = false }
     }
 
-    private fun checkAndRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                val hasAsked = sharedPreferences.getBoolean("has_asked_notif", false)
-                if (!hasAsked || androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(this, android.Manifest.permission.POST_NOTIFICATIONS)) {
-                    sharedPreferences.edit().putBoolean("has_asked_notif", true).apply()
-                    androidx.core.app.ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1002)
-                } else {
-                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+    private fun finishPermission(granted: Boolean) {
+        if (!waiting || pendingKey == null) return
+        waiting = false
+        if (!granted) {
+            pendingKey = null
+            Toast.makeText(this, R.string.hail_fw_permission_denied, Toast.LENGTH_SHORT).show()
+            loadSettings()
+        } else if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) continueRequest()
+    }
+
+    private fun continueRequest() {
+        val key = pendingKey ?: return
+        if (waiting || isFinishing || isDestroyed) return
+        if (sharedPreferences.getBoolean(key, false)) {
+            pendingKey = null
+            loadSettings()
+            return
+        }
+        val next = FirewallRequestPolicy.next(key == FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED,
+            Settings.canDrawOverlays(this), notificationsAllowed())
+        waiting = true
+        try {
+            when (next) {
+                FirewallRequestPolicy.Permission.OVERLAY -> overlaySettings.launch(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                FirewallRequestPolicy.Permission.NOTIFICATIONS -> {
+                    val permission = android.Manifest.permission.POST_NOTIFICATIONS
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(this, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                        (!sharedPreferences.getBoolean("has_asked_notif", false) ||
+                            shouldShowRequestPermissionRationale(permission))) {
+                        notificationGrant.launch(permission)
+                        sharedPreferences.edit().putBoolean("has_asked_notif", true).apply()
+                    } else {
+                        val page = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                        notificationSettings.launch(page)
                     }
-                    startActivity(intent)
-                    Toast.makeText(this, getString(R.string.hail_fw_notification_permission_background_request), Toast.LENGTH_SHORT).show()
+                }
+                FirewallRequestPolicy.Permission.APPLY -> {
+                    pendingKey = null
+                    waiting = false
+                    commit(key, true)
                 }
             }
+        } catch (_: RuntimeException) {
+            pendingKey = null
+            waiting = false
+            loadSettings()
+            Toast.makeText(this, R.string.hail_fw_cannot_start, Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun commit(key: String, enabled: Boolean) {
+        val prior = sharedPreferences.getBoolean(key, false)
+        if (prior == enabled) { loadSettings(); return }
+        sharedPreferences.edit().putBoolean(key, enabled).apply()
+        try {
+            if (key == FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED) {
+                if (enabled) FloatingButtonService.start(this) else FloatingButtonService.stop(this)
+            } else AppMonitorService.sync(this)
+            setResult(RESULT_OK)
+        } catch (_: RuntimeException) {
+            // Keep an explicit stop request even when Android refuses to start a replacement service.
+            if (enabled) sharedPreferences.edit().putBoolean(key, prior).apply()
+            Toast.makeText(this, R.string.hail_fw_cannot_start, Toast.LENGTH_LONG).show()
+        }
+        loadSettings()
     }
 
     private fun setupListeners() {
-        switchAppMonitor.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    androidx.core.app.ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1002)
+        for ((button, key) in listOf(
+            switchAppMonitor to MainActivity.KEY_APP_MONITOR_ENABLED,
+            switchFirewallStatusNotification to MainActivity.KEY_SHOW_FIREWALL_STATUS_NOTIFICATION,
+            switchFloatingButton to FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED
+        )) {
+            button.setOnCheckedChangeListener { _, checked ->
+                if (updating) return@setOnCheckedChangeListener
+                loadSettings()
+                if (!checked) commit(key, false)
+                else if (pendingKey == null) {
+                    pendingKey = key
+                    continueRequest()
                 }
             }
-            sharedPreferences.edit().putBoolean(MainActivity.KEY_APP_MONITOR_ENABLED, isChecked).apply()
-            AppMonitorService.sync(this)
+            makeCardClickableForSwitch(button)
         }
-
-        switchFirewallStatusNotification.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked) {
-                checkAndRequestNotificationPermission()
-            }
-            sharedPreferences.edit().putBoolean(MainActivity.KEY_SHOW_FIREWALL_STATUS_NOTIFICATION, isChecked).apply()
-            setResult(RESULT_OK)
-            AppMonitorService.sync(this)
-        }
-
-        switchFloatingButton.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked) {
-                if (!Settings.canDrawOverlays(this)) {
-                    switchFloatingButton.isChecked = false
-                    Toast.makeText(this, R.string.hail_fw_overlay_permission_required, Toast.LENGTH_LONG).show()
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    startActivity(intent)
-                    return@setOnCheckedChangeListener
-                }
-                checkAndRequestNotificationPermission()
-                sharedPreferences.edit().putBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, true).apply()
-                FloatingButtonService.start(this)
-            } else {
-                sharedPreferences.edit().putBoolean(FloatingButtonService.KEY_FLOATING_BUTTON_ENABLED, false).apply()
-                FloatingButtonService.stop(this)
-            }
-        }
-
-        makeCardClickableForSwitch(switchAppMonitor)
-        makeCardClickableForSwitch(switchFirewallStatusNotification)
-        makeCardClickableForSwitch(switchFloatingButton)
     }
-
 }

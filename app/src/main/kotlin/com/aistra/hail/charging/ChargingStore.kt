@@ -4,7 +4,11 @@ import android.content.Context
 import android.os.Build
 
 internal data class ChargingConfig(val enabled: Boolean, val range: ChargingRange,
-    val mode: ChargingMode, val boost: Boolean, val boot: Boolean, val startWithinRange: Boolean = false)
+    val mode: ChargingMode, val boost: Boolean, val boot: Boolean, val startWithinRange: Boolean = false) {
+    /** Quick actions must leave the persisted range, mode and reboot preference intact. */
+    fun quickAction(disable: Boolean) =
+        copy(enabled = enabled && !disable, boost = enabled && !disable && !boost, startWithinRange = false)
+}
 internal data class ChargingGrant(val endpoint: ChargingEndpoint, val fingerprint: String, val uid: Int,
     val validated: Boolean = !endpoint.experimental)
 internal class ChargingStore(context: Context) {

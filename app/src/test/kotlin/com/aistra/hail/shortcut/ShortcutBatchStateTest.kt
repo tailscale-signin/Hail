@@ -10,6 +10,25 @@ class ShortcutBatchStateTest {
     private fun requested(state: BatchState, id: String = "request") = state.copy(awaiting = PendingShortcut(
         "batch", id, state.current!!, state.current!!, "launcher", setOf("launcher.PinActivity"), 123))
 
+    @Test fun dispatchRechecksUnlockLauncherAndLiveRequestAfterStaging() {
+        val pending = requested(batch())
+        fun allowed(state: BatchState = pending, request: String = "request", pkg: String = "app.one",
+                    home: String? = "launcher", unlocked: Boolean = true, connected: Boolean = true) =
+            state.mayDispatch(request, pkg, home, unlocked, connected)
+        assertTrue(allowed())
+        assertFalse(allowed(request = "stale"))
+        assertFalse(allowed(pkg = "app.two"))
+        assertFalse(allowed(home = "changed"))
+        assertFalse(allowed(home = null))
+        assertFalse(allowed(unlocked = false))
+        assertFalse(allowed(connected = false))
+        assertTrue(allowed(state = pending.copy(automatic = false), connected = false))
+        assertFalse(allowed(state = pending.paused("paused")))
+        assertFalse(allowed(state = pending.copy(status = BatchStatus.CANCELLED)))
+        assertFalse(allowed(state = pending.recordApproval("batch", "request", "app.one")))
+        assertFalse(allowed(state = pending.copy(awaiting = pending.awaiting!!.copy(confirmationDismissed = true))))
+    }
+
     @Test fun callbackReadbackAndDismissalAreAllRequiredBeforeAdvancing() {
         val sent = requested(batch())
         assertEquals(sent, sent.confirmPinned(setOf("app.one")))
@@ -165,8 +184,8 @@ class ShortcutBatchStateTest {
             emptySet(), skip = false, manual = false, now = 999)
         assertTrue(resumed.active)
         assertTrue(resumed.awaiting!!.approvalReceived)
-        assertEquals("request", resumed.awaiting!!.requestId)
-        assertEquals(999L, resumed.awaiting!!.requestedAtElapsed)
+        assertEquals("request", resumed.awaiting.requestId)
+        assertEquals(999L, resumed.awaiting.requestedAtElapsed)
         assertEquals(0, resumed.completed)
         val reconciled = lateApproval.resumeWithPins(paused.batchId, paused.awaiting?.requestId,
             setOf("app.one"), skip = false, manual = false, now = 999)
@@ -195,7 +214,7 @@ class ShortcutBatchStateTest {
         val late = approved.resumeWithPins("batch", "request", emptySet(), skip = false, manual = false,
             now = 999, retry = true, approvedBeforeRead = false)
         assertEquals("request", late.awaiting!!.requestId)
-        assertTrue(late.awaiting!!.approvalReceived)
+        assertTrue(late.awaiting.approvalReceived)
         assertEquals(0, late.completed)
     }
 
@@ -207,14 +226,14 @@ class ShortcutBatchStateTest {
             manual = false, now = 999, clickedBeforeRead = true)
         assertTrue(resumed.active)
         assertEquals("request", resumed.awaiting!!.requestId)
-        assertFalse(resumed.awaiting!!.approvalReceived)
-        assertTrue(resumed.awaiting!!.automationClicked)
-        assertEquals(999L, resumed.awaiting!!.requestedAtElapsed)
+        assertFalse(resumed.awaiting.approvalReceived)
+        assertTrue(resumed.awaiting.automationClicked)
+        assertEquals(999L, resumed.awaiting.requestedAtElapsed)
         assertEquals(0, resumed.completed)
         // Preserve the one outstanding request, wait for dismissal, then reconcile the pin
         // without asking the launcher to place a second icon for the same package.
         assertEquals(resumed, resumed.confirmPinned(setOf("app.one")))
-        val dismissed = resumed.copy(awaiting = resumed.awaiting!!.copy(confirmationDismissed = true))
+        val dismissed = resumed.copy(awaiting = resumed.awaiting.copy(confirmationDismissed = true))
         assertEquals(dismissed, dismissed.confirmPinned(emptySet()))
         val completed = dismissed.confirmPinned(setOf("app.one"))
         assertEquals(listOf("app.one"), completed.added)
@@ -248,11 +267,11 @@ class ShortcutBatchStateTest {
             approvedBeforeRead = beforeRead.awaiting!!.approvalReceived, clickedBeforeRead = true)
         assertTrue(resumed.active)
         assertEquals("request", resumed.awaiting!!.requestId)
-        assertTrue(resumed.awaiting!!.approvalReceived)
-        assertTrue(resumed.awaiting!!.automationClicked)
-        assertEquals(999L, resumed.awaiting!!.requestedAtElapsed)
+        assertTrue(resumed.awaiting.approvalReceived)
+        assertTrue(resumed.awaiting.automationClicked)
+        assertEquals(999L, resumed.awaiting.requestedAtElapsed)
         assertEquals(0, resumed.completed)
-        val dismissed = resumed.copy(awaiting = resumed.awaiting!!.copy(confirmationDismissed = true))
+        val dismissed = resumed.copy(awaiting = resumed.awaiting.copy(confirmationDismissed = true))
         val completed = dismissed.confirmPinned(setOf("app.one"))
         assertEquals(listOf("app.one"), completed.added)
         assertEquals("app.two", completed.current)

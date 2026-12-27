@@ -13,7 +13,6 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.aistra.hail.firewall.R
 import com.aistra.hail.firewall.ui.FirewallOperations
 import com.aistra.hail.firewall.ui.MainActivity
@@ -128,7 +127,14 @@ class FirewallControlService : Service() {
         fun start(context: Context): Boolean {
             val app = context.applicationContext
             return try {
-                ContextCompat.startForegroundService(app, Intent(app, FirewallControlService::class.java)) != null
+                // The compat wrapper discards the platform's nullable service component.
+                val intent = Intent(app, FirewallControlService::class.java)
+                val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    app.startForegroundService(intent)
+                } else {
+                    app.startService(intent)
+                }
+                started != null
             } catch (failure: RuntimeException) {
                 // The caller still owns the durable request and can run or recover it through
                 // the application queue if this device rejects a foreground service start.

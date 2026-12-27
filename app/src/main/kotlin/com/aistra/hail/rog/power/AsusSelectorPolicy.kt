@@ -35,6 +35,10 @@ internal object AsusSelectorPolicy {
     fun shouldAcquire(active: Boolean, mode: RogNativeMode?, blocked: Boolean): Boolean =
         active && !blocked && mode == RogNativeMode.DYNAMIC
 
+    /** Never present a cached transition as proof after disconnect or a manual mode switch. */
+    fun confirmedNow(requested: Boolean, confirmed: Boolean, sameSession: Boolean, mode: RogNativeMode?) =
+        requested && confirmed && sameSession && mode == RogNativeMode.ULTRA_DURABLE
+
     /** Only a Dynamic baseline captured for this Android command can explain a late partial change. */
     fun changedByAndroid(baseline: Long?, session: Long, current: Selectors, immediate: Boolean): Boolean =
         baseline == session && current.permits(9, 11) &&

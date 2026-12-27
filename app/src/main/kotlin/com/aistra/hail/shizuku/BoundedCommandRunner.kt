@@ -45,7 +45,7 @@ internal class BoundedCommandRunner {
         val retained = ByteArrayOutputStream()
         val truncated = AtomicBoolean(false)
         val reader = Thread({
-            runCatching {
+            try {
                 process.inputStream.use { input ->
                     val buffer = ByteArray(4_096)
                     while (true) {
@@ -58,6 +58,9 @@ internal class BoundedCommandRunner {
                         }
                     }
                 }
+            } catch (_: java.io.IOException) {
+                // Readback that ended in an I/O error cannot be a complete response.
+                truncated.set(true)
             }
         }, "hail-command-output").apply { isDaemon = true; start() }
         var exit = 1
@@ -89,7 +92,7 @@ internal class BoundedCommandRunner {
         } finally {
             // Some Process implementations close streams synchronously in destroy(). Keep that off
             // the deadline path. The Android service also kills its private process group on removal.
-            Thread({ runCatching { process.destroy() } }, "hail-command-reap")
+            Thread({ try { process.destroy() } catch (_: RuntimeException) { /* Already gone. */ } }, "hail-command-reap")
                 .apply { isDaemon = true; start() }
         }
         return CommandResult(exit, synchronized(retained) { retained.toString("UTF-8") },

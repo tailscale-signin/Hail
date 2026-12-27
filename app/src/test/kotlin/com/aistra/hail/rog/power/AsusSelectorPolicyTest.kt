@@ -5,6 +5,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsusSelectorPolicyTest {
+    @Test fun confirmationRequiresCurrentPolicySessionAndLiveUltraSelectors() {
+        val ultra = RogNativeMode.ULTRA_DURABLE
+        assertTrue(AsusSelectorPolicy.confirmedNow(true, true, true, ultra))
+        assertFalse(AsusSelectorPolicy.confirmedNow(false, true, true, ultra))
+        assertFalse(AsusSelectorPolicy.confirmedNow(true, false, true, ultra))
+        assertFalse(AsusSelectorPolicy.confirmedNow(true, true, false, ultra))
+        assertFalse(AsusSelectorPolicy.confirmedNow(true, true, true, RogNativeMode.X_MODE))
+        assertFalse(AsusSelectorPolicy.confirmedNow(true, true, true, RogNativeMode.DYNAMIC))
+        assertFalse(AsusSelectorPolicy.confirmedNow(true, true, true, null))
+    }
+
     @Test fun retryIsBoundedAndExternalChangesRemainProtected() {
         val retry = AsusSelectorPolicy.ActivationRetry()
         assertFalse(retry.blocked(1, 0))

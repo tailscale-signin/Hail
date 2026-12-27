@@ -56,7 +56,11 @@ class ProfileControlReceiver : BroadcastReceiver() {
                     withTimeoutOrNull(8_000) { command.await() }
                 } catch (_: Exception) {
                     android.util.Log.w(TAG, "Accepted profile control did not complete during broadcast delivery")
-                } finally { runCatching { delivery.finish() } }
+                } finally {
+                    runCatching { delivery.finish() }.onFailure {
+                        android.util.Log.w(TAG, "Could not finish profile control delivery")
+                    }
+                }
             }
             return
         }

@@ -80,7 +80,13 @@ class FirewallWidgetConfigEntryActivity : FragmentActivity() {
             .addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
         // The internal screen retains Firewall's optional AppLock and returns the
         // launcher's widget result directly. Caller flags, URIs and extras are discarded.
-        runCatching { startActivity(next) }
+        try {
+            startActivity(next)
+        } catch (failure: RuntimeException) {
+            forwarded = false
+            setResult(Activity.RESULT_CANCELED)
+            com.aistra.hail.utils.HLog.e(failure)
+        }
         finish()
     }
 }

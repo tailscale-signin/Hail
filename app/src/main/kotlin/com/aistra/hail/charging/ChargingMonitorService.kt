@@ -66,7 +66,12 @@ class ChargingMonitorService : Service() {
                     stopSelf()
                     break
                 }
-                runCatching { manager.notify(NOTIFICATION, notification(ChargingRuntime.state.value.message)) }
+                try {
+                    manager.notify(NOTIFICATION, notification(ChargingRuntime.state.value.message))
+                } catch (failure: RuntimeException) {
+                    // A denied notification must never interrupt a pending charging restoration.
+                    com.aistra.hail.utils.HLog.e(failure)
+                }
                 // Observe immediately on plug/unplug/level changes, and periodically for manual overrides.
                 withTimeoutOrNull(if (ChargingRuntime.state.value.battery?.wired == true || store.pending()) 60_000L else 300_000L) {
                     wake.receive()

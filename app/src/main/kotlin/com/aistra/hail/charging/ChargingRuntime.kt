@@ -26,13 +26,16 @@ internal data class BatteryReading(val percent: Int?, val wired: Boolean, val te
     val healthy get() = temperature != null && temperature in 0f..45f
     companion object {
         fun read(context: Context): BatteryReading {
-            val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            // A missing sticky broadcast is unknown telemetry. Let the policy release owned requests.
+            val battery = try { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }
+                catch (_: RuntimeException) { null }
             val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
             val plugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
             val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-            val manager = context.getSystemService(BatteryManager::class.java)
-            val current = manager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+            val current = try {
+                context.getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+            } catch (_: RuntimeException) { null }
             return BatteryReading(if (scale > 0 && level in 0..scale) (level.toLong() * 100 / scale).toInt() else null,
                 plugged == BatteryManager.BATTERY_PLUGGED_AC || plugged == BatteryManager.BATTERY_PLUGGED_USB,
                 temp?.takeIf { it != Int.MIN_VALUE }?.div(10f),
@@ -92,12 +95,17 @@ internal object ChargingRuntime {
         val evidence: String = "No qualification captures", val systemWide: Boolean = true)
     private val qualificationMutable = MutableStateFlow(QualificationProgress())
     val qualification = qualificationMutable.asStateFlow()
-    data class ModeTest(val report: String = "Not tested", val passed: Boolean = false)
+    data class ModeTest(val report: String = "Not tested", val passed: Boolean = false,
+        val identity: AsusChargingBackend.Identity? = null, val endpoint: ChargingEndpoint? = null,
+        val port: String? = null, val restoredAt: Long? = null) {
+        fun canConfirm(now: Long, battery: BatteryReading): Boolean =
+            passed && restoredAt != null && now >= restoredAt && now - restoredAt <= 300_000L &&
+                battery.wired && battery.healthy && battery.percent != null && battery.percent in 25..85
+        fun validFor(current: AsusChargingBackend.Identity?, target: ChargingEndpoint?, selectedPort: String) =
+            passed && current != null && current == identity && target != null && target == endpoint && selectedPort == port
+    }
     private val modeTestMutable = MutableStateFlow(ModeTest())
     val modeTest = modeTestMutable.asStateFlow()
-    private var testedIdentity: AsusChargingBackend.Identity? = null
-    private var testedEndpoint: ChargingEndpoint? = null
-    private var testedPort: String? = null
     data class DelayedCapture(val running: Boolean = false, val message: String = "")
     private val delayedMutable = MutableStateFlow(DelayedCapture())
     val delayedCapture = delayedMutable.asStateFlow()
@@ -137,7 +145,7 @@ internal object ChargingRuntime {
         lock.withLock {
             val store = ChargingStore(context)
             store.beginQualification()
-            modeTestMutable.value = ModeTest(); testedIdentity = null; testedEndpoint = null
+            modeTestMutable.value = ModeTest()
             store.saveQualificationReport("Qualification reset; new captures required")
             first = null; second = null; qualificationIdentity = null
             firstModes = emptyMap(); secondModes = emptyMap()
@@ -195,7 +203,7 @@ internal object ChargingRuntime {
             }
             if (step == 0) {
                 store.beginQualification()
-                modeTestMutable.value = ModeTest(); testedIdentity = null; testedEndpoint = null
+                modeTestMutable.value = ModeTest()
                 first = null; second = null; qualificationIdentity = null
                 firstModes = emptyMap(); secondModes = emptyMap()
                 firstEvidence = ""; secondEvidence = ""
@@ -305,7 +313,6 @@ internal object ChargingRuntime {
             check(AsusChargingBackend.observe(id).value(grant.endpoint) == 0) {
                 "Restore the captured native normal charging mode before testing"
             }
-            testedIdentity = null; testedEndpoint = null; testedPort = null
             modeTestMutable.value = ModeTest("Testing native selector; restoration required before automation")
             val evidence = mutableListOf("User-declared port: $port; physical port detection unavailable")
             val baseline = mutableListOf<Int?>()
@@ -382,11 +389,10 @@ internal object ChargingRuntime {
                         evidence += "Restoration pending: ${error.message ?: "unknown"}"
                     }
                     val passed = accepted && restored
-                    if (passed) { testedIdentity = id; testedEndpoint = grant.endpoint; testedPort = port }
                     val report = (evidence + listOfNotNull(failure) + listOf(
                         "Settings readback is not electrical bypass proof. Verify ASUS native labels and physical power path before authorizing automation."
                     )).joinToString("\n")
-                    modeTestMutable.value = ModeTest(report, passed)
+                    modeTestMutable.value = ModeTest(report, passed, id, grant.endpoint, port, SystemClock.elapsedRealtime())
                     store.saveQualificationReport(store.qualificationReport().substringBefore("\nSupervised mode test:") +
                         "\nSupervised mode test:\n" + report)
                     publish(if (!restored) "ASUS mode test restoration pending"
@@ -406,9 +412,14 @@ internal object ChargingRuntime {
             val grant = requireNotNull(store.grant()) { "No staged ASUS selector" }
             val id = requireNotNull(AsusChargingBackend.identity()) { "Authorized Shizuku required" }
             check(grant.endpoint.experimental && !grant.validated && store.matches(grant, id) &&
-                !store.pending() && !store.config().enabled && modeTestMutable.value.passed &&
-                testedIdentity == id && testedEndpoint == grant.endpoint && testedPort == port) { "Repeat the supervised test for this port first" }
+                !store.pending() && !store.config().enabled &&
+                modeTestMutable.value.validFor(id, grant.endpoint, port)) { "Repeat the supervised test for this port first" }
             check(AsusChargingBackend.observe(id).value(grant.endpoint) == 0) { "Restore the captured normal mode first" }
+            val battery = BatteryReading.read(context)
+            check(modeTestMutable.value.canConfirm(SystemClock.elapsedRealtime(), battery) &&
+                AsusChargingBackend.identity() == id) {
+                "Repeat the supervised test. Confirm within five minutes on the same wired port at 25–85% and healthy temperature."
+            }
             store.qualify(grant.copy(validated = true))
             store.saveQualificationReport(store.qualificationReport() + "\nUser confirmed native labels and physical bypass evidence for $port; port detection unavailable, not independently certified.")
             modeTestMutable.value = ModeTest("User-confirmed experimental selector authorized; physical bypass is not independently certified")
@@ -418,7 +429,7 @@ internal object ChargingRuntime {
     suspend fun tick(context: Context) = withContext(Dispatchers.IO) {
         lock.withLock {
             val store = ChargingStore(context)
-            val battery = BatteryReading.read(context)
+            var battery = BatteryReading.read(context)
             var config = store.config()
             try {
                 if (config.boost && (battery.percent == 100 || !battery.wired)) {
@@ -478,6 +489,8 @@ internal object ChargingRuntime {
                     publish("Experimental ASUS selector not validated; automation locked", battery, store)
                     return@withLock
                 }
+                // The privileged read above may take seconds. Recheck the cable, charge and temperature.
+                battery = BatteryReading.read(context)
                 val action = ChargingPolicy.decide(config.enabled, battery.wired, battery.percent,
                     config.range, config.mode, config.boost, store.pending(), battery.healthy,
                     config.startWithinRange)
@@ -527,7 +540,13 @@ internal object ChargingRuntime {
                 if (store.pending()) {
                     uncertainWrite = true
                     // An ambiguous mutation requires restoration and explicit re-enable.
-                    runCatching { store.save(store.config().copy(enabled = false, boost = false, startWithinRange = false)) }
+                    try {
+                        store.save(store.config().copy(enabled = false, boost = false, startWithinRange = false))
+                    } catch (failure: Exception) {
+                        com.aistra.hail.utils.HLog.e(failure)
+                        publish("Restoration pending. Could not save the pause. Verify charging in ASUS settings.", battery, store)
+                        return@withLock
+                    }
                 }
                 val detail = (error.message ?: error.javaClass.simpleName).take(240)
                 publish(if (store.pending()) "Charging control uncertain — restoration pending: $detail"

@@ -16,7 +16,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
@@ -45,7 +44,8 @@ class AboutFragment : MainFragment() {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 AppTheme {
-                    AboutScreen(HPackages.getUnhiddenPackageInfoOrNull(app.packageName)!!.firstInstallTime)
+                    val installed = remember { HPackages.getUnhiddenPackageInfoOrNull(app.packageName)?.firstInstallTime }
+                    AboutScreen(installed)
                 }
             }
         }
@@ -55,7 +55,7 @@ class AboutFragment : MainFragment() {
     fun PreviewAboutScreen() = AppTheme { AboutScreen(System.currentTimeMillis()) }
 
     @Composable
-    private fun AboutScreen(installTime: Long) {
+    private fun AboutScreen(installTime: Long?) {
         var openLicenseDialog by remember { mutableStateOf(false) }
         if (openLicenseDialog) LicenseDialog { openLicenseDialog = false }
         Column(
@@ -63,23 +63,23 @@ class AboutFragment : MainFragment() {
         ) {
             Spacer(modifier = Modifier.height(dimensionResource(R.dimen.padding_medium)))
             Card(
-                onClick = { HUI.openLink(HailData.URL_WHY_FREE_SOFTWARE) },
-                modifier = Modifier.height(dimensionResource(R.dimen.header_height))
+                onClick = { openPage(HailData.URL_WHY_FREE_SOFTWARE) },
+                modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = dimensionResource(R.dimen.padding_medium))
             ) {
                 Column(
-                    modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(
                         dimensionResource(R.dimen.padding_extra_small), Alignment.CenterVertically
                     ), horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Image(
                         painter = painterResource(R.drawable.ic_launcher_foreground),
                         contentDescription = null,
-                        modifier = Modifier.size(72.dp).background(Color.White, CircleShape),
+                        modifier = Modifier.size(60.dp).background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
                         contentScale = ContentScale.None
                     )
                     Text(
-                        text = stringResource(R.string.app_name), style = MaterialTheme.typography.bodyLarge
+                        text = stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge
                     )
                     Text(
                         text = stringResource(R.string.app_slogan), style = MaterialTheme.typography.bodyMedium
@@ -90,24 +90,28 @@ class AboutFragment : MainFragment() {
             OutlinedCard(modifier = Modifier.padding(horizontal = dimensionResource(R.dimen.padding_medium))) {
                 ClickableItem(
                     icon = Icons.Outlined.Update, title = R.string.label_version, desc = HailData.VERSION
-                ) { HUI.openLink(HailData.URL_RELEASES) }
-                ClickableItem(
+                ) { openPage(HailData.URL_RELEASES) }
+                if (installTime != null) ClickableItem(
                     icon = Icons.Outlined.InstallMobile,
                     title = R.string.label_time,
                     desc = SimpleDateFormat.getDateInstance().format(installTime)
-                ) { HUI.showToast("\uD83E\uDD76\uD83D\uDCA8\uD83D\uDC09") }
+                ) {
+                    if (!HUI.startActivity(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        HPackages.packageUri(app.packageName))) HUI.showToast(R.string.app_info_unavailable)
+                }
             }
             Spacer(modifier = Modifier.height(dimensionResource(R.dimen.padding_medium)))
             OutlinedCard(modifier = Modifier.padding(horizontal = dimensionResource(R.dimen.padding_medium))) {
                 ClickableItem(
                     icon = Icons.AutoMirrored.Filled.Send, title = R.string.action_telegram
-                ) { HUI.openLink(HailData.URL_TELEGRAM) }
+                ) { openPage(HailData.URL_TELEGRAM) }
                 ClickableItem(
                     icon = Icons.Outlined.Group, title = R.string.action_qq
-                ) { HUI.openLink(HailData.URL_QQ) }
+                ) { openPage(HailData.URL_QQ) }
                 ClickableItem(
-                    icon = Icons.Outlined.LocalMall, title = R.string.action_fdroid
-                ) { HUI.openLink(HailData.URL_FDROID) }
+                    icon = Icons.Outlined.LocalMall, title = R.string.action_fdroid,
+                    desc = stringResource(R.string.about_upstream)
+                ) { openPage(HailData.URL_FDROID) }
                 ClickableItem(
                     icon = Icons.Outlined.Coffee, title = R.string.action_donate, onClick = ::openDonateDialog
                 )
@@ -116,10 +120,10 @@ class AboutFragment : MainFragment() {
             OutlinedCard(modifier = Modifier.padding(horizontal = dimensionResource(R.dimen.padding_medium))) {
                 ClickableItem(
                     icon = Icons.Outlined.Code, title = R.string.action_github
-                ) { HUI.openLink(HailData.URL_GITHUB) }
+                ) { openPage(HailData.URL_GITHUB) }
                 ClickableItem(
                     icon = Icons.Outlined.Translate, title = R.string.action_translate
-                ) { HUI.openLink(HailData.URL_TRANSLATE) }
+                ) { openPage(HailData.URL_TRANSLATE) }
                 ClickableItem(
                     icon = Icons.Outlined.Description, title = R.string.action_licenses
                 ) { openLicenseDialog = true }
@@ -154,7 +158,7 @@ class AboutFragment : MainFragment() {
             SelectionContainer {
                 Text(
                     text = buildAnnotatedString {
-                        val lines = resources.openRawResource(R.raw.licenses).bufferedReader().readLines()
+                        val lines = resources.openRawResource(R.raw.licenses).bufferedReader().use { it.readLines() }
                         lines.forEach {
                             if (it.isNotBlank()) withLink(
                                 LinkAnnotation.Url(
@@ -172,6 +176,10 @@ class AboutFragment : MainFragment() {
         },
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text(text = stringResource(android.R.string.ok)) } })
+
+    private fun openPage(url: String) {
+        if (!HUI.openLink(url)) HUI.showToast(R.string.activity_not_found)
+    }
 
     private fun openDonateDialog() {
         PrivateDialogBuilder(activity).setTitle(R.string.title_donate)

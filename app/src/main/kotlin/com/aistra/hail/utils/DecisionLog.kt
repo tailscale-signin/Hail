@@ -248,6 +248,40 @@ object DecisionLog {
         writeFailures = 0L
     }
 
+    /** User-selected single-header export. No history, traces, app list or firewall snapshot. */
+    internal suspend fun previewPowerHeader(): String = withContext(Dispatchers.IO) {
+        check(BuildConfig.APPLICATION_ID == "com.aistra.hail.debug" && !DiagnosticPrivacy.enabled(app))
+        val snapshot = com.aistra.hail.rog.power.AsusModeController.exportEvidence(app, includeIdentifiers = false)
+        val evidence = JSONObject()
+        for (field in listOf("schema", "fingerprint", "firmwareSupported", "shizukuReady", "shizukuUid",
+                "sessionGeneration", "automaticAllowed", "userVerified", "followAndroid", "androidSaver",
+                "globalPolicy", "powerRequested", "ultraSelectorsConfirmed", "managedAppCount", "pendingSettings",
+                "liveSelectors", "hardwarePowerVerified")) evidence.put(field, snapshot.get(field))
+        val header = JSONObject().apply {
+            put("format", "Hail decision log")
+            put("schema", 1)
+            put("exportedUtc", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.format(Date()))
+            put("applicationId", BuildConfig.APPLICATION_ID)
+            put("version", BuildConfig.VERSION_NAME)
+            put("build", BuildConfig.VERSION_CODE)
+            put("buildCommit", BuildConfig.GIT_COMMIT_SHA)
+            put("androidUser", HPackages.myUserId)
+            put("bootCount", bootCount.takeIf { it >= 0 } ?: JSONObject.NULL)
+            put("asusPower", evidence)
+        }
+        check(!DiagnosticPrivacy.enabled(app))
+        header.toString()
+    }
+
+    internal suspend fun exportPreviewPower(uri: Uri) = withContext(Dispatchers.IO) {
+        val line = previewPowerHeader()
+        check(!DiagnosticPrivacy.enabled(app))
+        val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot open export document")
+        output.use { it.write((line + "\n").toByteArray(Charsets.UTF_8)) }
+    }
+
     suspend fun export(uri: Uri) {
         // Serialize with normal initialization and its AtomicFile recovery. A separate store reader
         // could otherwise race the first durable write after the controller is initialized.
@@ -294,6 +328,7 @@ object DecisionLog {
                     put("3", "DISABLED_USER"); put("4", "DISABLED_UNTIL_USED")
                 })
                 put("exportedUtc", utc.format(Date()))
+                put("applicationId", BuildConfig.APPLICATION_ID)
                 put("version", BuildConfig.VERSION_NAME)
                 put("build", BuildConfig.VERSION_CODE)
                 put("buildCommit", BuildConfig.GIT_COMMIT_SHA)

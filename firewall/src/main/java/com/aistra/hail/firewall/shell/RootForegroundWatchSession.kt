@@ -39,7 +39,9 @@ object RootForegroundWatchSession {
                         else { session = null; true }
                     }
                     // Only this reader's process is closed, even if a replacement is live.
-                    runCatching { started.destroy() }
+                    runCatching { started.destroy() }.onFailure {
+                        android.util.Log.w("HailFirewall", "Could not stop the foreground watcher process")
+                    }
                     if (notify) onLine("Error: root foreground stream ended [WATCHER_STREAM_CLOSED]")
                 }
             }.apply {
@@ -47,10 +49,12 @@ object RootForegroundWatchSession {
                 start()
             }
             true
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed to start root foreground watch", t)
+        } catch (_: Throwable) {
+            Log.w(TAG, "Failed to start root foreground watch")
             if (session === created) session = null
-            runCatching { created?.process?.destroy() }
+            runCatching { created?.process?.destroy() }.onFailure {
+                android.util.Log.w("HailFirewall", "Could not stop the foreground watcher process")
+            }
             false
         }
     }

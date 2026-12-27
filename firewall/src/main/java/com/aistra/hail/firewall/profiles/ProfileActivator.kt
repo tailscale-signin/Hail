@@ -29,8 +29,13 @@ object ProfileActivator {
 
         if (collapseShade) {
             scope.launch {
-                runCatching {
-                    ShellExecutorProvider.forContext(appContext).exec("cmd statusbar collapse")
+                try {
+                    val result = ShellExecutorProvider.forContext(appContext).exec("cmd statusbar collapse")
+                    if (!result.success) android.util.Log.w("HailFirewall", "Could not collapse Quick Settings")
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    android.util.Log.w("HailFirewall", "Could not collapse Quick Settings")
                 }
             }
         }

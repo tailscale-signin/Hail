@@ -26,10 +26,13 @@ import com.aistra.hail.firewall.ui.ProtectionPresentation
 import com.aistra.hail.firewall.utils.ProtectionSnapshot
 import com.aistra.hail.firewall.utils.ProtectionSnapshots
 import com.aistra.hail.ui.showActionFeedback
+import com.aistra.hail.ui.reveal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 class HomeFragment : MainFragment() {
+    private var tabMediator: TabLayoutMediator? = null
+    private var undoRunning = false
     var multiselect: Boolean = false
     val selectedList: MutableList<AppInfo> = mutableListOf()
     private var _binding: FragmentHomeBinding? = null
@@ -41,9 +44,9 @@ class HomeFragment : MainFragment() {
         _binding = FragmentHomeBinding.inflate(inflater, container, false)
         if (tags.size == 1) binding.tabs.isVisible = false
         binding.pager.adapter = HomeAdapter(this)
-        TabLayoutMediator(binding.tabs, binding.pager) { tab, position ->
+        tabMediator = TabLayoutMediator(binding.tabs, binding.pager) { tab, position ->
             tab.text = tags[position].first
-        }.attach()
+        }.also { it.attach() }
         binding.tabs.applyDefaultInsetter { paddingRelative(isRtl, start = !activity.isLandscape, end = true) }
         return binding.root
     }
@@ -51,13 +54,15 @@ class HomeFragment : MainFragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         binding.protectionStatus.isVisible = Build.VERSION.SDK_INT >= 30
-        binding.bulkPreview.setOnClickListener { binding.bulkPreview.isVisible = false }
+        binding.bulkPreview.setOnClickListener { binding.bulkPreview.reveal(false) }
         binding.undoFreeze.setOnClickListener {
+            if (undoRunning) return@setOnClickListener
             if (!AppManager.canUndoLastExplicitFreeze()) {
                 refreshUndo()
                 binding.root.showActionFeedback(getString(R.string.home_undo_unavailable))
                 return@setOnClickListener
             }
+            undoRunning = true
             binding.undoFreeze.isEnabled = false
             viewLifecycleOwner.lifecycleScope.launch {
                 try {
@@ -68,7 +73,10 @@ class HomeFragment : MainFragment() {
                 } catch (cancelled: CancellationException) { throw cancelled
                 } catch (_: Exception) {
                     _binding?.root?.showActionFeedback(getString(R.string.home_undo_failed))
-                } finally { refreshUndo() }
+                } finally {
+                    undoRunning = false
+                    refreshUndo()
+                }
             }
         }
         if (Build.VERSION.SDK_INT >= 30) viewLifecycleOwner.lifecycleScope.launch {
@@ -96,7 +104,7 @@ class HomeFragment : MainFragment() {
     fun refreshUndo() {
         _binding?.undoFreeze?.apply {
             isVisible = AppManager.canUndoLastExplicitFreeze()
-            isEnabled = isVisible
+            isEnabled = isVisible && !undoRunning
         }
     }
 
@@ -104,11 +112,14 @@ class HomeFragment : MainFragment() {
         _binding?.bulkPreview?.apply {
             this.text = text
             contentDescription = getString(R.string.home_bulk_preview_dismiss, text)
-            isVisible = true
+            reveal(true)
         }
     }
 
     override fun onDestroyView() {
+        tabMediator?.detach()
+        tabMediator = null
+        binding.pager.adapter = null
         multiselect = false
         selectedList.clear()
         super.onDestroyView()

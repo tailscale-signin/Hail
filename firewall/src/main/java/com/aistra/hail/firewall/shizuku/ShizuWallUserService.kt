@@ -120,7 +120,10 @@ class ShizuWallUserService : IShizuWallUserService.Stub {
     private fun stopWatch() {
         watchThread?.interrupt()
         watchThread = null
-        watchDeath?.let { death -> runCatching { watchBinder?.unlinkToDeath(death, 0) } }
+        watchDeath?.let { death ->
+            try { watchBinder?.unlinkToDeath(death, 0) }
+            catch (_: NoSuchElementException) { /* Binder death already removed this listener. */ }
+        }
         watchBinder = null
         watchDeath = null
     }

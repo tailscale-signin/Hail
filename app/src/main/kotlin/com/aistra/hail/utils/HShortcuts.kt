@@ -118,7 +118,7 @@ object HShortcuts {
     }
 
     private fun buildPinShortcut(icon: IconCompat, id: String, label: CharSequence, intent: Intent) =
-        ShortcutInfoCompat.Builder(app, id).setIcon(icon).setShortLabel(label)
+        ShortcutInfoCompat.Builder(app, id).setIcon(icon).setShortLabel(label.ifBlank { id })
             .setIntent(Intent(intent).putExtra(HailApi.EXTRA_ORIGIN, HailApi.SHORTCUT).setClass(app, shortcutActivity)).build()
 
     val supportsPinning get() = ShortcutManagerCompat.isRequestPinShortcutSupported(app)
@@ -133,8 +133,16 @@ object HShortcuts {
             .mapTo(mutableSetOf()) { it.id }
     } else emptySet()
 
-    fun requestPin(shortcut: ShortcutInfoCompat, callback: IntentSender? = null, batchRequestId: String? = null) =
-        supportsPinning && ShortcutPinStaging.requestPin(app, shortcut, callback, batchRequestId)
+    fun requestPin(shortcut: ShortcutInfoCompat, callback: IntentSender? = null, batchRequestId: String? = null): Boolean =
+        try {
+            supportsPinning && ShortcutPinStaging.requestPin(app, shortcut, callback, batchRequestId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: RuntimeException) {
+            // Older launcher implementations may reject a pin by exception instead of returning false.
+            HLog.e(error)
+            false
+        }
 
     private fun addPinShortcut(shortcut: ShortcutInfoCompat) {
         if (!requestPin(shortcut)) HUI.showToast(
@@ -157,30 +165,20 @@ object HShortcuts {
         return addDynamicShortcutActionNow(HailData.dynamicShortcutAction)
     }
 
-    fun addDynamicShortcutAction(action: String): Boolean =
-        ShortcutPinStaging.mutateDynamic(app, "setAction", action)
+    fun addDynamicShortcutAction(action: String): Boolean {
+        if (action != HailData.ACTION_NONE && HailApi.quickAction(action) == null) return false
+        return ShortcutPinStaging.mutateDynamic(app, "setAction", action)
+    }
 
     private fun addDynamicShortcutActionNow(action: String): Boolean {
-        if (action == HailData.ACTION_NONE) return true
-        val id = when (action) {
-            HailData.ACTION_FREEZE_ALL -> HailApi.ACTION_FREEZE_ALL
-            HailData.ACTION_FREEZE_NON_WHITELISTED -> HailApi.ACTION_FREEZE_NON_WHITELISTED
-            HailData.ACTION_LOCK -> HailApi.ACTION_LOCK
-            HailData.ACTION_LOCK_FREEZE -> HailApi.ACTION_LOCK_FREEZE
-            else -> HailApi.ACTION_UNFREEZE_ALL
+        // Consume obsolete journal entries as no-ops so they cannot block later pin repairs.
+        val id = HailApi.quickAction(action) ?: return true
+        val icon = when (id) {
+            HailApi.ACTION_UNFREEZE_ALL -> R.drawable.ic_round_unfrozen_shortcut
+            HailApi.ACTION_LOCK, HailApi.ACTION_LOCK_FREEZE -> R.drawable.ic_outline_lock_shortcut
+            else -> R.drawable.ic_round_frozen_shortcut
         }
-        val icon = when (action) {
-            HailData.ACTION_FREEZE_ALL, HailData.ACTION_FREEZE_NON_WHITELISTED -> R.drawable.ic_round_frozen_shortcut
-            HailData.ACTION_LOCK, HailData.ACTION_LOCK_FREEZE -> R.drawable.ic_outline_lock_shortcut
-            else -> R.drawable.ic_round_unfrozen_shortcut
-        }
-        val label = when (action) {
-            HailData.ACTION_FREEZE_ALL -> R.string.action_freeze_all
-            HailData.ACTION_FREEZE_NON_WHITELISTED -> R.string.action_freeze_non_whitelisted
-            HailData.ACTION_LOCK -> R.string.action_lock
-            HailData.ACTION_LOCK_FREEZE -> R.string.action_lock_freeze
-            else -> R.string.action_unfreeze_all
-        }
+        val label = HailApi.actionLabel(id)
         val shortcut = ShortcutInfoCompat.Builder(app, id).setIcon(
             getDrawableIcon(
                 AppCompatResources.getDrawable(
@@ -195,7 +193,7 @@ object HShortcuts {
 
     private fun removeRecentAppsNow(): Boolean {
         val recentIds = ShortcutManagerCompat.getDynamicShortcuts(app)
-            .filter { it.intent?.action == HailApi.ACTION_LAUNCH }
+            .filter { it.intent.action == HailApi.ACTION_LAUNCH }
             .map { it.id }
         if (recentIds.isNotEmpty()) ShortcutManagerCompat.removeDynamicShortcuts(app, recentIds)
         return true
@@ -263,7 +261,7 @@ object HShortcuts {
                     continue
                 }
                 val label = if (action.action == HailApi.ACTION_LAUNCH && info != null) {
-                    info.loadLabel(app.packageManager).ifBlank { pkg ?: pin.id }
+                    info.loadLabel(app.packageManager).ifBlank { pkg }
                 } else pin.shortLabel?.takeIf { it.isNotBlank() } ?: pin.id
                 if (!updateIcon && pin.shortLabel?.toString() == label.toString() &&
                     request.component?.packageName == app.packageName &&

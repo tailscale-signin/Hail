@@ -213,7 +213,7 @@ internal object ShizukuCommandClient {
                     // onServiceConnected runs on Main. Capture after any callback already in flight
                     // has finished; later callbacks see closed and cannot install another binder.
                     val service = withContext(Dispatchers.Main.immediate) { binder.get() }
-                    runCatching { service?.let { IHailCommandService.Stub.asInterface(it).cancel(requestId) } }
+                    runCatching { service?.let { IHailCommandService.Stub.asInterface(it).cancel(requestId) } }.onFailure(HLog::e)
                     try {
                         Shizuku.unbindUserService(args, this@Session, true)
                         awaitWorkerStopped(service)
@@ -241,7 +241,7 @@ internal object ShizukuCommandClient {
                         }
                             .onFailure { if (serverBinder.isBinderAlive && Shizuku.getBinder() == serverBinder) failure = it }
                         if (failure == null) {
-                            runCatching { service?.unlinkToDeath(death, 0) }
+                            runCatching { service?.unlinkToDeath(death, 0) }.onFailure(HLog::e)
                             binder.set(null)
                         }
                     }

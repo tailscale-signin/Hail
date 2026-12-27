@@ -81,16 +81,16 @@ internal object RebootSafeFreeze {
 
     fun isRecoverableSuspension(info: ApplicationInfo): Boolean =
         supported && info.enabled && suspended(info) &&
-            (info.packageName in tracked() || (HailData.rebootSafeFreezing && HailData.isChecked(info.packageName)))
+            (info.packageName in tracked() || (HailData.rebootSafeFreezing && info.packageName in HailData.selection.packages))
 
     fun offlineRecoveryAllowed(pkg: String, mode: String): Boolean =
         supported && mode.startsWith(HailData.SHIZUKU) && pkg != BuildConfig.APPLICATION_ID &&
             pkg !in disabledFallbacks() && pkg !in pendingDisabledFallbacks() &&
-            (pkg in tracked() || (HailData.rebootSafeFreezing && HailData.isChecked(pkg)))
+            (pkg in tracked() || (HailData.rebootSafeFreezing && pkg in HailData.selection.packages))
 
     fun route(pkg: String, frozen: Boolean, enabled: Boolean, tracked: Set<String>): RebootSafePolicy.Route {
         val info = HPackages.getApplicationInfoOrNull(pkg, HPackages.INSTALLED_FOR_USER)
-        val managed = HailData.isChecked(pkg)
+        val managed = pkg in HailData.selection.packages
         val installed = PackageReadbackIdentity.matches(pkg, info?.packageName, info?.uid, HPackages.myUserId)
         val appEnabled = info?.enabled == true && !HPackages.isHidden(info)
         val protect = frozen && enabled && managed && isEssential(pkg)

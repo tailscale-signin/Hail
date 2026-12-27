@@ -39,6 +39,25 @@ internal data class ChargingObservation(val sysfs: Int?, val writable: Boolean, 
     val rawNode: String? = sysfs?.toString(), val rawSetting: String? = setting?.toString(),
     val globalMode: Int? = null, val rawGlobalMode: String? = globalMode?.toString(),
     val nodeListed: Boolean = exists) {
+    companion object {
+        /** Never allow duplicate or malformed observations to authorize a write or prove restoration. */
+        fun parse(raw: String): ChargingObservation {
+            val rows = raw.lineSequence().map { it.split('=', limit = 2) }
+                .filter { it.size == 2 }.groupBy({ it[0] }, { it[1] })
+            fun value(key: String) = rows[key]?.singleOrNull()
+            fun bit(key: String) = when (value(key)) {
+                "0" -> 0
+                "1" -> 1
+                else -> null
+            }
+            val exists = bit("exists") == 1
+            val readable = exists && bit("readable") == 1
+            return ChargingObservation(bit("node").takeIf { readable }, readable && bit("writable") == 1,
+                bit("setting"), exists, readable, value("node"), value("setting"),
+                bit("global_mode"), value("global_mode"), bit("listed") == 1)
+        }
+    }
+
     fun summary(): String {
         val nodeState = when {
             nodeListed && !exists && !readable -> "listed but inaccessible"

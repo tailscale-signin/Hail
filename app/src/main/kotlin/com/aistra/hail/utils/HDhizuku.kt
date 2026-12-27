@@ -10,21 +10,30 @@ import android.os.IBinder
 import androidx.annotation.RequiresApi
 import androidx.core.content.getSystemService
 import com.aistra.hail.HailApp.Companion.app
+import com.aistra.hail.app.ModeRequests
 import com.rosan.dhizuku.api.Dhizuku
 import com.rosan.dhizuku.shared.DhizukuVariables
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 object HDhizuku {
-    private val dpm = app.getSystemService<DevicePolicyManager>()!!
+    private val dpm get() = requireNotNull(app.getSystemService<DevicePolicyManager>())
 
     fun init() {
-        if (Dhizuku.init(app) && Dhizuku.isPermissionGranted() && HTarget.O) setDelegatedScopes()
+        // A revoked grant or an uninstalled owner must not prevent Hail from starting.
+        try {
+            if (HTarget.O && Dhizuku.init(app) && Dhizuku.isPermissionGranted()) setDelegatedScopes()
+        } catch (error: Exception) {
+            HLog.e(error)
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
-    fun setDelegatedScopes() {
-        if (!Dhizuku.getDelegatedScopes().contains(DevicePolicyManager.DELEGATION_PACKAGE_ACCESS))
-            Dhizuku.setDelegatedScopes(arrayOf(DevicePolicyManager.DELEGATION_PACKAGE_ACCESS))
+    fun setDelegatedScopes(): Boolean {
+        val existing = Dhizuku.getDelegatedScopes()
+        val required = DevicePolicyManager.DELEGATION_PACKAGE_ACCESS
+        if (required in existing) return true
+        Dhizuku.setDelegatedScopes(ModeRequests.withScope(existing, required))
+        return required in Dhizuku.getDelegatedScopes()
     }
 
     val lockScreen: Boolean

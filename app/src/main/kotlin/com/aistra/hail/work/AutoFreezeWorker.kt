@@ -2,6 +2,7 @@ package com.aistra.hail.work
 
 import android.content.Context
 import android.os.SystemClock
+import android.view.inputmethod.InputMethodManager
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.aistra.hail.HailApp.Companion.app
@@ -70,32 +71,53 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val notifying = if (HailData.skipNotifyingApp) AutoFreezeService.notifyingPackages()
             ?: return@withContext skip("Notification access unavailable") else emptySet()
         // Preserve enabled input methods and avoid repeatedly submitting explicit Android refusals.
-        val enabledInputMethods = runCatching {
-            context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                ?.enabledInputMethodList?.map { it.packageName }?.toSet().orEmpty()
-        }.getOrDefault(emptySet())
-        val packages = withContext(Dispatchers.Main.immediate) {
-            HailData.checkedList.mapNotNull {
-                val reason = when {
-                    it.whitelisted -> "Whitelisted"
-                    it.packageName in foreground -> if (screenOff) "Foreground at screen-off" else "Foreground package"
-                    it.packageName in notifying -> "Active notification"
-                    it.packageName in enabledInputMethods -> "Enabled input method is protected from automatic freeze"
-                    else -> AppManager.automaticFreezeRestriction(it.packageName, mode)
-                }
-                if (reason == null) it.packageName else {
-                    trace?.skipped(it.packageName, reason)
-                    null
-                }
+        fun inputMethods() = runCatching {
+            context.getSystemService(InputMethodManager::class.java)
+                ?.enabledInputMethodList?.mapTo(hashSetOf()) { it.packageName }
+        }.getOrNull()
+        val enabledInputMethods = inputMethods()
+            ?: return@withContext skip("Enabled input methods could not be verified")
+        val selection = HailData.selection
+        val packages = selection.packages.filter { pkg ->
+            val reason = when {
+                pkg == context.packageName -> "Hail cannot freeze itself"
+                pkg in selection.whitelisted -> "Whitelisted"
+                pkg in foreground -> if (screenOff) "Foreground at screen-off" else "Foreground package"
+                pkg in notifying -> "Active notification"
+                pkg in enabledInputMethods -> "Enabled input method is protected from automatic freeze"
+                else -> AppManager.automaticFreezeRestriction(pkg, mode)
             }
+            if (reason != null) trace?.skipped(pkg, reason)
+            reason == null
         }
-        // Wake cancellation is separate from explicit manual work; recheck immediately
-        // before passing the filtered list to the existing freeze/disable/stop implementation.
-        if (screenOff && !currentScreenOff()) return@withContext skip("Screen-off session ended before freeze")
+        if (packages.isEmpty()) return@withContext skip("No eligible apps")
+
+        // The mutation gate can be held by another operation for several seconds. Never apply an
+        // earlier selection after an app has been removed, protected or given a new working mode.
+        fun stillAllowed(): Boolean {
+            if (mode != HailData.workingMode || (screenOff && !currentScreenOff())) return false
+            if (HailData.skipWhileCharging && HSystem.isCharging(context)) return false
+            val current = HailData.selection
+            return current === selection || current.allowsAutoFreeze(packages)
+        }
+        fun refreshProtections(): Boolean {
+            if (screenOff && !HSystem.checkOpUsageStats(context)) return false
+            if (!screenOff && HailData.skipForegroundApp) {
+                val current = HSystem.foregroundPackage(context) ?: return false
+                if (current in packages) return false
+            }
+            if (HailData.skipNotifyingApp) {
+                val current = AutoFreezeService.notifyingPackages() ?: return false
+                if (packages.any { it in current }) return false
+            }
+            val keyboards = inputMethods() ?: return false
+            return packages.none { it in keyboards }
+        }
+        if (!stillAllowed()) return@withContext skip("Auto-freeze conditions changed")
         val result = try {
             AppManager.changeFrozen(packages, true, includeLabel = false, mode = mode,
                 source = if (screenOff) "auto_freeze" else "manual_auto_freeze", trace = trace,
-                admissionCheck = if (screenOff) ({ currentScreenOff() }) else null, installedOnly = true)
+                admissionCheck = ::stillAllowed, refreshAdmission = { refreshProtections() }, installedOnly = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -105,6 +127,6 @@ class AutoFreezeWorker(context: Context, params: WorkerParameters) : CoroutineWo
         }
         app.setAutoFreezeService()
         if (!screenOff) withContext(Dispatchers.Main.immediate) { FreezeFeedback.show(result) }
-        if (result.failed.isEmpty()) Result.success() else Result.failure()
+        if (result.hasFailures) Result.failure() else Result.success()
     }
 }

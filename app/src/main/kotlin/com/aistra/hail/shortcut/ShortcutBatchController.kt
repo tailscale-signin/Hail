@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.os.PowerManager
 import com.aistra.hail.R
 import com.aistra.hail.app.AppInfo
 import com.aistra.hail.utils.HLog
+import com.aistra.hail.utils.HPackages
 import com.aistra.hail.utils.DecisionLog
 import com.aistra.hail.utils.HShortcuts
 import com.aistra.hail.utils.HTarget
@@ -197,6 +199,14 @@ object ShortcutBatchController {
         change { it.recordApproval(batchId, requestId, pkg) }?.saved?.await()
     }
 
+    internal fun mayDispatch(requestId: String, packageName: String): Boolean {
+        if (!::context.isInitialized) return false
+        val home = currentHomePackage()
+        val unlocked = isUnlocked()
+        val connected = ShortcutPinAccessibilityService.isConnected()
+        return state.value.mayDispatch(requestId, packageName, home, unlocked, connected)
+    }
+
     /** Called once per service instance. It never sends a second request while one is outstanding. */
     internal suspend fun runQueue() {
         while (state.value.active && !storageFailed) {
@@ -261,8 +271,21 @@ object ShortcutBatchController {
                 if (target == null || target.first != current.launcherPackage || !HShortcuts.supportsPinning) {
                     pause(context.getString(R.string.individual_batch_no_launcher)); break
                 }
-                val shortcut = withContext(Dispatchers.IO) { HShortcuts.appPinShortcut(AppInfo(pkg)) }
+                // A long or resumed batch can outlive an app installation. Do not publish
+                // a stale shortcut for a package that no longer has a launcher target.
+                val shortcut = withContext(Dispatchers.IO) {
+                    val appInfo = HPackages.getApplicationInfoOrNull(pkg)
+                    val installed = appInfo != null && appInfo.flags and ApplicationInfo.FLAG_INSTALLED != 0
+                    if (installed && checkNotNull(HPackages.hasLauncherActivity(pkg)) { "Launcher query unavailable" })
+                        HShortcuts.appPinShortcut(AppInfo(pkg))
+                    else null
+                }
                 if (state.value != current) continue
+                if (shortcut == null) {
+                    logEvent("target_unavailable", current, "package" to pkg)
+                    change { if (it == current) it.advance(BatchState.Outcome.SKIPPED) else it }?.saved?.await()
+                    continue
+                }
                 val request = PendingShortcut(current.batchId!!, UUID.randomUUID().toString(), pkg,
                     shortcut.shortLabel.toString(), target.first, target.second, SystemClock.elapsedRealtime())
                 synchronized(lock) { manualLostFocus = false; manualReturnedAtElapsed = 0L }
@@ -276,6 +299,8 @@ object ShortcutBatchController {
                 logEvent("request_dispatched", state.value, "accepted" to accepted)
                 if (!accepted) {
                     response.cancel()
+                    // A cancellation or launcher change can supersede the staged request.
+                    if (!state.value.active || state.value.awaiting?.requestId != request.requestId) continue
                     pause(context.getString(R.string.individual_batch_request_failed))
                     break
                 }
@@ -323,6 +348,7 @@ object ShortcutBatchController {
         if (after != before) logEvent(when {
             after.batchId != before.batchId -> "batch_started"
             after.status != before.status -> "batch_${after.status.name.lowercase()}"
+            after.skipped.size > before.skipped.size -> "pin_skipped"
             after.position != before.position -> "pin_verified"
             after.awaiting?.requestId != before.awaiting?.requestId -> "request_prepared"
             after.awaiting?.approvalReceived != before.awaiting?.approvalReceived -> "approval_received"

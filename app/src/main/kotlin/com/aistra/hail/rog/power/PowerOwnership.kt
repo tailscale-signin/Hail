@@ -18,6 +18,10 @@ internal object PowerOwnership {
         observed == lease.requested -> ReleaseDecision.RESTORE
         else -> ReleaseDecision.EXTERNAL_CHANGE
     }
+    /** During a display retarget, even a return to the original value can be a manual override. */
+    fun preserveOnRetarget(decision: ReleaseDecision): Boolean =
+        decision == ReleaseDecision.EXTERNAL_CHANGE || decision == ReleaseDecision.ALREADY_RESTORED
+
     fun followExternal(enabled: Boolean, observed: Boolean?, owned: Boolean): Boolean =
         enabled && observed == true && !owned
     fun foregroundTarget(global: Boolean, selected: Boolean, exempt: Boolean, observed: Boolean): Boolean =

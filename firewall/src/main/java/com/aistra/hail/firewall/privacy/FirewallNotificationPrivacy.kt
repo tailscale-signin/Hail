@@ -50,7 +50,9 @@ object FirewallNotificationPrivacy {
             if (active.notification.channelId == AppMonitorService.CHANNEL_ID_LOUD &&
                 !active.notification.extras.getBoolean(EXTRA_DETAILS_HIDDEN, false)) {
                 // Notification service reconnection must not crash Hail's startup or preference restore.
-                runCatching { manager.cancel(active.tag, active.id) }
+                runCatching { manager.cancel(active.tag, active.id) }.onFailure {
+                    android.util.Log.w("HailFirewall", "Could not remove an existing installation alert")
+                }
             }
         }
     }

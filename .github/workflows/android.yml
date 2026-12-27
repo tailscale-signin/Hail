@@ -55,6 +55,64 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  verify_preview:
+    name: Preview / API 24 libraries
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'platforms;android-37.2 build-tools;37.0.0'
+      - name: Verify both modules with Preview dependencies
+        run: |
+          ./gradlew -PmodernLibraries=true :app:writeDependencyQualificationInventory :app:testDebugUnitTest :firewall:testDebugUnitTest :app:assembleDebugAndroidTest :firewall:assembleDebugAndroidTest
+          python3 scripts/qualify-dependencies.py app/build/reports/hail/dependency-inventory.tsv --min-sdk 24 --output app/build/reports/hail/preview-qualification.json
+      - name: Build the optimized Preview without production credentials
+        run: |
+          set -euo pipefail
+          ./gradlew -PlocalPreview=true :app:assembleDebug
+          cd app/build/outputs/apk/debug
+          apk=$(jq -er '.elements | select(length == 1) | .[0].outputFile' output-metadata.json)
+          test -f "$apk"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          "$tools/apksigner" verify "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt2" dump badging "$apk" > badging.txt
+          grep -Fq "package: name='com.aistra.hail.debug'" badging.txt
+          grep -Exq "(minSdkVersion|sdkVersion):'24'" badging.txt
+          grep -Fxq "targetSdkVersion:'37'" badging.txt
+          grep -Fq "versionName='$(jq -er '.elements[0].versionName' output-metadata.json)'" badging.txt
+          grep -Fq -- "-preview-$(git rev-parse --short HEAD)-r3'" badging.txt
+          if grep -Fq 'application-debuggable' badging.txt; then exit 1; fi
+          sha256sum "$apk" > SHA256SUMS
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Hail-Preview-CI
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/debug/output-metadata.json
+            app/build/outputs/apk/debug/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: Hail-Preview-test-results
+          path: |
+            app/build/test-results/
+            firewall/build/test-results/
+            app/build/reports/hail/preview-qualification.json
+          if-no-files-found: ignore
+
   build_candidate:
     runs-on: ubuntu-latest
     steps:

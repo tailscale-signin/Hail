@@ -18,6 +18,20 @@ data class FreezeResult(
     /** Installed apps verified disabled after suspension compatibility fallback. */
     val recoveryFallbacks: Set<String> = emptySet()
 ) {
+    internal val hasFailures: Boolean
+        get() = failed.isNotEmpty() || missing.isNotEmpty() || firewallFailures.isNotEmpty()
+
+    /** Include targets skipped at admission so a cancelled queued request cannot look successful. */
+    internal fun operationStatus(requested: Int): String {
+        val accounted = changed.size + unchanged.size + notInstalled.size
+        return when {
+            !hasFailures && accounted == 0 -> "SKIPPED"
+            !hasFailures && accounted >= requested -> "SUCCESS"
+            confirmedInstalledCount > 0 || notInstalled.isNotEmpty() -> "PARTIAL"
+            else -> "FAILED"
+        }
+    }
+
     /** Installed targets confirmed in the requested state, including targets already there. */
     val confirmedInstalledCount: Int
         get() = (changed + unchanged - retainedSettings).size

@@ -29,23 +29,17 @@ object HIsland {
 
     private val thread by lazy { HandlerThread("HIsland").apply { start() } }
     private val handler by lazy { Handler(thread.looper) }
-    private var ownerApp: String? = null
-        get() {
-            field ?: checkOwnerApp()
-            return field
+    private fun currentOwner(): String? = try {
+        val dpm = app.getSystemService<DevicePolicyManager>()
+        listOf("com.oasisfeng.island", "com.oasisfeng.island.fdroid").firstOrNull {
+            dpm?.isProfileOwnerApp(it) == true
         }
-
-    fun checkOwnerApp() {
-//        val um = app.getSystemService<UserManager>()!!
-        val dpm = app.getSystemService<DevicePolicyManager>()!!
-        for (pkg in arrayOf("com.oasisfeng.island", "com.oasisfeng.island.fdroid")) {
-            if (dpm.isProfileOwnerApp(pkg) /* || (!um.isManagedProfile && dpm.isDeviceOwnerApp(pkg)) */) {
-                ownerApp = pkg
-                return
-            }
-        }
-        ownerApp = null
+    } catch (error: RuntimeException) {
+        HLog.e(error)
+        null
     }
+
+    fun checkOwnerApp() = currentOwner() != null
 
     fun freezePermissionGranted(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -60,7 +54,7 @@ object HIsland {
     }
 
     private fun setAppFrozen(packageName: String, action: String, trace: DecisionTrace?): Boolean {
-        val owner = ownerApp
+        val owner = currentOwner()
         if (owner == null) {
             trace?.skipped(packageName, "Island profile owner is unavailable")
             return false

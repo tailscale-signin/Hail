@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.appcompat.app.AlertDialog
-import androidx.core.os.bundleOf
 import androidx.core.view.isVisible
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.FragmentManager
@@ -46,7 +45,13 @@ class PackageStatusDialog : DialogFragment() {
 
         fun show(manager: FragmentManager, pkg: String, message: String? = null, source: String = "home_status") {
             if (!manager.isStateSaved && manager.findFragmentByTag(RESULT) == null) {
-                PackageStatusDialog().apply { arguments = bundleOf(PKG to pkg, MESSAGE to message, SOURCE to source) }.show(manager, RESULT)
+                PackageStatusDialog().apply {
+                    arguments = Bundle().apply {
+                        putString(PKG, pkg)
+                        putString(MESSAGE, message)
+                        putString(SOURCE, source)
+                    }
+                }.show(manager, RESULT)
             }
         }
     }
@@ -216,7 +221,7 @@ class PackageStatusDialog : DialogFragment() {
     }
 
     override fun onDismiss(dialog: DialogInterface) {
-        if (isAdded) parentFragmentManager.setFragmentResult(RESULT, if (remove) bundleOf(REMOVE to pkg) else Bundle())
+        if (isAdded) parentFragmentManager.setFragmentResult(RESULT, Bundle().apply { if (remove) putString(REMOVE, pkg) })
         super.onDismiss(dialog)
     }
 
