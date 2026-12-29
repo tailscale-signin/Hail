@@ -41,6 +41,35 @@ class AsusSelectorPolicyTest {
         assertFalse(reversion.available(2_000))
     }
 
+    @Test fun hailsOwnBatterySaverChangeOpensAShortWindowAndNeverShortensAChargerWindow() {
+        val reversion = AsusSelectorPolicy.PowerSourceReversion(windowMs = 20_000L)
+        reversion.changed(1_000, forMs = 6_000)
+        assertTrue(reversion.available(7_000))
+        assertFalse(reversion.available(7_001))
+        reversion.changed(10_000)
+        reversion.changed(12_000, forMs = 6_000)
+        assertTrue(reversion.available(30_000))
+        assertFalse(reversion.available(30_001))
+        reversion.consume()
+        assertFalse(reversion.available(13_000))
+    }
+
+    @Test fun batterySaverTurningOnAllowsTheRemainingAttemptWithoutTheCooldown() {
+        val retry = AsusSelectorPolicy.ActivationRetry()
+        retry.failed(5, 1_000)
+        assertTrue(retry.blocked(5, 1_001))
+        retry.conditionsChanged(4)
+        assertTrue("Another visit's change is unrelated", retry.blocked(5, 1_001))
+        retry.conditionsChanged(5)
+        assertFalse(retry.blocked(5, 1_001))
+        retry.failed(5, 2_000)
+        retry.conditionsChanged(5)
+        assertTrue("Two failures or a manual change end the visit's attempts", retry.blocked(5, 2_001))
+        retry.failed(6, 3_000, external = true)
+        retry.conditionsChanged(6)
+        assertTrue(retry.blocked(6, 90_000))
+    }
+
     @Test fun anotherCompleteProfileIsRecognizedButPartialAndXModeStatesAreNot() {
         assertTrue(AsusSelectorPolicy.Selectors(12, 12, 0).otherProfile(9, 11))
         for (state in listOf(

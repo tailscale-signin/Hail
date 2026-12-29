@@ -48,6 +48,8 @@ internal object UnifiedPowerEngine {
     // An unconfirmed request is not evidence that the user turned Battery Saver off.
     private var saverConfirmed = true
     private var saverFailure: Pair<Long, Int>? = null
+    /** This firmware gave up Ultra Durable for Battery Saver in this process. The ASUS mode wins. */
+    private var saverDisplacesUltra = false
     @Volatile private var recheckSoon = false
 
     private fun saverOn(context: Context): Boolean =
@@ -149,7 +151,8 @@ internal object UnifiedPowerEngine {
      * restricted to the captured firmware. Charging and firewall settings are untouched.
      */
     suspend fun reconcile(context: Context, active: Boolean, screenOn: Boolean, display: DisplaySaving,
-                          acquire: Boolean, generation: Long, stillActive: () -> Boolean = { true }): Result = lock.withLock {
+                          acquire: Boolean, generation: Long, stillActive: () -> Boolean = { true },
+                          onUltra: () -> Unit = {}): Result = lock.withLock {
         recheckSoon = true
         val journal = PowerOwnershipJournal(context)
         val messages = mutableListOf<String>()
@@ -179,8 +182,23 @@ internal object UnifiedPowerEngine {
         }
         val session = ShizukuConnection.state.value
         val uid = session.uid ?: return@withLock Result(listOf("Shizuku identity unavailable"), journal.read().size)
-        var nativeBaseline: Long? = null
         var saverRequested = false
+        // Set when Android's request, not the user, can explain a changed ASUS pair.
+        var androidBaseline: Long? = null
+
+        fun saverAllowed(): Boolean = suppressed[SAVER] != generation && !saverDisplacesUltra &&
+            (saverFailure?.takeIf { it.first == generation }?.second ?: 0) < 2
+
+        /**
+         * Ultra Durable can turn Battery Saver on by itself. Record that as Hail's request before it
+         * happens; otherwise it looks like the user's choice and keeps the mode on after the app closes.
+         */
+        fun expectSaver() {
+            if (!saverAllowed() || saverOn(context) || RogPowerControls.onExternalPower(context) ||
+                journal.read().any { it.key == SAVER }) return
+            journal.save(journal.read() + PowerLease(SAVER, "0", "1", Build.FINGERPRINT, uid, generation))
+            saverConfirmed = false
+        }
 
         suspend fun requestSaver() {
             val owned = journal.read().any { it.key == SAVER }
@@ -197,6 +215,11 @@ internal object UnifiedPowerEngine {
                     messages += "$SAVER: external change preserved"
                 }
                 SaverStep.REQUEST -> {
+                    if (saverDisplacesUltra) {
+                        if (owned) journal.forget(SAVER)
+                        messages += "Battery Saver left off: ASUS replaces Ultra Durable when it turns on"
+                        return
+                    }
                     if (suppressed[SAVER] == generation) { messages += "$SAVER: external change preserved"; return }
                     val failures = saverFailure?.takeIf { it.first == generation }?.second ?: 0
                     if (failures >= 2) {
@@ -208,7 +231,7 @@ internal object UnifiedPowerEngine {
                     val baseline = AsusModeController.beforeAndroidSaver(context, selectors)
                     check(ShizukuConnection.state.value == session) { "Shizuku session changed" }
                     if (!owned) journal.save(journal.read() + PowerLease(SAVER, "0", "1", Build.FINGERPRINT, uid, generation))
-                    nativeBaseline = baseline
+                    androidBaseline = baseline ?: session.generation.takeIf { AsusModeController.owns(context) }
                     saverRequested = true
                     saverConfirmed = false
                     try {
@@ -267,13 +290,37 @@ internal object UnifiedPowerEngine {
             catch (error: Exception) { messages += "$label: ${error.message ?: "unavailable"}" }
         }
 
-        // Android may set either ASUS selector. Observe it first, then request the native
-        // profile before the independently fallible display reads and writes.
+        suspend fun requestNative(observed: AsusSelectorPolicy.Selectors?,
+                                  attempts: Int = AsusSelectorPolicy.MAX_ATTEMPTS): AsusModeController.Decision =
+            AsusModeController.reconcile(context, true, acquire, generation, stillActive,
+                androidBaseline = androidBaseline, observed = observed, attempts = attempts)
+
+        // Ultra Durable is what the user asked for, and each command can take over a second here.
+        // Request it before Battery Saver and the display limit; they used to delay it by 10 to 30 seconds.
         if (!stillActive()) return@withLock stop()
+        if (AsusModeController.requesting(context, selectors, generation)) expectSaver()
+        // If Battery Saver is still to come, one attempt is enough: it is repeated in full afterwards.
+        val saverFollows = !saverConfirmed && journal.read().any { it.key == SAVER }
+        var native = requestNative(selectors, if (saverFollows) 1 else AsusSelectorPolicy.MAX_ATTEMPTS)
+        if (native.xOverride || !stillActive() || ShizukuConnection.state.value != session)
+            return@withLock stop(native.xOverride)
+        // Do not make the user wait for the remaining settings to learn that the mode is on.
+        if (native.ultraConfirmed) onUltra()
         attempt(SAVER) { requestSaver() }
         if (!stillActive() || ShizukuConnection.state.value != session) return@withLock stop()
-        val native = AsusModeController.reconcile(context, true, acquire, generation, stillActive,
-            androidBaseline = nativeBaseline, observed = selectors.takeUnless { saverRequested })
+        if (saverRequested) {
+            // Android's change can move the ASUS pair, or be what a refused request was waiting for.
+            val held = native.ultraConfirmed
+            AsusModeController.androidSaverChanged(generation)
+            native = requestNative(null)
+            if (held && !native.ultraConfirmed && !native.xOverride && stillActive() && ShizukuConnection.state.value == session &&
+                AsusModeController.owns(context).not() && journal.read().any { it.key == SAVER }) {
+                saverDisplacesUltra = true
+                release(context, journal, messages, setOf(SAVER))
+                AsusModeController.androidSaverChanged(generation)
+                native = requestNative(null)
+            }
+        }
         messages += native.messages
         if (!RogPowerControls.nativeProfileAvailable) {
             messages += "ASUS Ultra Durable unavailable for this firmware or Shizuku session"

@@ -38,6 +38,14 @@ class PowerLaunchTest {
         assertEquals(5000L, schedule.nextDelay("com.example", false))
     }
 
+    @Test fun checksRunMoreOftenOnlyWhileNoLiveEventCanAnnounceAnOpenedApp() {
+        val schedule = PowerProbeSchedule()
+        assertEquals(2_000L, schedule.nextDelay("com.launcher", false, 2_000L))
+        repeat(2) { assertEquals(500L, schedule.nextDelay(null, true, 2_000L)) }
+        assertEquals("A failing helper is not polled faster", 5_000L, schedule.nextDelay(null, true, 2_000L))
+        assertEquals(5_000L, schedule.nextDelay("com.launcher", false))
+    }
+
     @Test fun failedProbeKeepsFocusBrieflyButConfirmedDepartureReleasesImmediately() {
         val focus = PowerFocusTracker()
         focus.update("com.example")

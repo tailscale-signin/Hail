@@ -2,6 +2,7 @@ package com.aistra.hail.rog.power
 
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import com.aistra.hail.rog.RogNativeMode
 import com.aistra.hail.rog.RogNativeModeProfile
 import com.aistra.hail.rog.RogPowerControls
@@ -19,7 +20,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal object AsusModeController {
     const val GLOBAL = "asus_sys_mode"
     const val SYSTEM = "asus_power_saver_mode"
+    const val GAME = "asus_gamemode"
     val keys = setOf(GLOBAL, SYSTEM)
+    private const val SAMPLE_INTERVAL_MS = 400L
+    private const val SAVER_REACTION_MS = 6_000L
     private const val PREFS = "hail_asus_mode_qualification"
     private const val VERSION = "paired-selectors-v2"
     private var restoreRetryAt = 0L
@@ -41,6 +45,12 @@ internal object AsusModeController {
         automaticAllowed(context) && !activationRetry.exhausted(generation)
 
     fun powerSourceChanged() = reversion.changed(android.os.SystemClock.elapsedRealtime())
+
+    /** Hail turned Battery Saver on. A refused ASUS request can be repeated now, and a late reversion once. */
+    fun androidSaverChanged(generation: Long) {
+        activationRetry.conditionsChanged(generation)
+        reversion.changed(android.os.SystemClock.elapsedRealtime(), SAVER_REACTION_MS)
+    }
 
     fun qualified(context: Context): Boolean = RogPowerControls.nativeProfileAvailable &&
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).let {
@@ -66,14 +76,35 @@ internal object AsusModeController {
         check(edit.commit()) { "Could not save ASUS qualification" }
     }
 
+    /**
+     * Reading the settings in Hail's own process is immediate, while a Shizuku command can take
+     * a second or more on this phone. Android may hide a vendor setting from apps, so anything
+     * short of a complete reading falls back to the command.
+     */
+    private fun readDirectly(): AsusSelectorPolicy.Selectors? = runCatching {
+        val resolver = com.aistra.hail.HailApp.app.contentResolver
+        AsusSelectorPolicy.Selectors(
+            Settings.Global.getString(resolver, GLOBAL)?.trim()?.toIntOrNull(),
+            Settings.System.getString(resolver, SYSTEM)?.trim()?.toIntOrNull(),
+            Settings.Global.getString(resolver, GAME)?.trim()?.toIntOrNull()
+        ).takeIf { it.global != null && it.system != null && it.game != null }
+    }.getOrNull()
+
     private suspend fun read(): AsusSelectorPolicy.Selectors {
         check(RogPowerControls.nativeProfileAvailable) { "ASUS firmware or Shizuku unavailable" }
-        return AsusSelectorScript.parse(RogPowerControls.shell(AsusSelectorScript.read())).singleOrNull()
+        return readDirectly()
+            ?: AsusSelectorScript.parse(RogPowerControls.shell(AsusSelectorScript.read())).singleOrNull()
             ?: error("ASUS selectors could not be read")
     }
 
     private suspend fun samples(): List<AsusSelectorPolicy.Selectors> {
         check(RogPowerControls.nativeProfileAvailable) { "ASUS firmware or Shizuku unavailable" }
+        val direct = mutableListOf<AsusSelectorPolicy.Selectors>()
+        while (direct.size < AsusSelectorScript.SAMPLES_PER_CONFIRMATION) {
+            direct += readDirectly() ?: break
+            if (direct.size < AsusSelectorScript.SAMPLES_PER_CONFIRMATION) delay(SAMPLE_INTERVAL_MS)
+        }
+        if (direct.size == AsusSelectorScript.SAMPLES_PER_CONFIRMATION) return direct
         return AsusSelectorScript.parse(RogPowerControls.shell(AsusSelectorScript.samples(), 8_000L))
             .ifEmpty { error("ASUS selectors could not be read") }
     }
@@ -93,13 +124,15 @@ internal object AsusModeController {
         stillActive: () -> Boolean = { true },
         allowed: ((AsusSelectorPolicy.Selectors) -> Boolean)? = null,
         timeoutMs: Long = 15_000L,
-        first: AsusSelectorPolicy.Selectors? = null
+        first: AsusSelectorPolicy.Selectors? = null,
+        rewritable: Boolean = false
     ): Boolean {
         var last = first
         val stability = AsusSelectorPolicy.Confirmation()
         if (first != null) stability.sample(first.mode == mode)
         return withTimeoutOrNull(timeoutMs) {
             var confirmed = false
+            var misses = 0
             while (!confirmed) {
                 check(stillActive()) { "Foreground policy ended" }
                 val observed = samples()
@@ -113,6 +146,9 @@ internal object AsusModeController {
                     // Every sample is checked, so a late reversion in the same batch is not missed.
                     confirmed = stability.sample(current.mode == mode)
                 }
+                misses = if (observed.none { it.mode == mode }) misses + 1 else 0
+                // ASUS put the pair back. Writing it again helps; waiting out the timeout does not.
+                if (rewritable && misses >= 2) return@withTimeoutOrNull false
             }
             true
         } == true
@@ -199,10 +235,10 @@ internal object AsusModeController {
     private suspend fun converge(
         context: Context, from: RogNativeMode, to: RogNativeMode,
         stillActive: () -> Boolean = { true }, restoring: Boolean = false,
-        preflight: AsusSelectorPolicy.Selectors? = null
+        preflight: AsusSelectorPolicy.Selectors? = null, attempts: Int = AsusSelectorPolicy.MAX_ATTEMPTS
     ) {
         val allowed: (AsusSelectorPolicy.Selectors) -> Boolean = { it.permits(from.id, to.id) }
-        for (attempt in 1..AsusSelectorPolicy.MAX_ATTEMPTS) {
+        for (attempt in 1..attempts) {
             var matching = preflight?.takeIf { attempt == 1 && it.mode == to }
             if (matching == null) {
                 check(stillActive()) { "Foreground policy ended" }
@@ -216,20 +252,21 @@ internal object AsusModeController {
                 matching = current.takeIf { it.mode == to }
             }
             // Allow ASUS to settle or revert before deciding that the pair did not hold.
-            if (awaitMode(context, to, stillActive, allowed, first = matching)) return
+            if (awaitMode(context, to, stillActive, allowed, first = matching, rewritable = true)) return
             AsusModeTrace.record(context, "ASUS ${if (restoring) "restoration" else "transition"} attempt $attempt did not settle")
-            if (attempt < AsusSelectorPolicy.MAX_ATTEMPTS) delay(500L * attempt)
+            if (attempt < attempts) delay(500L * attempt)
         }
-        error("ASUS did not confirm ${to.label} after ${AsusSelectorPolicy.MAX_ATTEMPTS} attempts")
+        error("ASUS did not confirm ${to.label} after $attempts attempt(s)")
     }
 
     /** Journal both values before the first write. Partial transitions can be recovered. */
     private suspend fun transition(context: Context, from: RogNativeMode, to: RogNativeMode,
                                    stillActive: () -> Boolean = { true },
-                                   preflight: AsusSelectorPolicy.Selectors? = null) {
+                                   preflight: AsusSelectorPolicy.Selectors? = null,
+                                   attempts: Int = AsusSelectorPolicy.MAX_ATTEMPTS) {
         check(from in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) &&
             to in setOf(RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE) && from != to)
-        if (preflight == null && to == RogNativeMode.ULTRA_DURABLE) AsusPowerProtection.ensureEnabled(context)
+        if (preflight == null && to == RogNativeMode.ULTRA_DURABLE) prepareMobileManager(context)
         val current = preflight ?: read()
         if (current.xModeSelected) throw XModeSelected()
         check(current.mode == from) { "ASUS mode changed before transition" }
@@ -245,9 +282,22 @@ internal object AsusModeController {
         val activeSession = {
             stillActive() && ShizukuConnection.state.value.let { it.uid == uid && it.generation == session.generation }
         }
-        converge(context, from, to, activeSession)
+        converge(context, from, to, activeSession, attempts = attempts)
         AsusModeTrace.record(context, "Selectors confirmed: ${to.label}")
     }
+
+    /** ASUS may depend on Mobile Manager, but only the selector readback decides whether the request worked. */
+    private suspend fun prepareMobileManager(context: Context) {
+        try { AsusPowerProtection.ensureEnabled(context) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { AsusModeTrace.record(context, "Mobile Manager: ${error.message}") }
+    }
+
+    /** Hail holds, or is about to hold, Ultra Durable. Battery Saver changes then follow from its request. */
+    fun requesting(context: Context, observed: AsusSelectorPolicy.Selectors?, generation: Long): Boolean =
+        automaticAllowed(context) && observed?.mode == RogNativeMode.DYNAMIC && !activationBlocked(generation)
+
+    fun owns(context: Context): Boolean = PowerOwnershipJournal(context).read().any { it.key in keys }
 
     private fun forget(journal: PowerOwnershipJournal) {
         journal.save(journal.read().filterNot { it.key in keys })
@@ -428,7 +478,8 @@ internal object AsusModeController {
 
     suspend fun reconcile(context: Context, active: Boolean, acquire: Boolean, generation: Long,
                           stillActive: () -> Boolean = { true }, androidBaseline: Long? = null,
-                          observed: AsusSelectorPolicy.Selectors? = null): Decision {
+                          observed: AsusSelectorPolicy.Selectors? = null,
+                          attempts: Int = AsusSelectorPolicy.MAX_ATTEMPTS): Decision {
         val messages = mutableListOf<String>()
         val journal = PowerOwnershipJournal(context)
         retireOldFirmware(context, journal, messages)
@@ -465,7 +516,7 @@ internal object AsusModeController {
                 else "ASUS Ultra Durable selectors confirmed (externally set)"), ultraConfirmed = true)
         }
         try {
-            AsusPowerProtection.ensureEnabled(context)
+            prepareMobileManager(context)
             val current = observed ?: read()
             val verified = readback.stillConfirmed(session.generation, current)
             if (current.xModeSelected) throw XModeSelected()
@@ -486,9 +537,9 @@ internal object AsusModeController {
             val owned = AsusSelectorPolicy.ownsUltra(pending, keys, Build.FINGERPRINT, session.uid)
             val blocked = activationBlocked(generation)
             // An Android-induced change may settle back to Dynamic before the first
-            // explicit ASUS request, and once after a charger is connected or removed.
+            // explicit ASUS request, and once after a charger or Battery Saver change.
             // Later Dynamic changes remain user overrides.
-            val charger = owned && current.mode == RogNativeMode.DYNAMIC &&
+            val charger = owned && current.mode == RogNativeMode.DYNAMIC && androidBaseline != session.generation &&
                 reversion.available(android.os.SystemClock.elapsedRealtime())
             val resume = AsusSelectorPolicy.canResume(active, owned, current, blocked,
                 freshAndroidRequest = androidBaseline == session.generation || charger)
@@ -504,13 +555,13 @@ internal object AsusModeController {
                 try {
                     if (charger) {
                         reversion.consume()
-                        AsusModeTrace.record(context, "Charger change reverted the ASUS profile; requesting it once more")
+                        AsusModeTrace.record(context, "A charger or Battery Saver change reverted the ASUS profile; requesting it once more")
                     }
                     if (resume) {
                         converge(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, valid, preflight = current)
                         AsusModeTrace.record(context, "Selectors confirmed: Ultra Durable")
                     } else {
-                        transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, valid, current)
+                        transition(context, RogNativeMode.DYNAMIC, RogNativeMode.ULTRA_DURABLE, valid, current, attempts)
                     }
                     return confirmed(owned = true)
                 } catch (cancelled: CancellationException) { throw cancelled }

@@ -51,8 +51,36 @@ not written on unknown firmware; choose Dynamic in ASUS settings if needed.
 
 Each Shizuku command starts and stops a process. Both selectors are read, checked
 and written in one script, and so are both refresh-rate limits. Entering a marked
-app takes about 9 commands. Holding confirmed settings takes 2 per minute,
-because settings observers report changes immediately.
+app takes 5 to 9 commands, and the first or second one sets Ultra Durable. Holding
+confirmed settings takes at most 2 per minute, because settings observers report
+changes immediately.
+
+## Order and timing
+
+Ultra Durable is requested first, before Battery Saver and the display limit.
+Each command takes about a second or more on this phone. The earlier order
+waited for Battery Saver and several readings, so the ASUS mode was requested
+10 to 30 seconds after an app opened, and never if it was closed sooner. In the
+local simulation with one to two seconds per command the request now completes
+one to four seconds after the app is detected.
+
+Hail reads the ASUS settings in its own process and uses a command only if
+Android hides them. Background restriction checks for marked apps wait while
+power settings change, and one query covers all unchanged apps.
+
+ASUS can react to Battery Saver by moving its selectors. Hail repeats its request
+once in the six seconds after it turns Battery Saver on, so a manual change to
+Dynamic in that moment may need to be repeated. If ASUS gives up Ultra Durable
+every time Battery Saver turns on, Hail keeps Ultra Durable and leaves Battery
+Saver off. If selecting Ultra Durable turns Battery Saver on, Hail turns it off
+again when the app closes.
+
+## Detecting the open app
+
+Live task events report an opened app immediately. Without them Hail checks
+every two seconds. Both use the firewall helper, which can be unavailable while
+firewall rules are recovered. After three failed checks Hail asks through its
+own Shizuku command instead. If that also fails, the power status says so.
 
 ## Following Android Battery Saver
 
@@ -93,10 +121,17 @@ Android switches can both be off for per-app activation.
 
 A Hail launch wakes the foreground probe. Only an observed foreground app
 with matching installation identity can trigger its policy. A busy or timed-out
-probe gets two quick retries. Three consecutive failures release app-owned
-settings. A confirmed exit, lock or disconnection invalidates focus immediately.
-The runtime requests Android saving and checks the ASUS selectors before
-applying display limits. A separate worker handles background restrictions.
+probe gets two quick retries. Hail then uses its own command. Three consecutive
+failures of both release app-owned settings. A confirmed exit, lock or disconnection invalidates focus immediately.
+The runtime requests Ultra Durable, then Android saving, then the display limits. A separate worker handles background restrictions.
+
+## Automated device check
+
+`PowerActivationTest` runs on an Android 16 emulator with the phone's identity and
+ASUS settings imitated. It opens a marked app from outside Hail with real app
+detection, Shizuku, settings and Battery Saver, and checks that everything is
+applied, held and restored twice. The ASUS service behind the settings does not
+exist there, so the hardware mode still needs the checks below.
 
 ## Device regression checks
 

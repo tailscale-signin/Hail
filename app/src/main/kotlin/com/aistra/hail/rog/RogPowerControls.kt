@@ -89,6 +89,10 @@ internal object RogPowerControls {
     internal suspend fun shell(script: String, timeoutMs: Long = 5_000): String =
         execute(listOf("/system/bin/sh", "-c", script), timeoutMs)
 
+    /** The focused task in the same form as the firewall helper's reply, without using that helper. */
+    internal suspend fun foregroundTask(): String =
+        execute(listOf(com.aistra.hail.shizuku.HailCommandService.FOREGROUND_TASK), 3_000)
+
     private suspend fun execute(args: List<String>, timeoutMs: Long): String {
         check(available) { "Authorized ASUS owner-user Shizuku required" }
         val identity = ShizukuConnection.state.value
@@ -197,7 +201,7 @@ internal object RogPowerControls {
 
     data class NativeModeState(val mode: RogNativeMode?, val tileConfigured: Boolean, val chargingMode: String?,
         val evidence: String)
-    val nativeProfileAvailable get() = available && AsusGlobalModeProfile.supports(Build.FINGERPRINT)
+    val nativeProfileAvailable get() = available && AsusGlobalModeProfile.supports(RogDevice.fingerprint)
 
     private suspend fun readNativeMode(): NativeModeState {
         check(nativeProfileAvailable) { "ASUS mode profile is not qualified for this firmware" }

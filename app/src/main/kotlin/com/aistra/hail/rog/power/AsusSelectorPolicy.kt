@@ -19,21 +19,23 @@ internal object AsusSelectorPolicy {
             failures = if (external) 2 else failures + 1
             retryAt = now + 30_000L
         }
+        /** Battery Saver just turned on, so one failed request may succeed now. Do not wait for the cooldown. */
+        fun conditionsChanged(current: Long) { if (generation == current && failures < 2) retryAt = 0L }
         /** No further attempt is due until the app is reopened or the policy starts again. */
         fun exhausted(current: Long): Boolean = generation == current && failures >= 2
         fun reset() { generation = null; failures = 0; retryAt = 0 }
     }
 
     /**
-     * Android turns Battery Saver off when a charger is connected, and ASUS can move its selectors
-     * back at the same moment. Allow one new request per event, so a real manual change still wins.
+     * A charger or Hail's own Battery Saver request can make ASUS move its selectors back a moment
+     * later. Allow one new request per event, so a real manual change still wins.
      */
     class PowerSourceReversion(private val windowMs: Long = 20_000L) {
         // Set by a system broadcast, read by the power worker.
-        @Volatile private var changedAt: Long? = null
-        fun changed(now: Long) { changedAt = now }
-        fun available(now: Long): Boolean = changedAt?.let { now - it in 0..windowMs } == true
-        fun consume() { changedAt = null }
+        @Volatile private var window: LongRange? = null
+        fun changed(now: Long, forMs: Long = windowMs) { window = now..maxOf(now + forMs, window?.last ?: 0L) }
+        fun available(now: Long): Boolean = window?.contains(now) == true
+        fun consume() { window = null }
     }
 
     /** A transient match must not count as a completed transition. */

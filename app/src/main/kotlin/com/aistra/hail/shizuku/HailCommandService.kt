@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
 import androidx.annotation.Keep
+import com.aistra.hail.firewall.daemon.SystemDaemon
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -16,6 +17,11 @@ import kotlin.system.exitProcess
 /** A Shizuku UserService (a Binder, not an Android Service), running as Shizuku's existing UID. */
 @Keep
 class HailCommandService @Keep constructor() : IHailCommandService.Stub() {
+    companion object {
+        /** Answered in this process. It needs no shell and does not depend on the firewall helper. */
+        const val FOREGROUND_TASK = "hail-foreground-task"
+    }
+
     private val closed = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "hail-command-worker").apply { isDaemon = true }
@@ -61,6 +67,7 @@ class HailCommandService @Keep constructor() : IHailCommandService.Stub() {
                         closed.get() || cancelled || request.cancelled.get() -> CommandResult(130, "Command cancelled")
                         remaining <= 0 -> CommandResult(124, "Command expired before execution", timedOut = true)
                         remaining > CommandLimits.MAX_TIMEOUT_MS -> CommandResult(1, "Invalid command deadline")
+                        argv.contentEquals(arrayOf(FOREGROUND_TASK)) -> CommandResult(0, SystemDaemon.foregroundTask())
                         else -> BoundedCommandRunner().execute(argv.toList(), remaining, request.cancelled)
                     }
                 } catch (error: Exception) {

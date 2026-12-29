@@ -13,9 +13,15 @@ internal class BackgroundRestrictions {
 
     data class Result(val changes: Map<ManagedApp, ManagedApp?>, val pending: Int)
 
-    suspend fun sync(context: Context, apps: List<ManagedApp>, foreground: String?,
+    /**
+     * Commands run one at a time, so this work must never queue ahead of a power change.
+     * [turn] waits for one to finish. One query verifies every unchanged app.
+     */
+    suspend fun sync(context: Context, apps: List<ManagedApp>, foreground: String?, turn: suspend () -> Unit = {},
                      current: (ManagedApp) -> Boolean): Result {
         val changes = mutableMapOf<ManagedApp, ManagedApp?>()
+        var restricted: Set<String>? = null
+        var queried = false
         var pending = 0
         verified.keys.retainAll(apps.map { it.pkg }.toSet())
         for (item in apps.sortedBy { it.enabled }) {
@@ -28,6 +34,8 @@ internal class BackgroundRestrictions {
                 cached.session == session && elapsed - cached.at < 60_000) continue
             verified.remove(item.pkg)
             try {
+                turn()
+                if (!current(item)) continue
                 val resolved = BatterySaverRuntime.resolve(context, item.pkg)
                 if (resolved == null) {
                     // Frozen/hidden apps may temporarily disappear from PackageManager.
@@ -51,7 +59,9 @@ internal class BackgroundRestrictions {
                         if (!RogPowerControls.hasRestrictionRecord(context, item.pkg, item.uid, item.installed))
                             next = item.copy(owned = false)
                     } else {
-                        val mode = requireNotNull(RogPowerControls.restrictionMode(item.pkg))
+                        if (!queried) { restricted = RogPowerControls.restrictedApps(force = true); queried = true }
+                        val mode = if (restricted?.contains(item.pkg) == true) "ignore"
+                            else requireNotNull(RogPowerControls.restrictionMode(item.pkg))
                         if (mode != "ignore") {
                             RogPowerControls.setAppRestriction(context, item, false) { current(item) }
                             next = item.copy(owned = false)
