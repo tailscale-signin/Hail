@@ -2,9 +2,11 @@ package com.aistra.hail.rog
 
 import android.content.ComponentName
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -81,10 +83,16 @@ internal object RogPowerControls {
         return modes.singleOrNull()
     }
 
-    internal suspend fun command(vararg args: String): String {
+    internal suspend fun command(vararg args: String): String = execute(args.toList(), 5_000)
+
+    /** Batch related reads and writes: each Shizuku command starts and stops its own process. */
+    internal suspend fun shell(script: String, timeoutMs: Long = 5_000): String =
+        execute(listOf("/system/bin/sh", "-c", script), timeoutMs)
+
+    private suspend fun execute(args: List<String>, timeoutMs: Long): String {
         check(available) { "Authorized ASUS owner-user Shizuku required" }
         val identity = ShizukuConnection.state.value
-        val result = ShizukuCommandClient.execute(args.toList(), 5_000)
+        val result = ShizukuCommandClient.execute(args, timeoutMs)
         val current = ShizukuConnection.state.value
         check(available && current.generation == identity.generation && current.uid == identity.uid) {
             "Shizuku session changed; check native settings"
@@ -168,12 +176,23 @@ internal object RogPowerControls {
         if (restricted) "Android background battery restriction verified" else "Android background restriction removed"
     }
 
+    /** Android ignores Battery Saver requests on any charger, including a wireless one. */
+    fun onExternalPower(context: Context): Boolean =
+        (context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+
     suspend fun setAndroidSaver(context: Context, enabled: Boolean): String = lock.withLock {
+        check(!enabled || !onExternalPower(context)) {
+            "Android keeps Battery Saver off while charging. Unplug the charger, then try again."
+        }
         command("/system/bin/cmd", "power", "set-mode", if (enabled) "1" else "0")
-        delay(750)
-        val observed = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode
-        check(observed == enabled) { "Android did not confirm Battery Saver; it may be unavailable while charging" }
-        "Android Battery Saver " + if (enabled) "on" else "off"
+        // Android can acknowledge the request before the new state is visible to apps.
+        repeat(8) {
+            delay(500)
+            if (context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == enabled)
+                return@withLock "Android Battery Saver " + if (enabled) "on" else "off"
+        }
+        error("Android did not confirm Battery Saver; check the native battery settings")
     }
 
     data class NativeModeState(val mode: RogNativeMode?, val tileConfigured: Boolean, val chargingMode: String?,

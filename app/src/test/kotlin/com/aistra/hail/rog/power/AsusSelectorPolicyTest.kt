@@ -20,14 +20,37 @@ class AsusSelectorPolicyTest {
         assertFalse(retry.blocked(2, 200_000))
     }
 
-    @Test fun repairsEitherDirectionAfterAsusResetsOneSelector() {
-        val partial = AsusSelectorPolicy.Selectors(11, 9, 0)
-        assertEquals(listOf(AsusSelectorPolicy.Selector.SYSTEM), AsusSelectorPolicy.writes(partial, 9, 11))
-        assertEquals(listOf(AsusSelectorPolicy.Selector.GLOBAL), AsusSelectorPolicy.writes(partial, 11, 9))
-        assertEquals(emptyList<AsusSelectorPolicy.Selector>(),
-            AsusSelectorPolicy.writes(AsusSelectorPolicy.Selectors(9, 9, 0), 11, 9))
-        assertNull(AsusSelectorPolicy.writes(AsusSelectorPolicy.Selectors(5, 5, 1), 11, 9))
-        assertNull(AsusSelectorPolicy.writes(AsusSelectorPolicy.Selectors(9, 11, null), 11, 9))
+    @Test fun onlyFurtherAttemptsKeepTheFastRecheck() {
+        val retry = AsusSelectorPolicy.ActivationRetry()
+        assertFalse(retry.exhausted(1))
+        retry.failed(1, 0)
+        assertFalse(retry.exhausted(1))
+        retry.failed(1, 30_000)
+        assertTrue(retry.exhausted(1))
+        assertFalse(retry.exhausted(2))
+    }
+
+    @Test fun oneChargerEventAllowsOneNewRequest() {
+        val reversion = AsusSelectorPolicy.PowerSourceReversion(windowMs = 20_000L)
+        assertFalse(reversion.available(0))
+        reversion.changed(1_000)
+        assertTrue(reversion.available(1_000))
+        assertTrue(reversion.available(21_000))
+        assertFalse(reversion.available(21_001))
+        reversion.consume()
+        assertFalse(reversion.available(2_000))
+    }
+
+    @Test fun anotherCompleteProfileIsRecognizedButPartialAndXModeStatesAreNot() {
+        assertTrue(AsusSelectorPolicy.Selectors(12, 12, 0).otherProfile(9, 11))
+        for (state in listOf(
+            AsusSelectorPolicy.Selectors(9, 9, 0),
+            AsusSelectorPolicy.Selectors(11, 11, 0),
+            AsusSelectorPolicy.Selectors(12, 11, 0),
+            AsusSelectorPolicy.Selectors(5, 5, 1),
+            AsusSelectorPolicy.Selectors(12, 12, null),
+            AsusSelectorPolicy.Selectors(null, null, 0)
+        )) assertFalse("$state", state.otherProfile(9, 11))
     }
 
     @Test fun transientMatchesMustSettleAgain() {

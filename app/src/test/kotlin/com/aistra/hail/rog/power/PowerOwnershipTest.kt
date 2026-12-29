@@ -6,13 +6,36 @@ import org.junit.Test
 class PowerOwnershipTest {
     private val lease = PowerLease("peak_refresh_rate", "120.0", "60.0", "firmware", 2000, 4)
 
-    @Test fun restoreOnlyOurObservedValueOnMatchingDevice() {
-        assertEquals(ReleaseDecision.RESTORE, PowerOwnership.release(lease, "60.0", "firmware", 2000))
-        assertEquals(ReleaseDecision.ALREADY_RESTORED, PowerOwnership.release(lease, "120.0", "firmware", 2000))
-        assertEquals(ReleaseDecision.EXTERNAL_CHANGE, PowerOwnership.release(lease, "90.0", "firmware", 2000))
-        assertEquals(ReleaseDecision.UNKNOWN, PowerOwnership.release(lease, null, "firmware", 2000))
-        assertEquals(ReleaseDecision.WRONG_DEVICE, PowerOwnership.release(lease, "60.0", "new", 2000))
-        assertEquals(ReleaseDecision.WRONG_DEVICE, PowerOwnership.release(lease, "60.0", "firmware", 0))
+    @Test fun restoreOnlyOurObservedValue() {
+        assertEquals(ReleaseDecision.RESTORE, PowerOwnership.release(lease, "60.0"))
+        assertEquals(ReleaseDecision.ALREADY_RESTORED, PowerOwnership.release(lease, "120.0"))
+        assertEquals(ReleaseDecision.EXTERNAL_CHANGE, PowerOwnership.release(lease, "90.0"))
+        assertEquals(ReleaseDecision.UNKNOWN, PowerOwnership.release(lease, null))
+        // A system update or an ADB/root switch must not strand the display limit.
+        assertEquals(ReleaseDecision.RESTORE,
+            PowerOwnership.release(lease.copy(fingerprint = "earlier firmware", uid = 0), "60.0"))
+    }
+
+    @Test fun equivalentRefreshRatesAreNotExternalChanges() {
+        assertEquals(ReleaseDecision.RESTORE, PowerOwnership.release(lease, "60"))
+        assertEquals(ReleaseDecision.RESTORE, PowerOwnership.release(lease, "60.000004"))
+        assertEquals(ReleaseDecision.EXTERNAL_CHANGE, PowerOwnership.release(lease, "60.5"))
+        assertTrue(PowerOwnership.same(DisplayRateScript.ABSENT, DisplayRateScript.ABSENT))
+        assertFalse(PowerOwnership.same(DisplayRateScript.ABSENT, "60.0"))
+        assertFalse(PowerOwnership.same("NaN", "60.0"))
+    }
+
+    @Test fun chargingIsNeitherAFailureNorAManualChange() {
+        fun step(owned: Boolean, on: Boolean, charging: Boolean, confirmed: Boolean = true) =
+            PowerOwnership.saverStep(owned, on, charging, confirmed)
+        assertEquals(SaverStep.REQUEST, step(owned = false, on = false, charging = false))
+        assertEquals(SaverStep.HELD, step(owned = true, on = true, charging = false))
+        assertEquals(SaverStep.ALREADY_ON, step(owned = false, on = true, charging = false))
+        assertEquals(SaverStep.CHARGING, step(owned = true, on = false, charging = true))
+        assertEquals(SaverStep.CHARGING, step(owned = false, on = false, charging = true))
+        assertEquals(SaverStep.EXTERNAL_OFF, step(owned = true, on = false, charging = false))
+        // Android never confirmed the request, so its absence says nothing about the user.
+        assertEquals(SaverStep.REQUEST, step(owned = true, on = false, charging = false, confirmed = false))
     }
 
     @Test fun foregroundAndExemptionControlDevicePolicy() {

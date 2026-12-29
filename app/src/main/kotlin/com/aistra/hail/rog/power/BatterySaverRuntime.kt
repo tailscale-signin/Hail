@@ -70,6 +70,8 @@ internal object BatterySaverRuntime {
     private var lastObserverRetry = 0L
     val supported: Boolean get() = RogDevice.isAsus && Build.VERSION.SDK_INT >= 30
     private var notificationsFor: String? = null
+    private var notificationSynced = false
+    private var wasActive = false
     @Synchronized fun initialize(context: Context) {
         if (initialized || !supported) return
         initialized = true
@@ -85,6 +87,10 @@ internal object BatterySaverRuntime {
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> offerTask(null)
                     PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> wake.trySend(Unit)
+                    Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED -> {
+                        UnifiedPowerEngine.powerSourceChanged()
+                        wake.trySend(Unit)
+                    }
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                         wake.trySend(Unit)
                         focusWake.trySend(Unit)
@@ -97,6 +103,8 @@ internal object BatterySaverRuntime {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         if (RogDevice.isAsus) {
             val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -161,8 +169,8 @@ internal object BatterySaverRuntime {
                     native || s.global || s.followAndroid || s.apps().isNotEmpty() || UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
                 // A partial OEM transition must be retried promptly even when
                 // ASUS does not emit a settings-change notification.
-                val recovering = runCatching { UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
-                if (busy) withTimeoutOrNull(if (recovering) 10_000L else 60_000L) { wake.receive() } else wake.receive()
+                val delay = runCatching { UnifiedPowerEngine.recheckDelay(app) }.getOrDefault(10_000L)
+                if (busy) withTimeoutOrNull(delay) { wake.receive() } else wake.receive()
             }
         }
     }
@@ -370,6 +378,10 @@ internal object BatterySaverRuntime {
         val androidOwned = PowerOwnershipJournal(context).read().any { it.key == "android_saver" }
         val following = PowerOwnership.followExternal(store.followAndroid, androidSaver, androidOwned)
         val active = PowerOwnership.foregroundTarget(store.global || following, selected != null, exempt, foreground != null)
+        // Following Android has no foreground event to start a new attempt. Without this, one refusal
+        // or manual change kept Ultra Durable off the next time Android saving was turned on.
+        if (active && !wasActive) generation++
+        wasActive = active
         val expected = selected?.pkg
         val focusEpoch = processedFocusEpoch
         val always = (store.global || following) && !(selected != null && exempt)
@@ -385,7 +397,9 @@ internal object BatterySaverRuntime {
         mutable.value = applying.copy(apps = updated, foreground = foreground, observerRequested = wanted,
             powerRequested = active, followingAndroid = following,
             ultraConfirmed = active && applying.foreground == foreground && applying.ultraConfirmed)
-        if (notificationsFor != selected?.pkg) {
+        // A notification from an earlier process stays visible, so the first pass always checks it.
+        if (!notificationSynced || notificationsFor != selected?.pkg) {
+            notificationSynced = true
             notificationsFor = selected?.pkg
             runCatching {
                 context.getSystemService(NotificationManager::class.java)?.cancel(8043)

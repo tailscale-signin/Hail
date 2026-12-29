@@ -21,7 +21,6 @@ internal object UnifiedPowerEngine {
     private val lock = Mutex()
     data class Result(val messages: List<String>, val pending: Int, val ultraConfirmed: Boolean = false,
                       val xOverride: Boolean = false)
-    private const val ABSENT = "<absent>"
     fun nativeQualified(context: Context): Boolean = AsusModeController.qualified(context)
     fun nativeAutomatic(context: Context): Boolean = AsusModeController.automaticAllowed(context)
 
@@ -45,74 +44,105 @@ internal object UnifiedPowerEngine {
             .map { it.refreshRate }.filter { it.isFinite() && it > 0 }.distinct().sorted()
     }.getOrDefault(emptyList())
 
-    private suspend fun read(context: Context, key: String): String = when (key) {
-        "android_saver" -> requireNotNull(context.getSystemService(PowerManager::class.java)).isPowerSaveMode.let { if (it) "1" else "0" }
-        "min_refresh_rate", "peak_refresh_rate" -> {
-            val value = RogPowerControls.command("/system/bin/settings", "--user", "0", "get", "system", key)
-            when {
-                value == "null" -> ABSENT
-                value.toFloatOrNull()?.let { it.isFinite() && it >= 0 } == true -> value
-                else -> error("Cannot read $key")
-            }
+    private const val SAVER = "android_saver"
+    // An unconfirmed request is not evidence that the user turned Battery Saver off.
+    private var saverConfirmed = true
+    private var saverFailure: Pair<Long, Int>? = null
+    @Volatile private var recheckSoon = false
+
+    private fun saverOn(context: Context): Boolean =
+        requireNotNull(context.getSystemService(PowerManager::class.java)).isPowerSaveMode
+
+    private suspend fun readDisplay(): Map<String, String> =
+        DisplayRateScript.parse(RogPowerControls.shell(DisplayRateScript.read()))
+
+    private suspend fun writeDisplay(changes: Map<String, DisplayRateScript.Change>): Map<String, String> =
+        DisplayRateScript.parse(RogPowerControls.shell(DisplayRateScript.write(changes)))
+
+    private suspend fun writeSaver(context: Context, on: Boolean) {
+        // A manual request is sticky: Android would turn Battery Saver on again after the next
+        // charge or reboot, long after the app was closed. Hail's request is always temporary.
+        val script = if (on) "cmd power set-mode 1 || exit 1\nsettings --user 0 put global low_power_sticky 0 || true"
+            else "cmd power set-mode 0"
+        RogPowerControls.shell(script)
+        // Android can acknowledge the command before the power state settles.
+        // Require two observed samples, and ask once more if the first request had no effect.
+        var matches = 0
+        repeat(8) { attempt ->
+            delay(500)
+            matches = if (saverOn(context) == on) matches + 1 else 0
+            if (matches >= 2) return
+            if (attempt == 3 && matches == 0) RogPowerControls.shell(script)
         }
-        else -> error("Unknown power setting")
+        error("Android did not confirm Battery Saver; check charging and native battery settings")
     }
 
-    private suspend fun write(context: Context, key: String, value: String) {
-        when (key) {
-            "android_saver" -> {
-                require(value == "0" || value == "1")
-                RogPowerControls.command("/system/bin/cmd", "power", "set-mode", value)
-                // Android can acknowledge the command before the power state settles.
-                // Require two observed samples, with a bounded wait for charging restrictions.
-                var matches = 0
-                repeat(8) {
-                    delay(500)
-                    matches = if (read(context, key) == value) matches + 1 else 0
-                    if (matches >= 2) return
-                }
-                error("Android did not confirm Battery Saver; check charging and native battery settings")
-            }
-            "min_refresh_rate", "peak_refresh_rate" -> {
-                if (value == ABSENT) RogPowerControls.command("/system/bin/settings", "--user", "0", "delete", "system", key)
-                else {
-                    require(value.toFloatOrNull()?.let { it.isFinite() && it >= 0 } == true)
-                    RogPowerControls.command("/system/bin/settings", "--user", "0", "put", "system", key, value)
-                }
-            }
-            else -> error("Unknown power setting")
-        }
+    /** While charging, set-mode is ignored but a sticky request would still return after unplugging. */
+    private suspend fun clearStickySaver() {
+        RogPowerControls.shell("""
+            set -e
+            if [ "${'$'}(settings --user 0 get global low_power_sticky)" = 1 ]; then
+                settings --user 0 put global low_power_sticky 0
+            fi
+            [ "${'$'}(settings --user 0 get global low_power_sticky)" != 1 ]
+        """.trimIndent())
     }
 
-    /** Restore in reverse order. An external change relinquishes ownership without overwriting it. */
+    private fun PowerOwnershipJournal.forget(vararg keys: String) = save(read().filterNot { it.key in keys })
+
+    /** An external change relinquishes ownership without overwriting it. Restore the display first: it is visible. */
     private suspend fun release(context: Context, journal: PowerOwnershipJournal, messages: MutableList<String>,
                                 keys: Set<String>? = null) {
-        val session = ShizukuConnection.state.value
-        for (lease in journal.read().asReversed().filter {
-            it.key !in AsusModeController.keys && (keys == null || it.key in keys)
-        }) {
-            val observed = try { read(context, lease.key) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { null }
-            when (PowerOwnership.release(lease, observed, Build.FINGERPRINT, session.uid ?: -1)) {
-                ReleaseDecision.RESTORE -> try {
-                    write(context, lease.key, lease.original)
-                    check(read(context, lease.key) == lease.original) { "Restoration readback failed" }
-                    journal.save(journal.read().filterNot { it.key == lease.key })
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (error: Exception) { messages += "${lease.key}: restoration pending (${error.message})" }
-                ReleaseDecision.ALREADY_RESTORED -> try {
-                    journal.save(journal.read().filterNot { it.key == lease.key })
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (error: Exception) { messages += "${lease.key}: restoration pending (${error.message})" }
-                ReleaseDecision.EXTERNAL_CHANGE -> {
-                    journal.save(journal.read().filterNot { it.key == lease.key })
-                    messages += "${lease.key}: external change preserved"
-                }
-                ReleaseDecision.UNKNOWN, ReleaseDecision.WRONG_DEVICE -> messages += "${lease.key}: restoration pending"
+        val leases = journal.read().filter { it.key !in AsusModeController.keys && (keys == null || it.key in keys) }
+        releaseDisplay(journal, messages, leases.filter { it.key in DisplayRateScript.keys })
+        val saver = leases.firstOrNull { it.key == SAVER } ?: return
+        try {
+            when (PowerOwnership.release(saver, if (saverOn(context)) "1" else "0")) {
+                ReleaseDecision.RESTORE -> writeSaver(context, false)
+                ReleaseDecision.ALREADY_RESTORED -> if (RogPowerControls.onExternalPower(context)) clearStickySaver()
+                else -> messages += "$SAVER: external change preserved"
             }
-        }
+            journal.forget(SAVER)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { messages += "$SAVER: restoration pending (${error.message})" }
     }
+
+    private suspend fun releaseDisplay(journal: PowerOwnershipJournal, messages: MutableList<String>, leases: List<PowerLease>) {
+        if (leases.isEmpty()) return
+        try {
+            val observed = readDisplay()
+            val restore = linkedMapOf<String, DisplayRateScript.Change>()
+            for (lease in leases) {
+                val current = observed[lease.key]
+                when (PowerOwnership.release(lease, current)) {
+                    ReleaseDecision.RESTORE -> restore[lease.key] = DisplayRateScript.Change(requireNotNull(current), lease.original)
+                    ReleaseDecision.ALREADY_RESTORED -> journal.forget(lease.key)
+                    ReleaseDecision.EXTERNAL_CHANGE -> {
+                        journal.forget(lease.key)
+                        messages += "${lease.key}: external change preserved"
+                    }
+                    ReleaseDecision.UNKNOWN -> messages += "${lease.key}: restoration pending"
+                }
+            }
+            if (restore.isEmpty()) return
+            val after = writeDisplay(restore)
+            for ((key, change) in restore) {
+                if (after[key]?.let { PowerOwnership.same(it, change.target) } == true) journal.forget(key)
+                else messages += "$key: restoration pending (readback failed)"
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { messages += "Display limit restoration pending (${error.message})" }
+    }
+
+    /** A charger event can move both Android's and ASUS's own state without any user action. */
+    fun powerSourceChanged() = AsusModeController.powerSourceChanged()
+
+    /**
+     * Settings observers and screen, power and Shizuku events wake the coordinator immediately.
+     * Poll quickly only while a restoration or a retry can still make progress.
+     */
+    fun recheckDelay(context: Context): Long =
+        if (recheckSoon && RogPowerControls.available && hasPending(context)) 10_000L else 60_000L
 
     /**
      * A changed target is released before acquiring a new lease. ASUS selectors are
@@ -120,22 +150,27 @@ internal object UnifiedPowerEngine {
      */
     suspend fun reconcile(context: Context, active: Boolean, screenOn: Boolean, display: DisplaySaving,
                           acquire: Boolean, generation: Long, stillActive: () -> Boolean = { true }): Result = lock.withLock {
+        recheckSoon = true
         val journal = PowerOwnershipJournal(context)
         val messages = mutableListOf<String>()
         suspend fun stop(xOverride: Boolean = false): Result {
             // Restore Android/display settings before waiting for the OEM selector.
             release(context, journal, messages)
             messages += AsusModeController.reconcile(context, false, acquire, generation).messages
-            return Result(messages, journal.read().size, xOverride = xOverride)
+            val left = journal.read()
+            recheckSoon = left.any { it.key !in AsusModeController.keys } ||
+                left.isNotEmpty() && !AsusModeController.waitingForXMode
+            return Result(messages, left.size, xOverride = xOverride)
         }
         if (!active || !acquire || !stillActive()) return@withLock stop()
         if (!RogPowerControls.available) return@withLock Result(listOf("Shizuku unavailable"), journal.read().size)
-        if (AsusModeController.yieldToXMode()) {
+        val selectors = AsusModeController.observe()
+        if (selectors?.xModeSelected == true) {
             messages += "ASUS X Mode takes priority"
             return@withLock stop(xOverride = true)
         }
         val supported = if (screenOn) rates(context) else emptyList()
-        val desired = linkedMapOf("android_saver" to "1")
+        val desired = linkedMapOf<String, String>()
         if (supported.isNotEmpty()) {
             val low = supported.first()
             val peak = if (display == DisplaySaving.EXTREME) low else supported.lastOrNull { it <= 60.1f } ?: low
@@ -145,55 +180,100 @@ internal object UnifiedPowerEngine {
         val session = ShizukuConnection.state.value
         val uid = session.uid ?: return@withLock Result(listOf("Shizuku identity unavailable"), journal.read().size)
         var nativeBaseline: Long? = null
-        suspend fun request(key: String, target: String) {
-            try {
-                if (suppressed[key] == generation) { messages += "$key: external change preserved"; return }
-                val existing = journal.read().firstOrNull { it.key == key }
-                val before = read(context, key)
-                if (existing != null) {
-                    check(existing.fingerprint == Build.FINGERPRINT && existing.uid == uid) { "Recovery identity changed" }
-                    if (before != target) {
-                        suppressed[key] = generation
-                        journal.save(journal.read().filterNot { it.key == key })
-                        messages += "$key: external change preserved"
-                    } else {
-                        messages += "$key: requested state read back"
-                    }
-                    return
+        var saverRequested = false
+
+        suspend fun requestSaver() {
+            val owned = journal.read().any { it.key == SAVER }
+            when (PowerOwnership.saverStep(owned, saverOn(context), RogPowerControls.onExternalPower(context), saverConfirmed)) {
+                SaverStep.HELD -> { saverConfirmed = true; messages += "$SAVER: requested state read back" }
+                SaverStep.ALREADY_ON -> messages += "$SAVER: already set externally"
+                SaverStep.CHARGING -> {
+                    if (owned) { clearStickySaver(); journal.forget(SAVER) }
+                    messages += "Android keeps Battery Saver off while charging; Hail requests it again after unplugging"
                 }
-                if (before == target) { messages += "$key: already set externally"; return }
-                if (!stillActive()) return
-                val lease = PowerLease(key, before, target, Build.FINGERPRINT, uid, generation)
-                val baseline = if (key == "android_saver") AsusModeController.beforeAndroidSaver(context) else null
-                if (!stillActive()) return
-                check(ShizukuConnection.state.value == session) { "Shizuku session changed" }
-                journal.save(journal.read() + lease)
-                if (key == "android_saver") nativeBaseline = baseline
-                try {
-                    write(context, key, target)
-                } finally {
-                    // Android can change the ASUS pair even if its own confirmation times out.
-                    if (baseline != null) {
-                        try { AsusModeController.afterAndroidSaver(context, baseline) }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (error: Exception) { messages += "ASUS selector readback unavailable: ${error.message}" }
-                    }
+                SaverStep.EXTERNAL_OFF -> {
+                    suppressed[SAVER] = generation
+                    journal.forget(SAVER)
+                    messages += "$SAVER: external change preserved"
                 }
-                check(read(context, key) == target) { "Requested state not confirmed" }
-                messages += "$key: setting read back"
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                messages += "$key: ${error.message ?: "unavailable"}"
+                SaverStep.REQUEST -> {
+                    if (suppressed[SAVER] == generation) { messages += "$SAVER: external change preserved"; return }
+                    val failures = saverFailure?.takeIf { it.first == generation }?.second ?: 0
+                    if (failures >= 2) {
+                        if (owned) journal.forget(SAVER)
+                        messages += "$SAVER: not confirmed by Android; reopen the app to try again"
+                        return
+                    }
+                    if (!stillActive()) return
+                    val baseline = AsusModeController.beforeAndroidSaver(context, selectors)
+                    check(ShizukuConnection.state.value == session) { "Shizuku session changed" }
+                    if (!owned) journal.save(journal.read() + PowerLease(SAVER, "0", "1", Build.FINGERPRINT, uid, generation))
+                    nativeBaseline = baseline
+                    saverRequested = true
+                    saverConfirmed = false
+                    try {
+                        writeSaver(context, true)
+                        saverConfirmed = true
+                        saverFailure = null
+                    } catch (error: Exception) {
+                        if (error !is CancellationException) saverFailure = generation to failures + 1
+                        throw error
+                    } finally {
+                        // Android can change the ASUS pair even if its own confirmation times out.
+                        if (baseline != null) {
+                            try { AsusModeController.afterAndroidSaver(context, baseline) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (error: Exception) { messages += "ASUS selector readback unavailable: ${error.message}" }
+                        }
+                    }
+                    messages += "$SAVER: setting read back"
+                }
             }
+        }
+
+        suspend fun requestDisplay() {
+            if (desired.isEmpty()) return
+            val observed = readDisplay()
+            val leases = journal.read().associateBy { it.key }
+            val changes = linkedMapOf<String, DisplayRateScript.Change>()
+            for ((key, target) in desired) {
+                val before = observed[key]
+                when {
+                    suppressed[key] == generation -> messages += "$key: external change preserved"
+                    before == null -> messages += "$key: unavailable"
+                    leases[key] != null && !PowerOwnership.same(before, target) -> {
+                        suppressed[key] = generation
+                        journal.forget(key)
+                        messages += "$key: external change preserved"
+                    }
+                    leases[key] != null -> messages += "$key: requested state read back"
+                    PowerOwnership.same(before, target) -> messages += "$key: already set externally"
+                    else -> changes[key] = DisplayRateScript.Change(before, target)
+                }
+            }
+            if (changes.isEmpty() || !stillActive()) return
+            check(ShizukuConnection.state.value == session) { "Shizuku session changed" }
+            journal.save(journal.read() + changes.map { (key, change) ->
+                PowerLease(key, change.expected, change.target, Build.FINGERPRINT, uid, generation)
+            })
+            val after = writeDisplay(changes)
+            for ((key, change) in changes) messages += if (after[key]?.let { PowerOwnership.same(it, change.target) } == true)
+                "$key: setting read back" else "$key: requested state not confirmed"
+        }
+
+        suspend fun attempt(label: String, block: suspend () -> Unit) {
+            try { block() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { messages += "$label: ${error.message ?: "unavailable"}" }
         }
 
         // Android may set either ASUS selector. Observe it first, then request the native
         // profile before the independently fallible display reads and writes.
         if (!stillActive()) return@withLock stop()
-        request("android_saver", "1")
+        attempt(SAVER) { requestSaver() }
         if (!stillActive() || ShizukuConnection.state.value != session) return@withLock stop()
         val native = AsusModeController.reconcile(context, true, acquire, generation, stillActive,
-            androidBaseline = nativeBaseline)
+            androidBaseline = nativeBaseline, observed = selectors.takeUnless { saverRequested })
         messages += native.messages
         if (!RogPowerControls.nativeProfileAvailable) {
             messages += "ASUS Ultra Durable unavailable for this firmware or Shizuku session"
@@ -201,14 +281,13 @@ internal object UnifiedPowerEngine {
         if (native.xOverride || !stillActive() || ShizukuConnection.state.value != session)
             return@withLock stop(native.xOverride)
         val changed = journal.read().filter {
-            it.key !in AsusModeController.keys && desired[it.key] != it.requested
+            it.key in DisplayRateScript.keys && desired[it.key]?.let { target -> PowerOwnership.same(target, it.requested) } != true
         }.map { it.key }.toSet()
         if (changed.isNotEmpty()) release(context, journal, messages, changed)
         val pendingDisplay = journal.read().any { it.key in changed }
-        if (!pendingDisplay) for ((key, target) in desired) {
-            if (key == "android_saver") continue
+        if (!pendingDisplay) {
             if (!stillActive()) return@withLock stop()
-            request(key, target)
+            attempt("Display limit") { requestDisplay() }
         }
         if (!stillActive() || ShizukuConnection.state.value != session) return@withLock stop()
         if (screenOn) {
@@ -221,6 +300,8 @@ internal object UnifiedPowerEngine {
                 messages += "Display is above the requested limit; Android or ASUS may override it"
             }
         }
+        // Holding confirmed settings needs no fast polling; it used to start several processes every 10 seconds.
+        recheckSoon = pendingDisplay || !saverConfirmed || !native.ultraConfirmed && AsusModeController.canRetry(context, generation)
         Result(messages, journal.read().size, ultraConfirmed = native.ultraConfirmed)
     }
 

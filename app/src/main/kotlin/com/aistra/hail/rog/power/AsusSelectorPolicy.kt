@@ -19,7 +19,21 @@ internal object AsusSelectorPolicy {
             failures = if (external) 2 else failures + 1
             retryAt = now + 30_000L
         }
+        /** No further attempt is due until the app is reopened or the policy starts again. */
+        fun exhausted(current: Long): Boolean = generation == current && failures >= 2
         fun reset() { generation = null; failures = 0; retryAt = 0 }
+    }
+
+    /**
+     * Android turns Battery Saver off when a charger is connected, and ASUS can move its selectors
+     * back at the same moment. Allow one new request per event, so a real manual change still wins.
+     */
+    class PowerSourceReversion(private val windowMs: Long = 20_000L) {
+        // Set by a system broadcast, read by the power worker.
+        @Volatile private var changedAt: Long? = null
+        fun changed(now: Long) { changedAt = now }
+        fun available(now: Long): Boolean = changedAt?.let { now - it in 0..windowMs } == true
+        fun consume() { changedAt = null }
     }
 
     /** A transient match must not count as a completed transition. */
@@ -64,19 +78,11 @@ internal object AsusSelectorPolicy {
         val mode get() = com.aistra.hail.rog.RogNativeModeProfile.decode(global, system, game)
         val xModeSelected get() = game == 1 || global == 5 || system == 5
         val xModePossible get() = game != 0 || global == 5 || system == 5
+        /** Another complete ASUS profile, such as Advanced. Its selection releases Hail's recovery record. */
+        fun otherProfile(from: Int?, to: Int?): Boolean =
+            !xModePossible && global != null && global == system && global != from && global != to
         fun permits(from: Int?, to: Int?): Boolean =
             !xModePossible && global in setOf(from, to) && system in setOf(from, to) &&
                 global != null && system != null
-    }
-
-    enum class Selector { GLOBAL, SYSTEM }
-
-    /** A partial pair is repairable in either direction; unknown or X Mode is not. */
-    fun writes(current: Selectors, from: Int, to: Int): List<Selector>? {
-        if (from !in setOf(9, 11) || to !in setOf(9, 11) || !current.permits(from, to)) return null
-        return buildList {
-            if (current.global != to) add(Selector.GLOBAL)
-            if (current.system != to) add(Selector.SYSTEM)
-        }
     }
 }
