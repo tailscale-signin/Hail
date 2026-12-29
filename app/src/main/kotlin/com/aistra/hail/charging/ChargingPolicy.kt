@@ -19,6 +19,31 @@ internal object ChargingPolicy {
     }
 }
 
+/** Why a bypass request that Hail had confirmed is no longer selected. */
+internal enum class BypassLoss { UNPLUGGED, EARLY_RESET, NATIVE_CHANGE }
+
+/** A pause that ends by itself: automation stays enabled and resumes after the next unplug. */
+internal enum class ChargingHold(val message: String) {
+    NATIVE_CHANGE("ASUS charging mode was changed outside Hail; automation resumes after you unplug"),
+    DISCHARGE("The charger could not sustain the load; automation resumes after you unplug"),
+    FAILURES("ASUS charging control failed repeatedly; automation resumes after you unplug")
+}
+
+/** ASUS returns to normal charging on every unplug, so a request belongs to one charger session. */
+internal object ChargingSession {
+    const val SETTLE_MS = 8_000L
+    const val COOLDOWN_MS = 60_000L
+    private const val EARLY_RESET_MS = 90_000L
+    const val MAX_WRITE_FAILURES = 3
+
+    fun loss(wired: Boolean, sameSession: Boolean, sinceRequestMs: Long, earlierResets: Int): BypassLoss = when {
+        !wired || !sameSession -> BypassLoss.UNPLUGGED
+        // ASUS may initialize its own mode shortly after a charger connects. Ask once more, then respect it.
+        earlierResets == 0 && sinceRequestMs < EARLY_RESET_MS -> BypassLoss.EARLY_RESET
+        else -> BypassLoss.NATIVE_CHANGE
+    }
+}
+
 internal enum class ChargingEndpoint {
     ASUS_SYSFS, PASS_THROUGH, ASUS_GLOBAL_BYPASS_ZERO, ASUS_GLOBAL_BYPASS_ONE;
     val experimental get() = this == ASUS_GLOBAL_BYPASS_ZERO || this == ASUS_GLOBAL_BYPASS_ONE
@@ -32,6 +57,8 @@ internal enum class ChargingEndpoint {
 internal object AsusGlobalModeProfile {
     const val FINGERPRINT = "asus/WWAI2501/ASUSAI2501:16/BQ2A.250525.001/36.0810.1810.96:user/release-keys"
     const val KEY = "asus_sys_charging_mode"
+    // Both native captures on this firmware agree: 0 charged at 595 and 1598 mA, 1 reported 0 mA.
+    val RECORDED_ENDPOINT = ChargingEndpoint.ASUS_GLOBAL_BYPASS_ONE
     fun supports(fingerprint: String) = fingerprint == FINGERPRINT
 }
 internal data class ChargingObservation(val sysfs: Int?, val writable: Boolean, val setting: Int?,
@@ -95,6 +122,9 @@ internal object ChargingDifferential {
 internal object ChargingCurrentQualification {
     private const val MIN_BASELINE_MA = 100
     private const val NEAR_ZERO_MA = 50
+    // The lower charge limit already protects the battery. Small dips under load are normal in bypass.
+    private const val DISCHARGE_RELEASE_MA = 200
+    const val REQUIRED_SAMPLES = 3
     fun baselineReady(samples: List<Int?>): Boolean =
         samples.size == 3 && samples.all { it != null && it >= MIN_BASELINE_MA }
     fun assessment(baseline: List<Int?>, bypass: List<Int?>): String {
@@ -109,7 +139,7 @@ internal object ChargingCurrentQualification {
         }
     }
     fun sustainedDischarge(samples: List<Int>): Boolean =
-        samples.size >= 3 && samples.takeLast(3).all { it < -NEAR_ZERO_MA }
+        samples.size >= REQUIRED_SAMPLES && samples.takeLast(REQUIRED_SAMPLES).all { it < -DISCHARGE_RELEASE_MA }
 
     fun supportsBypass(baseline: List<Int?>, bypass: List<Int?>): Boolean =
         baselineReady(baseline) && bypass.size == 3 &&

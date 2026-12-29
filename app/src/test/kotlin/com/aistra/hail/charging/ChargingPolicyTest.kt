@@ -112,6 +112,39 @@ class ChargingPolicyTest {
         assertTrue(!AsusGlobalModeProfile.supports(AsusGlobalModeProfile.FINGERPRINT.replace(".96", ".97")))
         assertTrue(normal.summary().contains("listed but inaccessible"))
     }
+    @Test fun unpluggingIsNotAManualOverride() {
+        fun loss(wired: Boolean = true, sameSession: Boolean = true, sinceMs: Long = 600_000, resets: Int = 0) =
+            ChargingSession.loss(wired, sameSession, sinceMs, resets)
+        assertEquals(BypassLoss.UNPLUGGED, loss(wired = false))
+        // A quick replug happens between two checks.
+        assertEquals(BypassLoss.UNPLUGGED, loss(sameSession = false))
+        assertEquals(BypassLoss.EARLY_RESET, loss(sinceMs = 5_000))
+        assertEquals(BypassLoss.NATIVE_CHANGE, loss(sinceMs = 5_000, resets = 1))
+        assertEquals(BypassLoss.NATIVE_CHANGE, loss())
+    }
+    @Test fun warmBatteryKeepsBypassButColdOrUnknownReleasesIt() {
+        fun reading(celsius: Float?) = BatteryReading(70, true, celsius, 0, 2)
+        assertTrue(reading(47f).bypassAllowed)
+        assertTrue(!reading(47f).healthy)
+        for (value in listOf(-1f, 61f, null)) assertTrue(!reading(value).bypassAllowed)
+        assertEquals(ChargingAction.HOLD, decide(60, true, healthy = reading(47f).bypassAllowed))
+        assertEquals(ChargingAction.RELEASE, decide(60, true, healthy = reading(-1f).bypassAllowed))
+        // The lower limit still wins on a warm battery.
+        assertEquals(ChargingAction.RELEASE, decide(40, true, healthy = reading(47f).bypassAllowed))
+    }
+    @Test fun onlyMaterialDischargeEndsBypass() {
+        assertTrue(!ChargingCurrentQualification.sustainedDischarge(listOf(-120, -80, -190)))
+        assertTrue(!ChargingCurrentQualification.sustainedDischarge(listOf(-900, -900)))
+        assertTrue(!ChargingCurrentQualification.sustainedDischarge(listOf(-900, -900, 0)))
+        assertTrue(ChargingCurrentQualification.sustainedDischarge(listOf(0, -900, -400, -201)))
+    }
+    @Test fun recordedProfileMatchesBothNativeCaptures() {
+        val normal = ChargingObservation(null, false, 1, globalMode = 0)
+        assertEquals(listOf(AsusGlobalModeProfile.RECORDED_ENDPOINT),
+            ChargingQualification.candidates(normal, normal.copy(globalMode = 1), normal, true))
+        // Staging alone never unlocks automation.
+        assertTrue(!ChargingGrant(AsusGlobalModeProfile.RECORDED_ENDPOINT, "firmware", 2000).validated)
+    }
     @Test(expected = IllegalArgumentException::class)
     fun invalidRange() { ChargingRange(60, 60) }
 }

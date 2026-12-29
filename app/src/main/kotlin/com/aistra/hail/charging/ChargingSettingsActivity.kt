@@ -3,6 +3,7 @@ package com.aistra.hail.charging
 import android.app.PendingIntent
 import android.content.Context
 import android.content.ClipData
+import com.aistra.hail.rog.BackgroundAccessHint
 import com.aistra.hail.rog.RogDevice
 import com.aistra.hail.ui.main.MainActivity
 import android.content.ClipboardManager
@@ -54,6 +55,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
         val progress by ChargingRuntime.qualification.collectAsState()
         val delayed by ChargingRuntime.delayedCapture.collectAsState()
         val modeTest by ChargingRuntime.modeTest.collectAsState()
+        var hold by remember { mutableStateOf(store.hold()) }
         var labelsConfirmed by remember { mutableStateOf(false) }
         var powerConfirmed by remember { mutableStateOf(false) }
         var testPort by rememberSaveable { mutableStateOf("Side USB-C") }
@@ -67,7 +69,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
             (!it.endpoint.experimental || AsusGlobalModeProfile.supports(it.fingerprint)) } == true &&
             connection.ready && AsusChargingBackend.supportedDevice && connection.uid in listOf(0, 2000)
         val qualified = matchingGrant && grant?.validated == true
-        LaunchedEffect(snapshot, progress, delayed, modeTest) { config = store.config(); grant = store.grant() }
+        LaunchedEffect(snapshot, progress, delayed, modeTest) { config = store.config(); grant = store.grant(); hold = store.hold() }
         LaunchedEffect(modeTest, connection.generation, grant, testPort) { labelsConfirmed = false; powerConfirmed = false }
         val step = if (connection.ready && progress.identity?.generation == connection.generation &&
             progress.identity?.uid == connection.uid) progress.step else 0
@@ -85,7 +87,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 try { block() }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { message = error.message ?: "Charging operation failed" }
-                finally { busy = false; config = store.config(); grant = store.grant() }
+                finally { busy = false; config = store.config(); grant = store.grant(); hold = store.hold() }
             }
         }
         suspend fun save(enabled: Boolean, boost: Boolean = config.boost, immediate: Boolean = false) {
@@ -129,6 +131,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 Text(if (!config.enabled && !store.pending()) "Automation off; ASUS controls charging" else snapshot.message, style = MaterialTheme.typography.bodyLarge)
                 if (store.pending()) Text("A Hail charging request may remain active. Reconnect Shizuku; use ASUS settings if restoration cannot be verified.",
                     color = MaterialTheme.colorScheme.error)
+                BackgroundAccessHint(context)
                 HorizontalDivider()
                 Text("Charging range: $lower%–$upper%", style = MaterialTheme.typography.titleMedium)
                 Text("Resume charging at $lower%")
@@ -154,7 +157,8 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                     }
                 }
                 Button(enabled = qualified && !busy && !delayed.running, onClick = { task { save(true, false, initialRange); initialRange = false } }) {
-                    Text(if (config.enabled) "Apply charging policy" else "Enable smart bypass")
+                    Text(if (!config.enabled) "Enable smart bypass" else if (hold != null) "Resume smart bypass now"
+                        else "Apply charging policy")
                 }
                 OutlinedButton(enabled = !busy && (config.enabled || store.pending()),
                     onClick = { task { save(false, false) } }) { Text("Disable and restore ASUS charging") }
@@ -164,6 +168,14 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 }
                 HorizontalDivider()
                 Text("Hardware qualification", style = MaterialTheme.typography.titleLarge)
+                if (connection.ready && AsusChargingBackend.supportedDevice && !matchingGrant &&
+                    AsusGlobalModeProfile.supports(Build.FINGERPRINT)) {
+                    Text("Your firmware matches the recorded AI2501 captures: 0 is normal charging and 1 is bypass. Use them to skip the three manual captures. The supervised test must still pass before automation unlocks.")
+                    Button(enabled = !busy && !delayed.running && !config.enabled && !store.pending(),
+                        onClick = { task { message = ChargingRuntime.stageRecordedProfile(context) } }) {
+                        Text("Use recorded AI2501 profile")
+                    }
+                }
                 Text("Keep wired power and 25–85% charge. Use ASUS Settings → Battery → Charging mode while plugged in. Select normal charging, capture OFF; select bypass, capture ON; restore normal charging, capture OFF. Disable other charging automation first.")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(if (systemWide) "System-wide qualification" else "Game Genie comparison only", Modifier.weight(1f))
@@ -177,7 +189,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 if (matchingGrant && grant?.endpoint?.experimental == true && !qualified) {
                     Text("Supervised ASUS mode selector test", style = MaterialTheme.typography.titleMedium)
                     Text("Native OFF raw=${grant?.endpoint?.raw(0)}; ON raw=${grant?.endpoint?.raw(1)}. The reported current may contradict the captured labels. Verify you selected normal charging, not smart bypass, for OFF. If reversed, restart qualification before testing.")
-                    Text("The test first requires three normal charging readings of at least 100 mA, then changes only the captured ASUS global selector and samples current three times. All bypass readings must be within ±50 mA to unlock manual confirmation. The original selector is restored even if the test fails. This is a conservative telemetry gate, not electrical proof. Keep the same charger, port, load and Shizuku session. If restoration fails, restore normal charging in ASUS settings.")
+                    Text("The test first requires three normal charging readings of at least 100 mA, then changes only the captured ASUS global selector and samples current for up to 40 seconds. Three consecutive bypass readings must be within ±50 mA to unlock manual confirmation. Stay below your ASUS charge limit, because charging stops there. The original selector is restored even if the test fails. This is a conservative telemetry gate, not electrical proof. Keep the same charger, port, load and Shizuku session. If restoration fails, restore normal charging in ASUS settings.")
                     Text("Record the physical USB-C port used for this test. Android may not expose the port identity.")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("Side USB-C", "Bottom USB-C").forEach { port ->
@@ -258,7 +270,7 @@ internal fun ChargingScreen(context: Context, batteryReading: BatteryReading, da
                 if (busy || delayed.running) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("If the ASUS native setting cannot be observed, automatic hardware control stays disabled. Use Battery Care / Game Genie manually. Shizuku with root is supported when separately qualified.")
                 OutlinedButton(onClick = {
-                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${store.qualificationReport()}\nLast operation: $message\nMode test: ${modeTest.report}\nDelayed capture: ${delayed.message}\nHardware inventory:\n$inventory"
+                    val text = "Hail charging\nModel: ${Build.MODEL}\nFirmware: ${Build.FINGERPRINT}\nBackend: ${grant?.endpoint}\nShizuku: ${connection.status}/${connection.uid}\nBattery: $battery\nPolicy: $config\nPending: ${store.pending()}\nSession pause: ${hold?.name ?: "none"}\nState: ${snapshot.message}\nProfile: ${AsusChargingBackend.firmwareProfile}\nQualified for current identity: $qualified\nCapture evidence: ${store.qualificationReport()}\nLast operation: $message\nMode test: ${modeTest.report}\nDelayed capture: ${delayed.message}\nHardware inventory:\n$inventory"
                     requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(ClipData.newPlainText("Charging diagnostics", text))
                     message = "Local diagnostics copied"
                 }) { Text("Copy charging diagnostics") }

@@ -47,6 +47,13 @@ internal class ChargingStore(context: Context) {
             "Could not persist qualification evidence"
         }
     }
+    fun hold(): ChargingHold? = prefs.getString("session_hold", null)?.let { name ->
+        ChargingHold.entries.firstOrNull { it.name == name }
+    }
+    fun hold(value: ChargingHold?) {
+        if (hold() == value) return
+        check(prefs.edit().putString("session_hold", value?.name).commit()) { "Could not persist charging pause" }
+    }
     fun pending() = prefs.getBoolean("pending", false)
     // Must persist intent before sending a mutation; a crash cannot silently forget ownership.
     fun pending(value: Boolean) = check(prefs.edit().putBoolean("pending", value).commit())
