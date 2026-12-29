@@ -10,8 +10,7 @@ internal object AsusChargingBackend {
     private const val NODE = "/sys/class/asuslib/bypass_stop_charging"
     // Firmware identification is diagnostic, not authorization to write.
     val firmwareProfile: String
-        get() = if (Build.FINGERPRINT.contains("36.0810.1810.96") &&
-            Build.MODEL.contains("AI2501", true)) "AI2501 Android 16 / 36.0810.1810.96 (unverified)"
+        get() = if (AsusGlobalModeProfile.supports(Build.FINGERPRINT)) "AI2501 Android 16 / 36.0810.1810.96 (unverified)"
         else "AI2501 / Android ${Build.VERSION.SDK_INT} (qualification required)"
     val supportedDevice: Boolean
         get() = Build.MANUFACTURER.equals("asus", true) &&
@@ -59,8 +58,6 @@ internal object AsusChargingBackend {
             bit("exists") == 1, bit("readable") == 1, output["node"], output["setting"],
             bit("global_mode"), output["global_mode"], bit("listed") == 1)
     }
-
-
 
     /** Bounded read-only inventory. Discovery never authorizes a new write endpoint. */
     suspend fun discover(identity: Identity): String {
@@ -152,5 +149,19 @@ internal object AsusChargingBackend {
         }
         run(script, identity)
         check(observe(identity).value(endpoint) == desired) { "Charging state not confirmed" }
+    }
+
+    /**
+     * Return to normal charging. ASUS does the same on unplug, often at the same moment, so
+     * finding the mode already normal is success rather than a failed compare-and-set.
+     */
+    suspend fun release(endpoint: ChargingEndpoint, identity: Identity) {
+        when (observe(identity).value(endpoint)) {
+            0 -> return
+            1 -> try { set(endpoint, 1, 0, identity) }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (error: Exception) { if (observe(identity).value(endpoint) != 0) throw error }
+            else -> error("Native charging control unreadable")
+        }
     }
 }

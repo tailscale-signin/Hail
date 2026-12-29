@@ -82,7 +82,8 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
     var showStatus by remember { mutableStateOf(false) }
     val selected = unified.apps.firstOrNull { it.enabled && it.pkg == unified.foreground }
     val warnings = unified.message.lineSequence().filter { line ->
-        listOf("failed", "unavailable", "pending", "not confirmed", "requires", "could not", "paused", "disagree", "stopped")
+        listOf("failed", "unavailable", "pending", "not confirmed", "requires", "could not", "paused", "disagree", "stopped",
+            "another ASUS profile", "firmware changed")
             .any { line.contains(it, ignoreCase = true) }
     }.distinct().toList()
     RogConsoleCard {
@@ -134,10 +135,14 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
             Column(Modifier.weight(1f)) {
                 Text("Follow Android Battery Saver", style = MaterialTheme.typography.titleMedium)
                 Text("Request Ultra Durable while Android saving is on", style = MaterialTheme.typography.bodySmall)
+                if (unified.followAndroid && !unified.observerRequested) Text(
+                    "Hail stays active in the background only while an app is marked or global saving is on.",
+                    style = MaterialTheme.typography.bodySmall)
             }
             Switch(checked = unified.followAndroid, enabled = !busy && BatterySaverRuntime.supported,
                 onCheckedChange = { enabled -> task { BatterySaverRuntime.configure(context, followAndroid = enabled) } })
         }
+        if (unified.followAndroid || unified.observerRequested) BackgroundAccessHint(context)
         HorizontalDivider()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -191,7 +196,7 @@ internal fun RogPowerPanel(context: Context, powerSaver: Boolean?, owner: Lifecy
         Text(if (nativeAutomatic) "Automatic Ultra Durable requests enabled"
             else "Automatic ASUS requests disabled or unavailable", style = MaterialTheme.typography.bodySmall)
         if (!com.aistra.hail.charging.AsusGlobalModeProfile.supports(android.os.Build.FINGERPRINT)) {
-            Text("This firmware is outside the experimental ASUS profile. Native mode changes remain manual.",
+            Text("This firmware is outside the experimental ASUS profile. Native mode changes remain manual. If Ultra Durable is still selected after a system update, choose Dynamic in ASUS settings.",
                 color = RogAmber, style = MaterialTheme.typography.bodySmall)
         }
         if (RogPowerControls.nativeProfileAvailable) {

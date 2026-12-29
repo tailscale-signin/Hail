@@ -11,7 +11,8 @@ internal class PowerProbeSchedule {
         retries = 3
     }
 
-    fun nextDelay(key: String?, failed: Boolean): Long {
+    /** [idleMs] applies when nothing is expected: long with live events, shorter when only checks can see an app open. */
+    fun nextDelay(key: String?, failed: Boolean, idleMs: Long = 5_000L): Long {
         if (key == target) retries = 0
         if (failed) unavailable++ else unavailable = 0
         if (retries > 0) {
@@ -19,6 +20,6 @@ internal class PowerProbeSchedule {
             return 350L
         }
         target = null
-        return if (unavailable in 1..2) 500L else 5_000L
+        return if (unavailable in 1..2) 500L else if (failed) 5_000L else idleMs
     }
 }

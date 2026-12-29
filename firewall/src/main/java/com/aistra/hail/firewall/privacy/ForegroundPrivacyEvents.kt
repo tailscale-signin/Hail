@@ -9,7 +9,8 @@ object ForegroundPrivacyEvents {
     @Volatile private var consumer: ((String?) -> Unit)? = null
     @Volatile private var additional: ((String?) -> Unit)? = null
     @Volatile private var privacyRequested = false
-    val requested: Boolean get() = privacyRequested || additional != null
+    val requested: Boolean get() = privacyRequested || powerRequested
+    val powerRequested: Boolean get() = additional != null
     val observerActive: Boolean get() = requested && ForegroundTaskWatcher.isActive
     fun setConsumer(context: Context, enabled: Boolean, onTask: (String?) -> Unit) {
         val previous = consumer

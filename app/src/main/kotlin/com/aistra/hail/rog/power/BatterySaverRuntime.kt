@@ -29,6 +29,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -67,9 +68,17 @@ internal object BatterySaverRuntime {
     private var generation = 0L
     private var processedFocusEpoch = 0L
     private var observing = false
+    /** True while Hail changes device-wide power settings. Per-app background checks wait for it. */
+    private val changingPower = MutableStateFlow(false)
+    private var helperMisses = 0
+    private var detectionNote: String? = null
+    /** Shown with the policy status, because without focus evidence no app can start it. */
+    @Volatile private var detectionFailed = false
     private var lastObserverRetry = 0L
     val supported: Boolean get() = RogDevice.isAsus && Build.VERSION.SDK_INT >= 30
     private var notificationsFor: String? = null
+    private var notificationSynced = false
+    private var wasActive = false
     @Synchronized fun initialize(context: Context) {
         if (initialized || !supported) return
         initialized = true
@@ -85,6 +94,10 @@ internal object BatterySaverRuntime {
                 when (intent.action) {
                     Intent.ACTION_SCREEN_OFF -> offerTask(null)
                     PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> wake.trySend(Unit)
+                    Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED -> {
+                        UnifiedPowerEngine.powerSourceChanged()
+                        wake.trySend(Unit)
+                    }
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                         wake.trySend(Unit)
                         focusWake.trySend(Unit)
@@ -97,6 +110,8 @@ internal object BatterySaverRuntime {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         if (RogDevice.isAsus) {
             val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -136,13 +151,14 @@ internal object BatterySaverRuntime {
                 launchHint.getAndSet(null)?.let(schedule::launch)
                 val revision = focus.snapshot().revision
                 val session = ShizukuConnection.state.value
-                val observation = ForegroundTaskProbe.observeShizuku(app)
+                val observation = observeFocus(app)
                 if (session != ShizukuConnection.state.value || !interactiveUnlocked(app)) continue
                 val key = (observation as? ForegroundTaskProbe.Observation.Focused)?.key
                 val failed = observation == ForegroundTaskProbe.Observation.Unavailable
                 val accepted = if (failed) focus.unavailable(revision) else focus.updateIfCurrent(revision, key)
                 if (accepted) tasks.trySend(Unit)
-                withTimeoutOrNull(schedule.nextDelay(key, failed)) { focusWake.receive() }
+                val idle = if (ForegroundPrivacyEvents.observerActive || helperMisses > 0) 5_000L else 2_000L
+                withTimeoutOrNull(schedule.nextDelay(key, failed, idle)) { focusWake.receive() }
             }
         }
         scope.launch {
@@ -161,16 +177,49 @@ internal object BatterySaverRuntime {
                     native || s.global || s.followAndroid || s.apps().isNotEmpty() || UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
                 // A partial OEM transition must be retried promptly even when
                 // ASUS does not emit a settings-change notification.
-                val recovering = runCatching { UnifiedPowerEngine.hasPending(app) }.getOrDefault(true)
-                if (busy) withTimeoutOrNull(if (recovering) 10_000L else 60_000L) { wake.receive() } else wake.receive()
+                val delay = runCatching { UnifiedPowerEngine.recheckDelay(app) }.getOrDefault(10_000L)
+                if (busy) withTimeoutOrNull(delay) { wake.receive() } else wake.receive()
             }
+        }
+    }
+
+    /**
+     * The shared helper also carries firewall rules, which can make it unavailable during recovery.
+     * Battery Saver must not depend on that, so ask through Hail's own command after three misses.
+     */
+    private suspend fun observeFocus(context: Context): ForegroundTaskProbe.Observation {
+        val shared = ForegroundTaskProbe.observeShizuku(context)
+        if (shared != ForegroundTaskProbe.Observation.Unavailable) {
+            helperMisses = 0
+            detectionStatus(context, failed = false, "Open app detected through the firewall helper")
+            return shared
+        }
+        if (++helperMisses < 3) return shared
+        val own = try { ForegroundTaskProbe.classify(RogPowerControls.foregroundTask()) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { shared }
+        val failed = own == ForegroundTaskProbe.Observation.Unavailable
+        detectionStatus(context, failed, if (failed) "Open app cannot be detected"
+            else "Firewall helper unavailable; open app detected with a separate command")
+        return own
+    }
+
+    private fun detectionStatus(context: Context, failed: Boolean, note: String) {
+        if (detectionNote != note) {
+            detectionNote = note
+            AsusModeTrace.record(context, note)
+        }
+        if (detectionFailed != failed) {
+            detectionFailed = failed
+            wake.trySend(Unit)
         }
     }
 
     /** WorkManager waits here too, without holding up foreground detection or device recovery. */
     private suspend fun syncBackground(app: Context) = backgroundLock.withLock {
         val snapshot = state.value
-        val result = restrictions.sync(app, snapshot.apps, snapshot.foreground) { item ->
+        val result = restrictions.sync(app, snapshot.apps, snapshot.foreground,
+            turn = { changingPower.first { !it } }) { item ->
             val current = state.value.apps
             current === snapshot.apps || item in current
         }
@@ -370,6 +419,10 @@ internal object BatterySaverRuntime {
         val androidOwned = PowerOwnershipJournal(context).read().any { it.key == "android_saver" }
         val following = PowerOwnership.followExternal(store.followAndroid, androidSaver, androidOwned)
         val active = PowerOwnership.foregroundTarget(store.global || following, selected != null, exempt, foreground != null)
+        // Following Android has no foreground event to start a new attempt. Without this, one refusal
+        // or manual change kept Ultra Durable off the next time Android saving was turned on.
+        if (active && !wasActive) generation++
+        wasActive = active
         val expected = selected?.pkg
         val focusEpoch = processedFocusEpoch
         val always = (store.global || following) && !(selected != null && exempt)
@@ -385,15 +438,27 @@ internal object BatterySaverRuntime {
         mutable.value = applying.copy(apps = updated, foreground = foreground, observerRequested = wanted,
             powerRequested = active, followingAndroid = following,
             ultraConfirmed = active && applying.foreground == foreground && applying.ultraConfirmed)
-        if (notificationsFor != selected?.pkg) {
+        // A notification from an earlier process stays visible, so the first pass always checks it.
+        if (!notificationSynced || notificationsFor != selected?.pkg) {
+            notificationSynced = true
             notificationsFor = selected?.pkg
             runCatching {
                 context.getSystemService(NotificationManager::class.java)?.cancel(8043)
                 if (selected != null) showNotification(context, selected.pkg, exempt, "Checking power settings…")
             }.onFailure { messages += "Battery notification unavailable" }
         }
-        val result = UnifiedPowerEngine.reconcile(context, active, screenOn, store.display,
-            acquire = RogPowerControls.available, generation = generation, stillActive = stillActive)
+        changingPower.value = true
+        val result = try {
+            UnifiedPowerEngine.reconcile(context, active, screenOn, store.display,
+                acquire = RogPowerControls.available, generation = generation, stillActive = stillActive) {
+                if (!mutable.value.ultraConfirmed) {
+                    mutable.value = mutable.value.copy(ultraConfirmed = true)
+                    if (selected != null) runCatching {
+                        showNotification(context, selected.pkg, exempt, "Ultra Durable selectors confirmed")
+                    }
+                }
+            }
+        } finally { changingPower.value = false }
         messages += result.messages
         try {
             BatteryRecoveryWork.sync(context, UnifiedPowerEngine.nativeQualified(context) || store.followAndroid || wanted || updated.isNotEmpty() || result.pending > 0, expiry, now)
@@ -421,6 +486,7 @@ internal object BatterySaverRuntime {
             runCatching { showNotification(context, notify, exempt, outcome) }
                 .onFailure { messages += "Battery notification unavailable" }
         if (wanted && !RogPowerControls.available) messages += "Connect Shizuku to apply saved Battery Saver settings"
+        else if (wanted && detectionFailed) messages += "Hail cannot see which app is open, so marked apps cannot start Battery Saver. Restart Shizuku, then reopen Hail"
         else if (wanted && !ForegroundPrivacyEvents.observerActive) messages += "Using Shizuku foreground checks"
         if (selected != null && Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)

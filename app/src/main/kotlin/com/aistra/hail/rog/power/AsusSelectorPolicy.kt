@@ -19,7 +19,23 @@ internal object AsusSelectorPolicy {
             failures = if (external) 2 else failures + 1
             retryAt = now + 30_000L
         }
+        /** Battery Saver just turned on, so one failed request may succeed now. Do not wait for the cooldown. */
+        fun conditionsChanged(current: Long) { if (generation == current && failures < 2) retryAt = 0L }
+        /** No further attempt is due until the app is reopened or the policy starts again. */
+        fun exhausted(current: Long): Boolean = generation == current && failures >= 2
         fun reset() { generation = null; failures = 0; retryAt = 0 }
+    }
+
+    /**
+     * A charger or Hail's own Battery Saver request can make ASUS move its selectors back a moment
+     * later. Allow one new request per event, so a real manual change still wins.
+     */
+    class PowerSourceReversion(private val windowMs: Long = 20_000L) {
+        // Set by a system broadcast, read by the power worker.
+        @Volatile private var window: LongRange? = null
+        fun changed(now: Long, forMs: Long = windowMs) { window = now..maxOf(now + forMs, window?.last ?: 0L) }
+        fun available(now: Long): Boolean = window?.contains(now) == true
+        fun consume() { window = null }
     }
 
     /** A transient match must not count as a completed transition. */
@@ -64,19 +80,11 @@ internal object AsusSelectorPolicy {
         val mode get() = com.aistra.hail.rog.RogNativeModeProfile.decode(global, system, game)
         val xModeSelected get() = game == 1 || global == 5 || system == 5
         val xModePossible get() = game != 0 || global == 5 || system == 5
+        /** Another complete ASUS profile, such as Advanced. Its selection releases Hail's recovery record. */
+        fun otherProfile(from: Int?, to: Int?): Boolean =
+            !xModePossible && global != null && global == system && global != from && global != to
         fun permits(from: Int?, to: Int?): Boolean =
             !xModePossible && global in setOf(from, to) && system in setOf(from, to) &&
                 global != null && system != null
-    }
-
-    enum class Selector { GLOBAL, SYSTEM }
-
-    /** A partial pair is repairable in either direction; unknown or X Mode is not. */
-    fun writes(current: Selectors, from: Int, to: Int): List<Selector>? {
-        if (from !in setOf(9, 11) || to !in setOf(9, 11) || !current.permits(from, to)) return null
-        return buildList {
-            if (current.global != to) add(Selector.GLOBAL)
-            if (current.system != to) add(Selector.SYSTEM)
-        }
     }
 }

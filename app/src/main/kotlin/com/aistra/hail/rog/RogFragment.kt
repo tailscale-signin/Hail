@@ -245,7 +245,7 @@ private fun RogScreen(context: Context, owner: LifecycleOwner, activity: MainAct
                                     Text("Current is battery current, not USB input power.")
                                     RogTrend("BATTERY CURRENT (mA)", history.map { it.battery.currentMa?.toFloat() }, RogCyan)
                                     RogTrend("BATTERY TEMPERATURE (°C)", history.map { it.battery.temperature }, RogAmber)
-                                    Text("Session history: ${history.size}/30 samples")
+                                    Text("Session history: ${history.size}/90 samples")
                                     OutlinedButton(onClick = { history = emptyList() }) { Text("Clear session history") }
                                 }
                                 RogConsoleCard {

@@ -85,7 +85,8 @@ object ForegroundTaskProbe {
         observation
     }
 
-    internal fun classify(raw: String?): Observation {
+    /** Also used for the same reply obtained without the shared helper. */
+    fun classify(raw: String?): Observation {
         val value = raw?.trim().orEmpty()
         val task = parse(value)
         return when {

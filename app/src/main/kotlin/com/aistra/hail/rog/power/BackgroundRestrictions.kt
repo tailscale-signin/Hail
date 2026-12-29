@@ -10,14 +10,22 @@ import kotlinx.coroutines.CancellationException
 internal class BackgroundRestrictions {
     private data class Verification(val app: ManagedApp, val paused: Boolean, val session: Long, val at: Long)
     private val verified = mutableMapOf<String, Verification>()
+    /** A failed check is repeated after a minute or a change, not on every status update. */
+    private val failed = mutableMapOf<String, Verification>()
 
     data class Result(val changes: Map<ManagedApp, ManagedApp?>, val pending: Int)
 
-    suspend fun sync(context: Context, apps: List<ManagedApp>, foreground: String?,
+    /**
+     * Commands run one at a time, so this work must never queue ahead of a power change.
+     * [turn] waits for one to finish. One query verifies every unchanged app.
+     */
+    suspend fun sync(context: Context, apps: List<ManagedApp>, foreground: String?, turn: suspend () -> Unit = {},
                      current: (ManagedApp) -> Boolean): Result {
         val changes = mutableMapOf<ManagedApp, ManagedApp?>()
+        var restricted: Set<String>? = null
+        var queried = false
         var pending = 0
-        verified.keys.retainAll(apps.map { it.pkg }.toSet())
+        apps.map { it.pkg }.toSet().let { verified.keys.retainAll(it); failed.keys.retainAll(it) }
         for (item in apps.sortedBy { it.enabled }) {
             if (!current(item)) continue
             val paused = BatteryExemptionPolicy.active(item.exemptUntil, System.currentTimeMillis(), foreground == item.pkg)
@@ -27,7 +35,13 @@ internal class BackgroundRestrictions {
             if (item.enabled && cached?.app == item && cached.paused == paused &&
                 cached.session == session && elapsed - cached.at < 60_000) continue
             verified.remove(item.pkg)
+            val refused = failed[item.pkg]
+            if (refused != null && refused.app == item && refused.paused == paused &&
+                refused.session == session && elapsed - refused.at < 60_000) { pending++; continue }
+            failed.remove(item.pkg)
             try {
+                turn()
+                if (!current(item)) continue
                 val resolved = BatterySaverRuntime.resolve(context, item.pkg)
                 if (resolved == null) {
                     // Frozen/hidden apps may temporarily disappear from PackageManager.
@@ -51,7 +65,9 @@ internal class BackgroundRestrictions {
                         if (!RogPowerControls.hasRestrictionRecord(context, item.pkg, item.uid, item.installed))
                             next = item.copy(owned = false)
                     } else {
-                        val mode = requireNotNull(RogPowerControls.restrictionMode(item.pkg))
+                        if (!queried) { restricted = RogPowerControls.restrictedApps(force = true); queried = true }
+                        val mode = if (restricted?.contains(item.pkg) == true) "ignore"
+                            else requireNotNull(RogPowerControls.restrictionMode(item.pkg))
                         if (mode != "ignore") {
                             RogPowerControls.setAppRestriction(context, item, false) { current(item) }
                             next = item.copy(owned = false)
@@ -65,7 +81,10 @@ internal class BackgroundRestrictions {
                     verified[item.pkg] = Verification(next, paused, session, elapsed)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { pending++ }
+            catch (_: Exception) {
+                pending++
+                failed[item.pkg] = Verification(item, paused, session, elapsed)
+            }
         }
         return Result(changes, pending)
     }

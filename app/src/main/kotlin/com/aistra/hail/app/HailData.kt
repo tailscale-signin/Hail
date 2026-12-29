@@ -8,10 +8,12 @@ import com.aistra.hail.R
 import com.aistra.hail.utils.HFiles
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CopyOnWriteArrayList
 
 object HailData {
     const val URL_WHY_FREE_SOFTWARE = "https://www.gnu.org/philosophy/free-software-even-more-important.html"
-    const val URL_GITHUB = "https://github.com/aistra0528/Hail"
+    // Upstream releases use another signing certificate and cannot update this fork.
+    const val URL_GITHUB = "https://github.com/tailscale-signin/Hail"
     const val URL_README = "$URL_GITHUB#readme"
     const val URL_RELEASES = "$URL_GITHUB/releases"
     const val URL_TELEGRAM = "https://t.me/+yvRXYTounDIxODFl"
@@ -177,8 +179,9 @@ object HailData {
     private const val STORED_APPS = "managed_apps_json"
     private const val STORED_TAGS = "managed_tags_json"
 
+    // Changed on the main thread, but freeze and privacy work also reads it from background threads.
     val checkedList: MutableList<AppInfo> by lazy {
-        mutableListOf<AppInfo>().apply {
+        CopyOnWriteArrayList(mutableListOf<AppInfo>().apply {
             runCatching {
                 val json = JSONArray(sp.getString(STORED_APPS, null) ?: HFiles.read(appsPath))
                 for (i in 0 until json.length()) {
@@ -194,7 +197,7 @@ object HailData {
                     })
                 }
             }
-        }
+        })
     }
 
     fun isChecked(packageName: String): Boolean = checkedList.any { it.packageName == packageName }
@@ -206,7 +209,8 @@ object HailData {
     }
 
     fun removeCheckedApp(packageName: String, saveApps: Boolean = true) {
-        checkedList.removeAll { it.packageName == packageName }
+        // One atomic removal, so a background reader never sees a half-shifted list.
+        checkedList.removeAll(checkedList.filter { it.packageName == packageName }.toSet())
         if (saveApps) saveApps()
     }
 

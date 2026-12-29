@@ -11,6 +11,7 @@ class RogPowerControlsTest {
         assertEquals(setOf("com.example.one", "com.example.two"),
             RogPowerControls.parseRestricted("com.example.one\ncom.example.two\n"))
         assertEquals(emptySet<String>(), RogPowerControls.parseRestricted("No operations."))
+        assertEquals(setOf("android", "com.example.one"), RogPowerControls.parseRestricted("android\ncom.example.one"))
         assertNull(RogPowerControls.parseRestricted("Security exception: denied"))
         assertNull(RogPowerControls.parseRestricted("com.example.one\npermission denied"))
     }
@@ -19,6 +20,10 @@ class RogPowerControlsTest {
         assertEquals("ignore", RogPowerControls.parseMode("RUN_ANY_IN_BACKGROUND: ignore; time=+2s"))
         assertEquals("allow", RogPowerControls.parseMode("Uid mode: RUN_ANY_IN_BACKGROUND: allow"))
         assertEquals("default", RogPowerControls.parseMode("No operations."))
+        assertEquals("Android's reply for an app without its own record", "default",
+            RogPowerControls.parseMode("No operations.\nDefault mode: allow\n"))
+        assertNull(RogPowerControls.parseMode("No operations.\nError: permission denied"))
+        assertNull(RogPowerControls.parseMode("Default mode: allow"))
         assertNull(RogPowerControls.parseMode("RUN_ANY_IN_BACKGROUND: ignore\nUid mode: RUN_ANY_IN_BACKGROUND: allow"))
         assertNull(RogPowerControls.parseMode("Error: permission denied"))
         assertNull(RogPowerControls.parseMode("RUN_ANY_IN_BACKGROUND: ignore\nError: permission denied"))

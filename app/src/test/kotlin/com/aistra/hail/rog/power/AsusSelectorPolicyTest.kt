@@ -20,14 +20,66 @@ class AsusSelectorPolicyTest {
         assertFalse(retry.blocked(2, 200_000))
     }
 
-    @Test fun repairsEitherDirectionAfterAsusResetsOneSelector() {
-        val partial = AsusSelectorPolicy.Selectors(11, 9, 0)
-        assertEquals(listOf(AsusSelectorPolicy.Selector.SYSTEM), AsusSelectorPolicy.writes(partial, 9, 11))
-        assertEquals(listOf(AsusSelectorPolicy.Selector.GLOBAL), AsusSelectorPolicy.writes(partial, 11, 9))
-        assertEquals(emptyList<AsusSelectorPolicy.Selector>(),
-            AsusSelectorPolicy.writes(AsusSelectorPolicy.Selectors(9, 9, 0), 11, 9))
-        assertNull(AsusSelectorPolicy.writes(AsusSelectorPolicy.Selectors(5, 5, 1), 11, 9))
-        assertNull(AsusSelectorPolicy.writes(AsusSelectorPolicy.Selectors(9, 11, null), 11, 9))
+    @Test fun onlyFurtherAttemptsKeepTheFastRecheck() {
+        val retry = AsusSelectorPolicy.ActivationRetry()
+        assertFalse(retry.exhausted(1))
+        retry.failed(1, 0)
+        assertFalse(retry.exhausted(1))
+        retry.failed(1, 30_000)
+        assertTrue(retry.exhausted(1))
+        assertFalse(retry.exhausted(2))
+    }
+
+    @Test fun oneChargerEventAllowsOneNewRequest() {
+        val reversion = AsusSelectorPolicy.PowerSourceReversion(windowMs = 20_000L)
+        assertFalse(reversion.available(0))
+        reversion.changed(1_000)
+        assertTrue(reversion.available(1_000))
+        assertTrue(reversion.available(21_000))
+        assertFalse(reversion.available(21_001))
+        reversion.consume()
+        assertFalse(reversion.available(2_000))
+    }
+
+    @Test fun hailsOwnBatterySaverChangeOpensAShortWindowAndNeverShortensAChargerWindow() {
+        val reversion = AsusSelectorPolicy.PowerSourceReversion(windowMs = 20_000L)
+        reversion.changed(1_000, forMs = 6_000)
+        assertTrue(reversion.available(7_000))
+        assertFalse(reversion.available(7_001))
+        reversion.changed(10_000)
+        reversion.changed(12_000, forMs = 6_000)
+        assertTrue(reversion.available(30_000))
+        assertFalse(reversion.available(30_001))
+        reversion.consume()
+        assertFalse(reversion.available(13_000))
+    }
+
+    @Test fun batterySaverTurningOnAllowsTheRemainingAttemptWithoutTheCooldown() {
+        val retry = AsusSelectorPolicy.ActivationRetry()
+        retry.failed(5, 1_000)
+        assertTrue(retry.blocked(5, 1_001))
+        retry.conditionsChanged(4)
+        assertTrue("Another visit's change is unrelated", retry.blocked(5, 1_001))
+        retry.conditionsChanged(5)
+        assertFalse(retry.blocked(5, 1_001))
+        retry.failed(5, 2_000)
+        retry.conditionsChanged(5)
+        assertTrue("Two failures or a manual change end the visit's attempts", retry.blocked(5, 2_001))
+        retry.failed(6, 3_000, external = true)
+        retry.conditionsChanged(6)
+        assertTrue(retry.blocked(6, 90_000))
+    }
+
+    @Test fun anotherCompleteProfileIsRecognizedButPartialAndXModeStatesAreNot() {
+        assertTrue(AsusSelectorPolicy.Selectors(12, 12, 0).otherProfile(9, 11))
+        for (state in listOf(
+            AsusSelectorPolicy.Selectors(9, 9, 0),
+            AsusSelectorPolicy.Selectors(11, 11, 0),
+            AsusSelectorPolicy.Selectors(12, 11, 0),
+            AsusSelectorPolicy.Selectors(5, 5, 1),
+            AsusSelectorPolicy.Selectors(12, 12, null),
+            AsusSelectorPolicy.Selectors(null, null, 0)
+        )) assertFalse("$state", state.otherProfile(9, 11))
     }
 
     @Test fun transientMatchesMustSettleAgain() {

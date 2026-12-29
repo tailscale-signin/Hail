@@ -62,8 +62,8 @@ does not establish actual hardware power limits.
 
 The system settings journal records the original values before mutation.
 Restoration compares the current value with the requested value and preserves
-external changes. Unknown values and changed privilege identities retain
-recovery debt. Background restrictions are tracked separately by package,
+external changes. Equivalent refresh rates, such as 60 and 60.0, count as the
+same value. Unknown values retain recovery debt. Background restrictions are tracked separately by package,
 UID and installation time. Firewall and charging settings are never changed
 by the battery notification.
 
