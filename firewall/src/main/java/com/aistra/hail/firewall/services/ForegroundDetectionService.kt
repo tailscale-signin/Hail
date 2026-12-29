@@ -74,6 +74,7 @@ class ForegroundDetectionService : Service() {
         const val KEY_TEMPORARY_PACKAGES = "firewall_temporary_packages"
         const val KEY_PROTECTION_ERROR = "firewall_foreground_protection_error"
 
+        private const val POWER_OBSERVER_RETRY_MS = 60_000L
         private const val RETRY_DELAY_MS = 300L
         private const val BLOCK_CONFIRM_DELAY_MS = 900L
         private val SMART_MODES = setOf(FirewallMode.SMART_FOREGROUND, FirewallMode.HYBRID)
@@ -554,6 +555,14 @@ class ForegroundDetectionService : Service() {
                             // Do not retain an idle foreground service when observation failed,
                             // including an asynchronous registration/stream failure. A backend
                             // or host UI event can request a new service; no retry timer is added.
+                            // Power saving is the exception. It checks focus by itself and must outlive a
+                            // Shizuku outage to restore its settings: once this service ends, Android can
+                            // freeze Hail and refuse a new start until the user opens it.
+                            if (ForegroundPrivacyEvents.powerRequested) {
+                                if (withTimeoutOrNull(POWER_OBSERVER_RETRY_MS) { reconcile.receive() } == null)
+                                    eventObserverAttempted = false
+                                continue
+                            }
                             if (stopDetection(request.revision, observerUnavailable = true)) return@launch
                             continue
                         }
