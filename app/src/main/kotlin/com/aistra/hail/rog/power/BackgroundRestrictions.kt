@@ -10,6 +10,8 @@ import kotlinx.coroutines.CancellationException
 internal class BackgroundRestrictions {
     private data class Verification(val app: ManagedApp, val paused: Boolean, val session: Long, val at: Long)
     private val verified = mutableMapOf<String, Verification>()
+    /** A failed check is repeated after a minute or a change, not on every status update. */
+    private val failed = mutableMapOf<String, Verification>()
 
     data class Result(val changes: Map<ManagedApp, ManagedApp?>, val pending: Int)
 
@@ -23,7 +25,7 @@ internal class BackgroundRestrictions {
         var restricted: Set<String>? = null
         var queried = false
         var pending = 0
-        verified.keys.retainAll(apps.map { it.pkg }.toSet())
+        apps.map { it.pkg }.toSet().let { verified.keys.retainAll(it); failed.keys.retainAll(it) }
         for (item in apps.sortedBy { it.enabled }) {
             if (!current(item)) continue
             val paused = BatteryExemptionPolicy.active(item.exemptUntil, System.currentTimeMillis(), foreground == item.pkg)
@@ -33,6 +35,10 @@ internal class BackgroundRestrictions {
             if (item.enabled && cached?.app == item && cached.paused == paused &&
                 cached.session == session && elapsed - cached.at < 60_000) continue
             verified.remove(item.pkg)
+            val refused = failed[item.pkg]
+            if (refused != null && refused.app == item && refused.paused == paused &&
+                refused.session == session && elapsed - refused.at < 60_000) { pending++; continue }
+            failed.remove(item.pkg)
             try {
                 turn()
                 if (!current(item)) continue
@@ -75,7 +81,10 @@ internal class BackgroundRestrictions {
                     verified[item.pkg] = Verification(next, paused, session, elapsed)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { pending++ }
+            catch (_: Exception) {
+                pending++
+                failed[item.pkg] = Verification(item, paused, session, elapsed)
+            }
         }
         return Result(changes, pending)
     }

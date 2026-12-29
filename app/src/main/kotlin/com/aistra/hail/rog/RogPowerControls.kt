@@ -70,11 +70,16 @@ internal object RogPowerControls {
     internal fun parseRestricted(output: String): Set<String>? {
         val lines = output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (lines.isEmpty() || lines == listOf("No operations.")) return emptySet()
-        return if (lines.all(::packageName)) lines.toSet() else null
+        // Android's own package has a single-part name.
+        return if (lines.all { it == "android" || packageName(it) }) lines.toSet() else null
     }
 
     internal fun parseMode(output: String): String? {
-        if (output.trim() == "No operations.") return "default"
+        // For an app without its own record, Android adds the operation's default on a second line.
+        // Rejecting that left every newly marked app unrestricted and retried it endlessly.
+        val lines = output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (lines.firstOrNull() == "No operations." && lines.size <= 2 &&
+            lines.drop(1).all { it.matches(Regex("Default mode: [a-z]+")) }) return "default"
         if (output.lineSequence().any { it.contains("error", true) || it.contains("exception", true) || it.contains("permission denied", true) }) return null
         val modes = output.lineSequence().mapNotNull {
             Regex("^\\s*(?:Uid mode: )?RUN_ANY_IN_BACKGROUND: (allow|ignore|deny|default|foreground)(?:;.*)?$")

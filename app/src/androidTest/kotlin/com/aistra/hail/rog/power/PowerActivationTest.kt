@@ -51,6 +51,7 @@ class PowerActivationTest {
     private fun selectors() = listOf(shell("settings get global asus_sys_mode"),
         shell("settings get system asus_power_saver_mode"), shell("settings get global asus_gamemode")).joinToString("/")
     private val saver get() = context.getSystemService(PowerManager::class.java).isPowerSaveMode
+    private fun restriction() = RogPowerControls.parseMode(shell("cmd appops get --user 0 $marked RUN_ANY_IN_BACKGROUND"))
     private fun evidence() = "selectors=${selectors()} saver=$saver state=${BatterySaverRuntime.state.value}\n${AsusModeTrace.read(context)}"
 
     private suspend fun await(what: String, limitMs: Long, done: () -> Boolean): Long {
@@ -103,7 +104,9 @@ class PowerActivationTest {
         delay(3_000)
         BatterySaverRuntime.initialize(context)
         assertEquals(evidence(), 1, BatterySaverRuntime.selectMany(context, listOf(marked), true).changed)
-        delay(3_000)
+        await("Background restriction of the marked app", 30_000) {
+            BatterySaverRuntime.state.value.backgroundPending == 0 && restriction() == "ignore"
+        }
         open(other)
         delay(5_000)
         assertEquals("An unmarked app must change nothing: ${evidence()}", "9/9/0", selectors())
@@ -128,6 +131,8 @@ class PowerActivationTest {
             }
             Log.i(TAG, "visit $visit: everything restored after $restored ms")
         }
+        BatterySaverRuntime.selectMany(context, listOf(marked), false)
+        await("Removal of the background restriction", 30_000) { restriction() != "ignore" }
         Log.i(TAG, evidence())
     }
 
